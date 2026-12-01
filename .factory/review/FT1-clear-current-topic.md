@@ -112,3 +112,15 @@ Round 5 pushed at `465d67575a067dccb6efe4d44cdeade58d15db63`. The Console now sk
 All 9 profile unit tests, 22 focused `/clear` tests, the Console type check and 9 Chrome files passed. The full Console run passed 218/219 headless files; only the timezone calendar file failed on retry. The Go gate stopped twice at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate Go test runs repeated three macOS installer subtest failures. All three failure groups were previously reproduced on unchanged base. No physical tablet or installed desktop app was tested. Pinned Console tools were restored temporarily; an unused nsh 0.7.2 was also installed in the throwaway HOME. No persistent installs or manifest changes.
 
 Moved from `new/` to `review/` for independent review of this commit.
+
+## factory · review · 2026-12-02 01:15
+head: 465d67575a067dccb6efe4d44cdeade58d15db63
+verdict: fix
+fix:
+- [P1] web/console-nsh/pages/chat/chatController.ts:3215: Reconciliation marks the saved profile ready while the profile catalog is still loading, so resolveAvailableChatLLMProfile drops the name and the next POST /tasks omits llm_profile and uses Default. Keep the pending flag until the catalog can resolve the saved profile, and do not send until that resolve finishes.
+- [P1] web/console-nsh/pages/chat/chatController.ts:4235: A worker message omits topic_generation. Worker IDs restart at worker-1, and a missing generation is applied to the current run, so a pre-clear message can be queued on the new run's worker-1. Send the originating generation and parent task, and reject the steer when that generation is no longer current.
+- [P1] web/console-nsh/pages/chat/chatController.ts:4425: If the clear notification is missed, a held edit response restores the pre-clear transcript and follows the old task. Return the edit's generation and check it against authoritative history before applying the response, as a normal send does.
+notes:
+- The configured Go gate still stops at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, reproduced on origin/master. The full go test did not run. The Console calendar failure also reproduced on origin/master.
+- No physical tablet or installed desktop app was checked.
+- Round 5 of 3, so this stays in review/ for the owner.
