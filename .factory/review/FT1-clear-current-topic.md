@@ -1,0 +1,33 @@
+---
+branch: factory/FT1-clear-current-topic
+round: 1
+---
+# Add `/clear` to restart the current Morph topic
+
+## caesar · 2026-12-01 12:12
+Add `/clear` to Morph Console on tablet and desktop. It should feel like starting a new topic without creating one: keep the same topic and workspace, but empty its visible chat and start with fresh model context.
+
+- Clear all visible messages, including prior slash-command entries and output. `/clear` itself should leave no transcript entry. Keep the slash-command menu available and leave `/models reset` and model settings unchanged.
+- Clear the current topic on the server. Connected tablets and desktops should update immediately; disconnected clients should see the cleared state on reconnect, including after an app restart. Other topics are unaffected.
+- Replies, streaming events, and command output from work started before the clear must not reappear. The next message must not carry over pre-clear context.
+- This is a conversation restart, not permanent deletion of retained records, topic deletion, or changes to workspace files.
+
+Verify clearing from either client with the same topic open on both, offline reconnect, an in-flight reply, a fresh first turn, and that another topic remains unchanged.
+
+## factory · plan · 2026-12-01 15:06
+**Behaviour.** Clear the selected topic without creating one or leaving a command entry. Keep the slash menu usable on an empty transcript. On refusal, show an error without discarding history. Connected clients should clear immediately; a restarted or reconnected client should read the same state. The next turn must not see earlier turns.
+
+**Scope.** Update the Console command UI, topic journal and visible history, model context, and live notifications. Do not delete retained tasks, the topic, or workspace files, affect another topic, or change `/models reset`.
+
+**Decisions.** Use a durable per-topic generation instead of timestamps. Scope context and pending asynchronous work to that generation, preserve the model choice, and reload authoritative state after missed events.
+
+**Checking.** Test either client initiating, empty and failed clears, reconnection and restart, stale command and task output, fresh first-turn context, retention, settings and topic isolation. Run the Go and Console gates; distinguish simulated clients from physical devices.
+
+## factory · 2026-12-01 15:06
+Built round 1 and pushed `4696196f`. The server journals the clear and advances the conversation generation. The Console drops the old transcript, command results and streams. Old work stays retained. The next turn gets fresh context with the same topic, workspace and model choice.
+
+All seven new Console tests, the affected Go packages, `nsh check`, and nine Chrome checks passed. Server tests exercised journal replay, live notification and first-turn model input. Tablet and desktop clients were simulated; a physical tablet and the installed desktop app were not exercised.
+
+The configured Go gate still fails after retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. In a separate Go test run, three installer subtests expected Linux secret-store warnings on macOS. The Console passed 218 of 219 test files; six timezone-sensitive assertions in `todo-calendar.test.tsx` failed again in isolation. All three failure groups reproduced on unchanged base `d4039c1d`; no FT1-specific failures were observed. No persistent or unpinned installs or lockfile changes.
+
+Moved from `new/` to `review/` with the failing checks recorded.
