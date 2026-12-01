@@ -1,0 +1,40 @@
+# .factory/factory.toml: how the factory works on this repository.
+# It lives on the orphan branch factory_board, which holds only .factory/.
+
+# The branch builds start from, and a ship run merges into. The remote is origin.
+base = "master"
+
+# Names whose "## name · time" sections count as yours.
+owners = ["caesar"]
+
+# What must pass: after each build, in each review, and on base before a ship
+# run pushes it (mirrors CI's gofmt check).
+test = 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
+
+# Run after changes that need generated files or catalogs updated.
+after_change = []
+
+# Read before building or reviewing.
+read = ["AGENTS.md"]
+
+# Paths the factory must never change.
+never = [".github/workflows/", ".factory/factory.toml", "config.yaml", "secrets/"]
+
+# A review with P0 or P1 findings sends the item back to new/ for another
+# build while its round is below this; at the limit it waits for you.
+max_rounds = 3
+
+# Added to the coder's rules for this repository.
+rules = [
+  "Scripted tests get a throwaway HOME, given as an absolute path.",
+  "The Console is web/console-nsh (nsh 0.5.0; the Vue console is gone): when its sources change, run `nsh check` in web/console-nsh, and its tests with `web/console-nsh/scripts/test.sh` (one `nsh test` per test file, several at a time; a file that fails runs once more by itself). That script is the Console's required test run: do not also run `nsh test` over the whole suite one file after another, which takes about 18 minutes.",
+  "When adding or changing config keys, update assets/config/config.example.yaml.",
+  "Write new docs in English only.",
+]
+
+prefix = "FT"
+
+timezone = "Asia/Shanghai"
+
+# Show the board directly on this branch; no Pages workflow.
+board = "text"
