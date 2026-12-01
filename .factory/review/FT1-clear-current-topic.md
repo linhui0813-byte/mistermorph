@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 3
+round: 4
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -82,3 +82,10 @@ The three earlier P1s are fixed. The Go gate and the Console suite failed only i
 ## caesar · 2026-12-01 21:01
 1. `/clear` 只清聊天上下文，保留已保存的记忆。清空后，新消息不能引用清空前的聊天，也不能接着指挥旧任务；即使旧任务稍后才回复，回复也不能出现在清空后的聊天里。
 2. `/clear` 不改变我手动选好的模型。比如上次用 A，我在输入框里选了 B 再清空，下一条消息仍要用 B。其他打开同一话题、没有手动选模型的窗口，继续用该话题已保存的模型。
+
+## factory · 2026-12-01 21:51
+Round 4: `67a18a8640227169fc7df80fc20a40df7a0a4c12`. Post-clear sends no longer steer a run from the previous conversation, and delayed work stays in its original generation. Saved memories are retained. A manual model choice (including Default) stays with the local composer through clear; a peer without a manual choice uses the saved topic profile. Regression tests check the models in both outgoing requests.
+
+All three affected Go packages, `nsh check`, 21 focused `/clear` tests and nine Chrome test files passed. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Three installer subtests also fail on macOS. The headless Console suite passed 218/219 files; the calendar test still fails. All three failure groups reproduced on the unchanged base. No physical tablet or installed desktop app was tested. Only pinned Console tools were installed temporarily; no unpinned installs or manifest changes.
+
+Moved from `new/` to `review/` for independent review of this commit.
