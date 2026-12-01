@@ -65,3 +65,16 @@ Fresh Codex review of the exact candidate. Whitespace, model-profile unit tests,
 Round 3 pushed: `dc2eb9c20944970a0b7914d7d4f55dd399ceb747`. The build addresses late archived replies after clear, restores the saved model profile on connected clients, and keeps late Solo status updates without copying archived reply text.
 
 The build reported all 18 focused `/clear` tests and both affected Go packages passed. The full Go and Console suites still have known failures. No physical tablet or installed desktop app was tested. This push retry did not rerun tests; this commit awaits independent review.
+
+## factory · review · 2026-12-01 20:09
+head: dc2eb9c20944970a0b7914d7d4f55dd399ceb747
+verdict: fix
+fix:
+- [P1] internal/daemonruntime/console_store.go:324: A follow-up routed into a terminal run that started before the clear is recorded in the new generation, so its reply shows in the cleared transcript. Assign steered tasks the generation of the run they target.
+- [P1] web/console-nsh/pages/chat/chatController.ts:3210: Picking a model profile and then clearing overwrites that selection with the last-used profile, so the next send uses the older profile. Keep an explicit composer selection through the clear, and still apply the saved profile on peers.
+notes:
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:53: Clear stops active runs but leaves pending approvals from the old generation, including ones registered concurrently, so linked Solo cards can stay Waiting. Retire those approvals and update the card.
+- [P2] web/console-nsh/lib/core/chat-llm-profiles.js:70: Profile restoration only inspects the first history page and can treat a newer Solo card as a Default turn. Resolve the latest model choice across the current generation, excluding Solo records.
+- [P2] web/console-nsh/pages/chat/chatController.ts:4121: If the generation check fails after a normal send succeeds, the controller empties the existing transcript even when no clear occurred. Keep the confirmed history and retry validation.
+
+The three earlier P1s are fixed. The Go gate and the Console suite failed only in the known base failures: the Darwin unsafe.Pointer vet warning, installer warnings on macOS, and the timezone calendar test. No physical tablet or installed desktop app was checked. Round 3 of 3, so this stays in review/ for the owner.
