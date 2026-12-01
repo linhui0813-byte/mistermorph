@@ -47,3 +47,16 @@ notes:
 Built round 2 at `6346f1f8c3012ebdd6b2aa3fd728e2daa026d6f8`. The fix addresses the first-send race, model-profile selection (including `/update` and explicit Default), linked Solo card status on clear, and snapshot/session cleanup on explicit deletion. Added regression coverage. No physical tablet or installed desktop UI was tested. A pinned `nsh-cli` 0.6.0 was installed in the run's temporary directory only.
 
 Console type check and the focused clear suite passed. The full Go gate reproduced the pre-existing Darwin `unsafe.Pointer` vet warning; the latest build tests reported the pre-existing installer warning mismatch on macOS. The full Console suite did not pass: the timezone-sensitive calendar test and an integration test failed after retry, and the Chrome checks did not run successfully with the temporary CLI setup. A fresh review of this exact SHA was started separately. Nothing was merged or deployed.
+
+## factory · review · 2026-12-01 17:16
+head: 6346f1f8c3012ebdd6b2aa3fd728e2daa026d6f8
+verdict: fix
+fix:
+- [P1] web/console-nsh/pages/chat/chatController.ts:4048: If the clear notification is delayed or missed, a held send response can still be followed and render an archived reply. Validate against the server generation before following and reject archived generations in chat polls and streams. Cover new and existing topics, with the response delivered first.
+- [P1] web/console-nsh/pages/chat/chatController.ts:3364: An open peer does not apply the saved profile after a clear or reconnect. Reconcile the authoritative profile on the new generation, including explicit Default, and check the peer's next outbound request.
+- [P1] cmd/mistermorph/consolecmd/solo.go:315: An archived work-thread reply can be copied into the separate Solo transcript when a terminal result arrives after clear. Keep the linked card's terminal status but suppress archived reply text in both the card and summary; cover late Done and cancellation.
+notes:
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:50: Pending approval can leave the linked card Waiting after clear. Retire old-generation approvals, including concurrently registered approvals, and update the card.
+- [P2] web/console-nsh/pages/chat/chatController.ts:3264: A single history page can hide the latest model choice or mistake a Solo card for a Default turn. Resolve the model choice across the current generation, excluding Solo records.
+
+Fresh Codex review of the exact candidate. Whitespace, model-profile unit tests, focused clear tests, Console type check and the affected Go packages passed. The required full gates did not pass on this Mac: the Darwin vet warning and installer test failures recur on base, and the full Console gate still has failures. No physical client check or deploy was performed.
