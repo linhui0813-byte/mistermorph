@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 4
+round: 5
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -105,3 +105,10 @@ ok send it back
 
 ## factory · 2026-12-01 23:57
 Queued for another fix round on the existing branch. Fix the round-4 P1: after clearing a Solo topic, reopen it in a second window with no manual model selection. Add a regression test that checks the actual outgoing model on the next send is the saved profile, not Default; checking the picker alone is not sufficient.
+
+## factory · 2026-12-02 00:36
+Round 5 pushed at `465d67575a067dccb6efe4d44cdeade58d15db63`. The Console now skips Solo thread cards and summaries when restoring the topic model, matching the server. A regression test clears Solo in one window, opens it in a fresh peer with no manual selection, and checks the actual next send: before the fix it omitted `llm_profile`; after the fix it sends the saved profile and the new generation. A genuine Default model turn still overrides the saved profile. The other round-4 notes were outside this fix.
+
+All 9 profile unit tests, 22 focused `/clear` tests, the Console type check and 9 Chrome files passed. The full Console run passed 218/219 headless files; only the timezone calendar file failed on retry. The Go gate stopped twice at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate Go test runs repeated three macOS installer subtest failures. All three failure groups were previously reproduced on unchanged base. No physical tablet or installed desktop app was tested. Pinned Console tools were restored temporarily; an unused nsh 0.7.2 was also installed in the throwaway HOME. No persistent installs or manifest changes.
+
+Moved from `new/` to `review/` for independent review of this commit.
