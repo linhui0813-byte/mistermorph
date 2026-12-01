@@ -149,3 +149,74 @@ func TestClearTopicRouteRefusalsAndEmptyTranscript(t *testing.T) {
 		}
 	}
 }
+
+func TestClearTopicSavesLatestModelProfile(t *testing.T) {
+	for _, tc := range []struct {
+		task, profile, want string
+	}{
+		{"/update", "guide", "guide"},
+		{"/update", "", ""},
+		{"/init", "guide", "guide"},
+		{"/init", "existing-guide", "earlier"},
+		{"/ctx compact", "compact", "compact"},
+		{"/think check it", "think", "think"},
+	} {
+		t.Run(tc.task+"/"+tc.profile, func(t *testing.T) {
+			store, err := NewConsoleFileStore(ConsoleFileStoreOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			topic, err := store.CreateNamedTopic("Studio")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			output := "Model reply"
+			if tc.profile == "existing-guide" {
+				output = "--- AGENTS.md ---\nExisting guide"
+			}
+			for _, task := range []TaskInfo{
+				{ID: "earlier", Task: "Earlier question", LLMProfile: "earlier", CreatedAt: now},
+				{ID: "latest", Task: tc.task, LLMProfile: tc.profile, CreatedAt: now.Add(time.Second),
+					Result: map[string]any{"final": map[string]any{"output": output}}},
+				{ID: "help", Task: "/help", CreatedAt: now.Add(2 * time.Second)},
+			} {
+				task.TopicID, task.Status = topic.ID, TaskDone
+				if err := store.Upsert(task); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cleared, err := store.ClearTopic(topic.ID)
+			if err != nil || cleared.LastLLMProfile != tc.want {
+				t.Fatalf("cleared profile = %q, want %q, err = %v", cleared.LastLLMProfile, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestClearTopicRoutesLateUpdatesToArchivedObserver(t *testing.T) {
+	var visible, archived []TaskStatus
+	store, err := NewConsoleFileStore(ConsoleFileStoreOptions{
+		OnTaskUpdate:         func(_, task TaskInfo, _ TaskTrigger) { visible = append(visible, task.Status) },
+		OnArchivedTaskUpdate: func(_, task TaskInfo, _ TaskTrigger) { archived = append(archived, task.Status) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := store.CreateNamedTopic("Studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Upsert(TaskInfo{ID: "thread", TopicID: topic.ID, Status: TaskRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClearTopic(topic.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update("thread", func(task *TaskInfo) { task.Status = TaskFailed }); err != nil {
+		t.Fatal(err)
+	}
+	if len(visible) != 1 || visible[0] != TaskRunning || len(archived) != 1 || archived[0] != TaskFailed {
+		t.Fatalf("visible updates = %v, archived updates = %v", visible, archived)
+	}
+}

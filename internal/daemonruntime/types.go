@@ -44,6 +44,7 @@ type SubmitTaskResponse struct {
 	ID                string     `json:"id"`
 	Status            TaskStatus `json:"status"`
 	TopicID           string     `json:"topic_id,omitempty"`
+	TopicGeneration   uint64     `json:"topic_generation,omitempty"`
 	SteerTargetTaskID string     `json:"steer_target_task_id,omitempty"`
 	// For a message sent to a child (SubmitTaskRequest.SteerTargetChildID): ID is the running
 	// task's, SteerTargetChildID the child's worker ID, SteerTargetChildTaskID its subtask ID, and

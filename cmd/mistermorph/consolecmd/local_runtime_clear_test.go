@@ -18,9 +18,45 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
 	"github.com/quailyquaily/mistermorph/internal/llmutil"
 	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
+	"github.com/quailyquaily/mistermorph/internal/runtimepaths"
+	"github.com/quailyquaily/mistermorph/internal/topiccontext"
 	"github.com/quailyquaily/mistermorph/internal/workspace"
 	"github.com/quailyquaily/mistermorph/llm"
 )
+
+func TestDeleteClearedTopicRemovesAllGenerationSnapshots(t *testing.T) {
+	rt, old, _ := newConsoleProgressPersistenceRuntime(t, nil, "work", false)
+	defer old.Generation.release()
+	ctx := context.Background()
+	paths := runtimepaths.FromReader(old.Generation.reader)
+	old.Generation.paths = paths
+	snapshots := topiccontext.NewStore(paths.TopicContextPath)
+	other := buildConsoleConversationKey("another-topic")
+	for _, key := range []string{old.runKey(), consoleRunKey(old.ConversationKey, 1), consoleRunKey(old.ConversationKey, 2), other} {
+		snapshots.ObserveRequest(topiccontext.WithScope(ctx, topiccontext.Scope{ConversationKey: key}),
+			llm.Request{Model: "test"}, topiccontext.UsageSample{Scene: "console.loop", InputTokens: 20})
+		if _, found, err := snapshots.Snapshot(key); err != nil || !found {
+			t.Fatalf("snapshot fixture %q found = %v, err = %v", key, found, err)
+		}
+	}
+	for _, generation := range []uint64{1, 2} {
+		if topic, err := rt.clearTopic(old.TopicID); err != nil || topic.Generation != generation {
+			t.Fatalf("clear = %+v, err = %v", topic, err)
+		}
+	}
+	if deleted, err := rt.deleteTopic(old.TopicID); err != nil || !deleted {
+		t.Fatalf("delete = %v, err = %v", deleted, err)
+	}
+	for _, generation := range []uint64{0, 1, 2} {
+		key := consoleRunKey(old.ConversationKey, generation)
+		if _, found, err := snapshots.Snapshot(key); err != nil || found {
+			t.Errorf("deleted generation %d snapshot found = %v, err = %v", generation, found, err)
+		}
+	}
+	if _, found, err := snapshots.Snapshot(other); err != nil || !found {
+		t.Errorf("other topic snapshot found = %v, err = %v", found, err)
+	}
+}
 
 func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	rt, old, _ := newConsoleProgressPersistenceRuntime(t, nil, "work", false)
@@ -81,13 +117,16 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	}
 
 	old.Generation.acquire()
-	job, _, err := rt.acceptTask(old.Generation, "first message after clear", "", "", time.Minute, old.TopicID, "", "", nil, daemonruntime.TaskTrigger{Source: "ui"})
+	job, submitted, err := rt.acceptTask(old.Generation, "first message after clear", "", "", time.Minute, old.TopicID, "", "", nil, daemonruntime.TaskTrigger{Source: "ui"})
 	if err != nil {
 		old.Generation.release()
 		t.Fatal(err)
 	}
 	if job.WorkspaceDir != dir || job.TopicGeneration != 1 || job.runKey() == old.runKey() || job.ConversationKey != old.ConversationKey {
 		t.Errorf("fresh task = %+v", job)
+	}
+	if submitted.TopicGeneration != job.TopicGeneration {
+		t.Errorf("submission generation = %d, want %d", submitted.TopicGeneration, job.TopicGeneration)
 	}
 	var request llm.Request
 	job.Generation.bundle.taskRuntime.ClientDecorator = func(llm.Client, llmutil.ResolvedRoute) llm.Client {

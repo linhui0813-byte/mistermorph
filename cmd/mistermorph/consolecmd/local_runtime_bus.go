@@ -198,9 +198,10 @@ func (r *consoleLocalRuntime) acceptTaskReplacing(generation *consoleLocalRuntim
 		Generation:      generation,
 	}
 	return job, daemonruntime.SubmitTaskResponse{
-		ID:      taskID,
-		Status:  daemonruntime.TaskQueued,
-		TopicID: topicID,
+		ID:              taskID,
+		Status:          daemonruntime.TaskQueued,
+		TopicID:         topicID,
+		TopicGeneration: info.TopicGeneration,
 	}, removed, nil
 }
 

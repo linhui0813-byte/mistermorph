@@ -53,6 +53,14 @@ test("lastUsedChatLLMProfile preserves an explicit return to the default route",
   );
 });
 
+test("lastUsedChatLLMProfile ignores local command output and uses the saved profile until a model turn", () => {
+  const help = { task: "/help", created_at: "2026-08-02T11:00:00Z" };
+  const update = { task: "/update", created_at: "2026-08-02T10:00:00Z" };
+  assert.equal(lastUsedChatLLMProfile([help], "saved"), "saved");
+  assert.equal(lastUsedChatLLMProfile([help, update], "saved"), "");
+  assert.equal(lastUsedChatLLMProfile([help, { ...update, llm_profile: "guide" }], "saved"), "guide");
+});
+
 test("resolveAvailableChatLLMProfile falls back only when a named profile is unavailable", () => {
   const profiles = normalizeChatLLMProfiles([
     { name: "cheap", model: "gpt-5-mini" },

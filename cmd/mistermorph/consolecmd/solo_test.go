@@ -527,6 +527,29 @@ func TestSoloStartsWorkThreadThatRunsWhileSoloAnswers(t *testing.T) {
 	}
 }
 
+func TestClearWorkThreadUpdatesLinkedSoloCard(t *testing.T) {
+	h := newSoloHarness(t)
+	dispatch := h.chat(daemonruntime.ConsoleSoloTopicID, "solo-dispatch "+t.TempDir()+" please build the report")
+	h.client.wait(dispatch.ID, daemonruntime.TaskDone)
+	select {
+	case <-h.provider.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the thread's task did not reach the model")
+	}
+	records := h.rt.soloThreadRecords(0)
+	if len(records) != 1 || records[0].State != daemonruntime.SoloThreadRunning {
+		t.Fatalf("running Solo card = %+v", records)
+	}
+	thread := records[0]
+	var cleared daemonruntime.TopicInfo
+	h.client.ok("POST", "/topics/"+thread.TopicID+"/clear", nil, &cleared)
+	h.client.wait(thread.TaskID, daemonruntime.TaskCanceled)
+	card := h.waitRecord(t, daemonruntime.SoloThreadCardID(thread.TaskID), daemonruntime.SoloThreadCanceled)
+	if cleared.Generation != 1 || card.FinishedAt == "" || len(h.rt.store.List(daemonruntime.TaskListOptions{TopicID: thread.TopicID})) != 0 {
+		t.Fatalf("clear = %+v, canceled Solo card = %+v", cleared, card)
+	}
+}
+
 func TestSoloAnswersFromAnotherTopicWithItsChip(t *testing.T) {
 	h := newSoloHarness(t)
 	pricing, err := h.rt.store.CreateNamedTopic("Pricing")

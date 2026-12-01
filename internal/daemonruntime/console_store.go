@@ -40,11 +40,11 @@ var (
 )
 
 type ConsoleFileStoreOptions struct {
-	// OnTaskUpdate observes committed local writes, never journal replay or recovery, with the
-	// trigger the task was recorded with (empty when it has none).
-	// It runs under the store lock and must not block or call back into the store.
-	OnTaskUpdate func(previous, next TaskInfo, trigger TaskTrigger)
-	RootDir      string
+	// These callbacks observe committed local writes with the recorded trigger. They run under
+	// the store lock and must not block or call back into the store.
+	OnTaskUpdate         func(previous, next TaskInfo, trigger TaskTrigger)
+	OnArchivedTaskUpdate func(previous, next TaskInfo, trigger TaskTrigger)
+	RootDir              string
 	// Target names the runtime whose journal records the store reads and writes. Empty means
 	// "console"; an embedding program serving its own runtime API uses its own target.
 	Target         string
@@ -62,8 +62,9 @@ type ConsoleFileStoreOptions struct {
 }
 
 type ConsoleFileStore struct {
-	onTaskUpdate func(previous, next TaskInfo, trigger TaskTrigger)
-	mu           sync.RWMutex
+	onTaskUpdate         func(previous, next TaskInfo, trigger TaskTrigger)
+	onArchivedTaskUpdate func(previous, next TaskInfo, trigger TaskTrigger)
+	mu                   sync.RWMutex
 
 	rootDir              string
 	target               string
@@ -105,6 +106,7 @@ func NewConsoleFileStore(opts ConsoleFileStoreOptions) (*ConsoleFileStore, error
 	s := &ConsoleFileStore{
 		rootDir:              filepath.Clean(rootDir),
 		onTaskUpdate:         opts.OnTaskUpdate,
+		onArchivedTaskUpdate: opts.OnArchivedTaskUpdate,
 		target:               consoleStoreTarget(opts.Target),
 		topicsProjectionPath: cleanOptionalPath(opts.TopicsProjectionPath),
 		persist:              opts.Persist,
@@ -361,9 +363,7 @@ func (s *ConsoleFileStore) putTask(admitted *TaskInfo, trigger TaskTrigger, topi
 	}
 	s.projectionCursor = cursor
 	s.persistTopicsProjectionLocked(now)
-	if s.onTaskUpdate != nil && info.TopicGeneration == topic.Generation {
-		s.onTaskUpdate(previous, info, s.triggers[info.ID])
-	}
+	s.notifyTaskUpdateLocked(previous, info)
 	return nil
 }
 
@@ -438,9 +438,7 @@ func (s *ConsoleFileStore) ReplaceTopicTask(targetID string, admitted *TaskInfo,
 	s.orderedTopicIDs = upsertOrderedTopicID(s.orderedTopicIDs, s.topics, topic.ID)
 	s.projectionCursor = cursor
 	s.persistTopicsProjectionLocked(now)
-	if s.onTaskUpdate != nil {
-		s.onTaskUpdate(TaskInfo{}, info, s.triggers[info.ID])
-	}
+	s.notifyTaskUpdateLocked(TaskInfo{}, info)
 	return removed, nil
 }
 
@@ -569,10 +567,18 @@ func (s *ConsoleFileStore) UpdateWithTrigger(id string, trigger TaskTrigger, fn 
 	if touched != nil {
 		s.persistTopicsProjectionLocked(now)
 	}
-	if s.onTaskUpdate != nil && item.TopicGeneration == s.topics[item.TopicID].Generation {
-		s.onTaskUpdate(previous, item, s.triggers[id])
-	}
+	s.notifyTaskUpdateLocked(previous, item)
 	return nil
+}
+
+func (s *ConsoleFileStore) notifyTaskUpdateLocked(previous, next TaskInfo) {
+	notify := s.onTaskUpdate
+	if next.TopicGeneration != s.topics[next.TopicID].Generation {
+		notify = s.onArchivedTaskUpdate
+	}
+	if notify != nil {
+		notify(previous, next, s.triggers[next.ID])
+	}
 }
 
 // ProjectionError reports the latest startup snapshot write or load failure.

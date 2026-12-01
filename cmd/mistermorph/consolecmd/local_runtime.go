@@ -229,6 +229,7 @@ func newConsoleLocalRuntime(cfg serveConfig, reader *viper.Viper) (*consoleLocal
 			out.notificationHub.PublishTaskCompletion(previous, next, trigger)
 			out.observeSoloThreadTask(previous, next, trigger)
 		},
+		OnArchivedTaskUpdate: out.observeSoloThreadTask,
 		RootDir:              gen.paths.TaskTargetDir("console"),
 		Persist:              persistTasks,
 		JournalDir:           gen.paths.JournalDir,
@@ -1344,45 +1345,49 @@ func (r *consoleLocalRuntime) deleteTopic(id string) (bool, error) {
 	if r == nil || r.store == nil {
 		return false, fmt.Errorf("console task store is unavailable")
 	}
-	runKey := r.currentTopicRunKey(id)
+	id = strings.TrimSpace(id)
 	deleted, err := r.store.DeleteTopic(id)
 	if err != nil || !deleted {
 		return deleted, err
 	}
 	conversationKey := buildConsoleConversationKey(id)
-	if r.runControl != nil {
-		r.runControl.Stop("console", runKey, "topic_deleted")
-	}
+	// The deleted topic remains in the store with its final generation.
+	lastGeneration := r.topicGeneration(id)
 	checkpointRoot := r.runtimePaths.CheckpointRoot
+	topicContextPath := r.runtimePaths.TopicContextPath
 	logger := slog.Default()
-	if generation := r.currentGeneration(); generation != nil {
+	generation := r.currentGeneration()
+	if generation != nil {
 		checkpointRoot = generation.paths.CheckpointRoot
-		if generation.bundle != nil && generation.bundle.taskRuntime != nil {
-			generation.bundle.taskRuntime.CoderSessions.Reset(conversationKey)
-		}
+		topicContextPath = generation.paths.TopicContextPath
 		if generation.logger != nil {
 			logger = generation.logger
 		}
 	}
-	if err := contextcheckpoint.Reset(context.Background(), checkpointRoot, conversationKey); err != nil {
-		logger.Warn("console_context_checkpoint_reset_failed", "topic_id", id, "error", err.Error())
-	}
-	store := r.currentWorkspaceStore()
-	if store != nil {
+	if store := r.currentWorkspaceStore(); store != nil {
 		_, _, _ = store.Delete(conversationKey)
 	}
-	topicContextPath := r.runtimePaths.TopicContextPath
-	if generation := r.currentGeneration(); generation != nil {
-		topicContextPath = generation.paths.TopicContextPath
-	}
-	if err := topiccontext.NewStore(topicContextPath).Delete(conversationKey); err != nil {
-		logger.Warn("console_topic_context_delete_failed", "topic_id", id, "error", err.Error())
-	}
-	// Whatever else the topic kept (its context snapshot) goes with its folder.
-	if strings.TrimSpace(topicContextPath) != "" {
-		if err := topicstate.Remove(filepath.Dir(topicContextPath), conversationKey); err != nil {
-			logger.Warn("console_topic_folder_delete_failed", "topic_id", id, "error", err.Error())
+	for revision := uint64(0); ; revision++ {
+		runKey := consoleRunKey(conversationKey, revision)
+		if r.runControl != nil {
+			r.runControl.Stop("console", runKey, "topic_deleted")
 		}
+		if generation != nil && generation.bundle != nil && generation.bundle.taskRuntime != nil {
+			generation.bundle.taskRuntime.CoderSessions.Reset(runKey)
+		}
+		if err := contextcheckpoint.Reset(context.Background(), checkpointRoot, runKey); err != nil {
+			logger.Warn("console_context_checkpoint_reset_failed", "topic_id", id, "error", err.Error())
+		}
+		if topicContextPath != "" {
+			if err := topicstate.Remove(filepath.Dir(topicContextPath), runKey); err != nil {
+				logger.Warn("console_topic_folder_delete_failed", "topic_id", id, "error", err.Error())
+			}
+		}
+		if revision == lastGeneration {
+			break
+		}
+	}
+	if topicContextPath != "" {
 		if err := topicstate.RemoveTopicFromLayout(filepath.Dir(topicContextPath), id); err != nil {
 			logger.Warn("console_topic_layout_update_failed", "topic_id", id, "error", err.Error())
 		}
@@ -2479,6 +2484,7 @@ func (r *consoleLocalRuntime) submitSyntheticTask(generation *consoleLocalRuntim
 		ID:                job.TaskID,
 		Status:            daemonruntime.TaskDone,
 		TopicID:           job.TopicID,
+		TopicGeneration:   job.TopicGeneration,
 		SteerTargetTaskID: steerTargetTaskID,
 	}, nil
 }

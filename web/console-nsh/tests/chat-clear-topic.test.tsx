@@ -42,7 +42,7 @@ function runtime() {
     },
     "POST /proxy:/tasks": (request) => {
       sends.push(request);
-      const fresh = turn("fresh", request.json.task, "Fresh reply", 4);
+      const fresh = turn("fresh", request.json.task, "Fresh reply", 4, { topic_generation: generation });
       tasks.push(fresh);
       return { body: fresh };
     },
@@ -212,3 +212,55 @@ test("/clear in the new-topic draft leaves it a draft", async () => {
   expect(r.sends.length).toBe(0);
   expect(app.count("id:chat-item-user")).toBe(0);
 });
+
+test("a peer can clear the new topic before the first send returns", async () => {
+  const r = runtime();
+  const old = turn("first-send", "First draft", "Cleared first reply", 4, { topic_generation: 0 });
+  let created = false;
+  const { app, calls } = await openConsole({ location: "/e/default/chat", clearTopicSockets: true, api: {
+    ...r.api,
+    "GET /proxy:/topics": () => created ? (r.api["GET /proxy:/topics"] as StubResponse) : { body: { items: [] } },
+    "POST /proxy:/tasks": (request) => {
+      if (request.json.task !== old.task) return (r.api["POST /proxy:/tasks"] as (r: ApiRequest) => StubResponse)(request);
+      created = true;
+      return { body: old };
+    },
+    "GET /proxy:/tasks/first-send": { body: old },
+  } });
+  await app.waitFor("Write something here to start a new chat.");
+  await socketReady(app, NOTIFICATIONS);
+  await app.host.send("morph.fixture.hold-response", "POST /tasks");
+  await send(app, old.task);
+  await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === "POST /tasks"));
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+  await clearFrame(app, r.generation());
+  await app.host.send("morph.fixture.release-response", "POST /tasks");
+  await app.waitFor(EMPTY);
+  expect(app.shows(old.task)).toBe(false);
+  expect(app.shows("Cleared first reply")).toBe(false);
+  expect(calls.some((call) => call.uri === "/tasks/first-send")).toBe(false);
+  expect(app.host.posts().some((item) => item.name === "morph.fixture.socket-open" && String(item.data).includes("task_id=first-send"))).toBe(false);
+  await send(app, "New after the peer clear");
+  await app.waitFor("Fresh reply");
+  expect(r.sends[0].json.topic_id).toBe("studio");
+  expect(r.sends[0].json.topic_generation).toBe(1);
+});
+
+for (const modelTurn of [false, true]) {
+  test(`reopening with /help ${modelTurn ? "keeps an explicit Default model turn" : "restores the saved profile"}`, async () => {
+    const r = runtime();
+    (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+    if (modelTurn) r.add(turn("default", "/update", "Guide updated", 4, { llm_profile: undefined }));
+    r.add(turn("help", "/help", "Help output", 5, { llm_profile: undefined }));
+    const { app } = await openConsole({ location: CHAT, api: r.api });
+    await app.waitFor("Help output");
+    if (!modelTurn) {
+      await app.waitFor("label:LLM profile: chosen");
+    } else {
+      await app.waitFor("Guide updated");
+      await send(app, "Use the default model");
+      await app.waitFor("Fresh reply");
+      expect(r.sends[0].json.llm_profile).toBe(undefined);
+    }
+  });
+}

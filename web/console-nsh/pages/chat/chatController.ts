@@ -3261,7 +3261,7 @@ export function createChatController() {
         historyNextCursor.set(String(data?.next_cursor || "").trim());
         if (untracked(consoleTopicsEnabled)) {
           if (tasks.length > 0 || !data?.topic_generation || openingScope) {
-            applyComposerTopicLLMProfile(tasks.length ? lastUsedChatLLMProfile(tasks) : String(data?.last_llm_profile || ""));
+            applyComposerTopicLLMProfile(lastUsedChatLLMProfile(tasks, data?.last_llm_profile));
           }
         }
         const current = untracked(chatHistoryItems);
@@ -3971,8 +3971,9 @@ export function createChatController() {
       return cleared;
     }
     if (!direct && untracked(composerFilesPending)) return false;
-    const generation = historyGenerations.get(scope);
-    const sameGeneration = () => (historyGenerations.get(scope) ?? 0) === (generation ?? 0);
+    let taskScope = scope;
+    let generation = historyGenerations.get(scope);
+    const sameGeneration = () => (historyGenerations.get(taskScope) ?? 0) === (generation ?? 0);
     // Images the model cannot take would fail the task (or not be shown): the draft stays to fix.
     const imageLimit = direct || untracked(messageEdit) ? "" : draftImageLimitMessage(untracked(composerFiles), (key, values) => t(key, values));
     if (imageLimit) {
@@ -4051,6 +4052,13 @@ export function createChatController() {
       if (!taskID) throw new Error(t("chat_missing_task_id"));
       const submittedTopicID = normalizeTopicID(submitted?.topic_id || requestBody.topic_id);
       if (usesTopics && !submittedTopicID) throw new Error(t("chat_missing_topic_id"));
+      if (usesTopics) {
+        taskScope = topicHistoryScope(endpointRef, submittedTopicID);
+        // Older runtimes omit generation zero. A clear may already have arrived for the
+        // server-assigned topic, even while this composer is still on the new-topic draft.
+        generation = submitted?.topic_generation ?? generation ?? 0;
+      }
+      const needsHistory = usesTopics && !sameGeneration();
       accepted = true;
       acceptedTopicID = submittedTopicID;
       if (!direct) {
@@ -4061,20 +4069,24 @@ export function createChatController() {
       if (composerFileDraftKey(submittedScope) !== composerFileDraftKey(untracked(composerDraftScope))) return true;
       release();
       if (!options.keyboardDismissed && !direct) focusComposerOnDesktop();
-      if (!steerTargetTaskID) applyComposerTopicLLMProfile(llmProfile);
-      patchHistoryItem(userHistoryID, { taskId: taskID, files: normalizeHistoryFileReferences(fileReferences), endpointRef, topicID: submittedTopicID });
       let targetHistoryID = "";
       let targetNeedsTracking = false;
-      const existing = untracked(chatHistoryItems).find((item) => item.id === agentHistoryID) || null;
-      // A steered message's own task holds the reply to it, written while the steered task runs.
-      patchHistoryItem(agentHistoryID, { taskId: taskID, status, steeredInto: steerTargetTaskID, pendingSeed: historyPendingSeed(existing, pendingSeed), rawJSON: "" });
-      if (steerTargetTaskID) {
-        const placement = placeSteeredAgentAfterReply(agentHistoryID, steerTargetTaskID);
-        targetHistoryID = placement.historyID;
-        targetNeedsTracking = placement.needsTracking;
-        if (targetNeedsTracking) void startTaskStream(steerTargetTaskID, targetHistoryID, endpointRef);
+      if (needsHistory) {
+        replaceHistoryItems([emptyHistoryItem()]);
       } else {
-        void startTaskStream(taskID, agentHistoryID, endpointRef);
+        if (!steerTargetTaskID) applyComposerTopicLLMProfile(llmProfile);
+        patchHistoryItem(userHistoryID, { taskId: taskID, files: normalizeHistoryFileReferences(fileReferences), endpointRef, topicID: submittedTopicID });
+        const existing = untracked(chatHistoryItems).find((item) => item.id === agentHistoryID) || null;
+        // A steered message's own task holds the reply to it, written while the steered task runs.
+        patchHistoryItem(agentHistoryID, { taskId: taskID, status, steeredInto: steerTargetTaskID, pendingSeed: historyPendingSeed(existing, pendingSeed), rawJSON: "" });
+        if (steerTargetTaskID) {
+          const placement = placeSteeredAgentAfterReply(agentHistoryID, steerTargetTaskID);
+          targetHistoryID = placement.historyID;
+          targetNeedsTracking = placement.needsTracking;
+          if (targetNeedsTracking) void startTaskStream(steerTargetTaskID, targetHistoryID, endpointRef);
+        } else {
+          void startTaskStream(taskID, agentHistoryID, endpointRef);
+        }
       }
       if (usesTopics) {
         const topicID = submittedTopicID;
@@ -4082,8 +4094,12 @@ export function createChatController() {
           creatingTopic.set(false);
           selectedTopicID.set(topicID);
           // The thread on screen is this topic's: its first exchange.
-          historyItemsScope.set(historyScope());
+          if (!needsHistory) historyItemsScope.set(historyScope());
         });
+        if (needsHistory) void loadHistory();
+        else if (submitted?.topic_generation !== undefined || !requestBody.topic_id) {
+          observeHistoryGeneration(endpointRef, topicID, generation);
+        }
         if (String(requestBody.workspace_dir || "").trim()) {
           pendingWorkspaceDir.set("");
           applyWorkspacePayload({ topic_id: topicID, workspace_dir: requestBody.workspace_dir, source: "attachment" });
@@ -4092,10 +4108,11 @@ export function createChatController() {
         rememberTopicSelection(endpointRef, topicID);
         await loadTopics({ preferredTopicID: topicID, preserveSelection: true });
         // The page was left meanwhile (for Solo's workspaces): the address is that page's now.
-        if (!sameGeneration() || !viewActive || pageShown?.() === false) return true;
+        if (!viewActive || pageShown?.() === false) return true;
         if (endpointRef !== untracked(submitEndpointRef) || normalizeTopicID(untracked(selectedTopicID)) !== topicID) return true;
         await syncChatRoute(topicID, { replace: true });
       }
+      if (needsHistory || !sameGeneration()) return true;
       if (steerTargetTaskID && targetNeedsTracking) void pollTask(steerTargetTaskID, targetHistoryID, endpointRef);
       await pollTask(taskID, agentHistoryID, endpointRef);
       return true;

@@ -36,14 +36,38 @@ export function normalizeChatLLMProfiles(rawItems) {
   return profiles.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function lastUsedChatLLMProfile(rawTasks) {
+// Keep command handling in step with usesConsoleModelProfile in the daemon.
+function usesModelProfile(task) {
+  const [word = "", ...args] = text(task?.task).toLowerCase().split(/\s+/u);
+  const command = word.split("@")[0];
+  const hasFiles = Array.isArray(task?.file_references) && task.file_references.length > 0;
+  switch (command) {
+    case "/clear":
+    case "/reset":
+      return false;
+    case "/help":
+    case "/models":
+    case "/skills":
+    case "/workspace":
+    case "/stop":
+      return hasFiles;
+    case "/ctx":
+      return hasFiles || (args.length === 1 && args[0] === "compact");
+    case "/init":
+      return text(task?.result?.final?.output).split("\n", 1)[0] !== "--- AGENTS.md ---";
+    default:
+      return true;
+  }
+}
+
+export function lastUsedChatLLMProfile(rawTasks, savedProfile = "") {
   if (!Array.isArray(rawTasks)) {
-    return "";
+    return text(savedProfile);
   }
   let latestTask = null;
   let latestCreatedAt = 0;
   for (const task of rawTasks) {
-    if (text(task?.steer_target_task_id)) {
+    if (text(task?.steer_target_task_id) || !usesModelProfile(task)) {
       continue;
     }
     const parsedCreatedAt = Date.parse(text(task?.created_at));
@@ -53,7 +77,7 @@ export function lastUsedChatLLMProfile(rawTasks) {
       latestCreatedAt = createdAt;
     }
   }
-  return text(latestTask?.llm_profile);
+  return latestTask === null ? text(savedProfile) : text(latestTask.llm_profile);
 }
 
 export function resolveAvailableChatLLMProfile(rawProfile, profiles) {
