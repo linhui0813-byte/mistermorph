@@ -592,6 +592,7 @@ export function createChatController() {
   const composerLLMProfiles = signal<any[]>([]);
   const composerTopicLLMProfile = signal("");
   const composerLLMProfile = signal("");
+  let composerProfileSelection: { scope: string; value: string } | null = null;
   const composerSkills = signal<any[]>([]);
   const composerSkillsLoading = signal(false);
   const composerSkillsError = signal("");
@@ -1596,7 +1597,10 @@ export function createChatController() {
   }
 
   function syncComposerLLMProfile() {
-    composerLLMProfile.set(resolveAvailableChatLLMProfile(untracked(composerTopicLLMProfile), untracked(composerLLMProfiles)));
+    const profile = composerProfileSelection?.scope === historyScope()
+      ? composerProfileSelection.value
+      : untracked(composerTopicLLMProfile);
+    composerLLMProfile.set(resolveAvailableChatLLMProfile(profile, untracked(composerLLMProfiles)));
   }
 
   function applyComposerTopicLLMProfile(raw: string) {
@@ -4137,6 +4141,10 @@ export function createChatController() {
       if (usesTopics) {
         const topicID = submittedTopicID;
         batch(() => {
+          // The first send gives the draft its topic. Keep the choice with that composer.
+          if (!requestBody.topic_id && composerProfileSelection?.scope === scope) {
+            composerProfileSelection.scope = taskScope;
+          }
           creatingTopic.set(false);
           selectedTopicID.set(topicID);
           // The thread on screen is this topic's: its first exchange.
@@ -4525,6 +4533,16 @@ export function createChatController() {
   };
 
   /* ---------- lifetimes ---------- */
+
+  effect(() => {
+    const scope = currentHistoryScope();
+    untracked(() => {
+      if (composerProfileSelection && composerProfileSelection.scope !== scope) {
+        composerProfileSelection = null;
+        syncComposerLLMProfile();
+      }
+    });
+  });
 
   // A TODO item's topic gets its runs while nobody chats in it, so the poll also brings the time of
   // its latest run, which orders the TODO list.
@@ -4982,7 +5000,10 @@ export function createChatController() {
     },
     jumpToLatest,
     stickToBottom,
-    setLLMProfile: (value: string) => composerLLMProfile.set(value),
+    setLLMProfile: (value: string) => {
+      composerProfileSelection = { scope: historyScope(), value };
+      syncComposerLLMProfile();
+    },
     ensureComposerCommandsLoaded,
     ensureComposerSkillsLoaded,
     submitTask,

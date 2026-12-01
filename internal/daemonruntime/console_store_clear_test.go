@@ -66,12 +66,17 @@ func TestClearTopicKeepsRetainedTasksAndSurvivesReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(TaskInfo{ID: "pending", TopicID: topic.ID, Task: "late update", Status: TaskDone, CreatedAt: now}, TaskTrigger{})
+	write(TaskInfo{
+		ID: "late-steer", TopicID: topic.ID, Task: "follow-up to the old run",
+		SteerTargetTaskID: "old", Status: TaskDone, CreatedAt: now.Add(3 * time.Second),
+		Result: "late steering reply",
+	}, TaskTrigger{Source: "chat", Event: "chat_steer"})
 	reloaded := open()
 	assertEmpty(reloaded, 1)
 	if tasks := reloaded.List(TaskListOptions{TopicID: other.ID}); len(tasks) != 1 || tasks[0].ID != "other" {
 		t.Fatalf("other topic changed: %+v", tasks)
 	}
-	for _, id := range []string{"old", "pending", "command"} {
+	for _, id := range []string{"old", "pending", "command", "late-steer"} {
 		if task, ok := reloaded.Get(id); !ok || task.TopicGeneration != 0 {
 			t.Fatalf("retained %s = %+v", id, task)
 		}

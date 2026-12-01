@@ -360,6 +360,10 @@ func runREPL(sess *chatSession, model *chatModel, options ...tea.ProgramOption) 
 						result.turn.cancel(nil)
 					}
 				}
+				if !sess.turnInCurrentGeneration(result.turn) {
+					cleanupPreparedChatTurn(sess, result.turn)
+					continue
+				}
 
 				if result.err != nil {
 					if result.turn != nil && result.turn.checkpointStore != nil {
@@ -508,6 +512,13 @@ func runREPL(sess *chatSession, model *chatModel, options ...tea.ProgramOption) 
 					}
 				}
 				if pending != nil {
+					if !sess.turnInCurrentGeneration(pending.turn) {
+						cleanupPreparedChatTurn(sess, pending.turn)
+						pending = nil
+						safeSend(p, approvalClearedMsg{})
+						safeSend(p, agentResultMsg{err: errors.New("the conversation has been cleared or deleted; send your message again")})
+						continue
+					}
 					var approvalGuard *guard.Guard
 					if sess.taskRuntime != nil {
 						approvalGuard = sess.taskRuntime.SharedGuard
@@ -670,6 +681,7 @@ func runREPL(sess *chatSession, model *chatModel, options ...tea.ProgramOption) 
 					safeSend(p, agentResultMsg{err: err})
 				}
 				userBoundary := "chat:v1:" + runID + ":user"
+				sessionID := sess.conversationKey()
 				if sess.sharedTopics != nil {
 					task, err := sess.startLocalTask(runID, input)
 					if err != nil {
@@ -677,6 +689,7 @@ func runREPL(sess *chatSession, model *chatModel, options ...tea.ProgramOption) 
 						continue
 					}
 					currentTurn.sharedTask = &task
+					sessionID = daemonruntime.ConsoleRunKey(sess.conversationKey(), task.TopicGeneration)
 					safeSend(p, sessionStatusMsg{status: chatSessionStatusFromSession(sess)})
 					history, historyBoundaries, userBoundary, err = sess.localTopicHistory(task)
 					if err != nil {
@@ -692,7 +705,7 @@ func runREPL(sess *chatSession, model *chatModel, options ...tea.ProgramOption) 
 						currentTurn.soloSources = solo.NewSourceCollector(runID).WithSoloThreads(sess.sharedTopics.TopicStartedFromSolo)
 					}
 				}
-				checkpointStore, checkpointErr := contextcheckpoint.NewFileStore(sess.contextCheckpointRoot(), sess.conversationKey())
+				checkpointStore, checkpointErr := contextcheckpoint.NewFileStore(sess.contextCheckpointRoot(), sessionID)
 				if checkpointErr != nil {
 					failTurn(checkpointErr)
 					continue
@@ -711,7 +724,7 @@ func runREPL(sess *chatSession, model *chatModel, options ...tea.ProgramOption) 
 				turnCtx = llmstats.WithRunID(turnCtx, runID)
 				turnCtx = topiccontext.WithScope(turnCtx, topiccontext.Scope{
 					Runtime:         "chat",
-					ConversationKey: sess.conversationKey(),
+					ConversationKey: sessionID,
 					TopicID:         sess.topicID,
 				})
 				// Before the engine is prepared: ask_user is registered from this context.
@@ -737,7 +750,6 @@ func runREPL(sess *chatSession, model *chatModel, options ...tea.ProgramOption) 
 				active = currentTurn
 				historySnapshot := append([]llm.Message(nil), history...)
 				historyBoundarySnapshot := append([]string(nil), historyBoundaries...)
-				sessionID := sess.conversationKey()
 				startChatTurn(sess, currentTurn, turnCtx, resultCh, func(turnCtx context.Context) (*agent.Final, *agent.Context, error) {
 					return prepared.Engine.Run(turnCtx, runInput, agent.RunOptions{
 						SessionID:              sessionID,

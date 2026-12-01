@@ -81,7 +81,7 @@ func (r *consoleLocalRuntime) replaceTaskWithGeneration(ctx context.Context, gen
 		Event:  "chat_edit",
 		Ref:    "web/console",
 	})
-	job, resp, removed, err := r.acceptTaskReplacing(
+	job, resp, removed, err := r.admitTask(
 		generation,
 		task,
 		strings.TrimSpace(req.Model),
@@ -92,7 +92,7 @@ func (r *consoleLocalRuntime) replaceTaskWithGeneration(ctx context.Context, gen
 		"",
 		target.FileReferences,
 		trigger,
-		targetID,
+		consoleTaskAdmission{replaceTaskID: targetID},
 	)
 	if err != nil {
 		return daemonruntime.ReplaceTaskResponse{}, err

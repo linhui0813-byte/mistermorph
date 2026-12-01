@@ -43,11 +43,13 @@ function runtime() {
     },
     "POST /proxy:/tasks": (request) => {
       sends.push(request);
-      const fresh = turn("fresh", request.json.task, "Fresh reply", 4, { topic_generation: generation });
+      const id = tasks.some((task) => task.id === "fresh") ? "fresh-peer" : "fresh";
+      const fresh = turn(id, request.json.task, "Fresh reply", 4, { topic_generation: generation, llm_profile: request.json.llm_profile });
       tasks.push(fresh);
       return { body: fresh };
     },
     "GET /proxy:/tasks/fresh": () => ({ body: tasks.find((task) => task.id === "fresh") }),
+    "GET /proxy:/tasks/fresh-peer": () => ({ body: tasks.find((task) => task.id === "fresh-peer") }),
   };
   return {
     api,
@@ -62,6 +64,12 @@ function runtime() {
 async function send(app: App, text: string) {
   await app.type(COMPOSER, text);
   await app.press(SEND);
+}
+
+async function selectProfile(app: App, profile: string) {
+  await app.press("label:LLM profile: chosen");
+  await app.press(`text:${profile}`);
+  await app.waitFor(`label:LLM profile: ${profile}`);
 }
 
 function socketReady(app: App, target: string) {
@@ -333,6 +341,64 @@ for (const reconnect of [false, true]) {
     expect(r.sends[0].json.llm_profile).toBe(reconnect ? undefined : "new-profile");
   });
 }
+
+for (const profile of ["new-profile", "Default"]) {
+  test(`the window that clears keeps its explicit ${profile} while its peer sends with the saved profile`, async () => {
+    const r = runtime();
+    const { app: desktop } = await openConsole({ location: CHAT, api: r.api, runtime: "desktop", clearTopicSockets: true, clock: true });
+    const { app: tablet } = await openConsole({ location: CHAT, api: r.api, platform: "ios", width: 820, height: 1180, clearTopicSockets: true, clock: true });
+    const from = profile === "Default" ? tablet : desktop;
+    const peer = from === tablet ? desktop : tablet;
+    for (const app of [from, peer]) {
+      await app.waitFor("Previous reply");
+      await app.waitFor("label:LLM profile: chosen");
+      await socketReady(app, NOTIFICATIONS);
+    }
+    await selectProfile(from, profile);
+    await send(from, "/clear");
+    await from.waitFor(EMPTY);
+    await clearFrame(peer, r.generation());
+    await peer.waitFor(EMPTY);
+
+    await send(from, "Send from the window that cleared");
+    await from.waitFor("Fresh reply");
+    await send(peer, "Send from the peer window");
+    await peer.waitFor("Fresh reply");
+    expect(r.sends.length).toBe(2);
+    expect(r.sends[0].json.topic_generation).toBe(1);
+    expect(r.sends[0].json.llm_profile).toBe(profile === "Default" ? undefined : profile);
+    expect(r.sends[1].json.topic_generation).toBe(1);
+    expect(r.sends[1].json.llm_profile).toBe("chosen");
+  });
+}
+
+test("a peer keeps its local choice when a late send response reveals the clear", async () => {
+  const r = runtime();
+  const old = turn("old-send", "Sent before clear", "Archived reply", 4, { topic_generation: 0 });
+  const { app, calls } = await openConsole({ location: CHAT, clearTopicSockets: true, api: {
+    ...r.api,
+    "POST /proxy:/tasks": (request) => {
+      if (request.json.task !== old.task) return (r.api["POST /proxy:/tasks"] as (r: ApiRequest) => StubResponse)(request);
+      r.sends.push(request);
+      return { body: old };
+    },
+  } });
+  await app.waitFor("Previous reply");
+  await app.waitFor("label:LLM profile: chosen");
+  await selectProfile(app, "new-profile");
+  await app.host.send("morph.fixture.hold-response", "POST /tasks");
+  await send(app, old.task);
+  await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === "POST /tasks"));
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+  await app.host.send("morph.fixture.release-response", "POST /tasks");
+  await app.waitFor(EMPTY, { timeout: 2000 });
+  await send(app, "Send after the late response");
+  await app.waitFor("Fresh reply");
+  expect(calls.some((call) => call.uri === "/tasks/old-send")).toBe(false);
+  expect(app.shows("Archived reply")).toBe(false);
+  expect(r.sends.map((request) => request.json.llm_profile)).toEqual(["new-profile", "new-profile"]);
+  expect(r.sends[1].json.topic_generation).toBe(1);
+});
 
 for (const modelTurn of [false, true]) {
   test(`reopening with /help ${modelTurn ? "keeps an explicit Default model turn" : "restores the saved profile"}`, async () => {

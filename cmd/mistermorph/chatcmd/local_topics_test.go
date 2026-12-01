@@ -316,3 +316,64 @@ func TestLocalTopicSelectionAndResetUseSharedWorkspaceAndHistory(t *testing.T) {
 		t.Fatal("lost shared checkpoint scope")
 	}
 }
+
+func TestClearArchivesRacingTerminalSteerAndRejectsNewSteering(t *testing.T) {
+	ctx := context.Background()
+	sess := &chatSession{fileStateDir: t.TempDir(), rootContext: ctx}
+	if err := sess.openLocalTopics(""); err != nil {
+		t.Fatal(err)
+	}
+	defer sess.closeLocalTopics()
+	old, err := sess.startLocalTask("old", "pre-clear question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	steering := &chatTurnSteering{control: runtimecontrol.New(), key: sess.conversationKey(), runID: old.ID}
+	lease, err := steering.control.StartLease(ctx, time.Minute, runtimecontrol.ActiveRun{
+		Runtime: chatSteerRuntime, ConversationKey: steering.key, TaskID: old.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Finish()
+	turn := &activeChatTurn{sharedTask: &old, steering: steering}
+	racing := steering.control.Steer(chatSteerRuntime, steering.key, "accepted just before clear")
+	if !racing.Queued {
+		t.Fatalf("pre-clear steer = %+v", racing)
+	}
+	if _, err := sess.sharedTopics.ClearTopic(old.TopicID); err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []runtimecontrol.SteerResult{racing, {Reason: runtimecontrol.SteerRejectedFinishing}} {
+		id, err := sess.recordLocalSteer(turn, "recorded after clear", result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Queued {
+			err = sess.finishLocalSteer(id, runtimecontrol.SteerReply{Text: "late steering reply", Status: runtimecontrol.SteerReplied})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		retained, ok := sess.sharedTopics.Get(id)
+		if !ok || retained.TopicGeneration != old.TopicGeneration || chathistory.TaskResultOutput(retained.Result) == "" {
+			t.Fatalf("archived steer = %+v", retained)
+		}
+	}
+	if err := sess.steerActiveTurn(turn, "sent after clear", func(text string) { t.Errorf("old turn replied: %q", text) }); err == nil {
+		t.Fatal("the terminal allowed steering into the old run")
+	}
+	if got := lease.SteerQueue.Drain(); len(got) != 1 || got[0] != "accepted just before clear" {
+		t.Fatalf("old run received unexpected steering: %v", got)
+	}
+	fresh, err := sess.startLocalTask("fresh", "first fresh question")
+	if err != nil || fresh.TopicGeneration != old.TopicGeneration+1 {
+		t.Fatalf("fresh task = %+v, %v", fresh, err)
+	}
+	if history, _, _, err := sess.localTopicHistory(fresh); err != nil || len(history) != 0 {
+		t.Fatalf("fresh task inherited history: %v, %v", history, err)
+	}
+	if items := sess.sharedTopics.List(daemonruntime.TaskListOptions{TopicID: old.TopicID}); len(items) != 1 || items[0].ID != fresh.ID {
+		t.Fatalf("fresh transcript = %+v", items)
+	}
+}

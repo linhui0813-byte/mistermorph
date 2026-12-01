@@ -3,6 +3,7 @@ package chatcmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -153,14 +154,17 @@ func (s *chatSession) startLocalTask(id, input string) (daemonruntime.TaskInfo, 
 	}
 	now := time.Now().UTC()
 	task := daemonruntime.TaskInfo{ID: id, TopicID: s.topicID, Task: input, Model: s.mainCfg.Model, Timeout: s.timeout.String(), Status: daemonruntime.TaskRunning, CreatedAt: now, StartedAt: &now}
-	err := s.sharedTopics.UpsertWithTrigger(task, daemonruntime.TaskTrigger{Source: "chat", Event: "chat_submit", Ref: s.chatOwner, TraceID: id}, "")
+	err := s.sharedTopics.AdmitTask(&task, daemonruntime.TaskTrigger{Source: "chat", Event: "chat_submit", Ref: s.chatOwner, TraceID: id}, "")
 	return task, err
 }
 
 func (s *chatSession) localTopicHistory(current daemonruntime.TaskInfo) ([]llm.Message, []string, string, error) {
-	tasks := s.sharedTopics.List(daemonruntime.TaskListOptions{TopicID: current.TopicID, Limit: 200})
+	tasks, topic := s.sharedTopics.ListTopicTasks(daemonruntime.TaskListOptions{TopicID: current.TopicID, Limit: 200})
 	if err := s.sharedTopics.ProjectionError(); err != nil {
 		return nil, nil, "", err
+	}
+	if topic.DeletedAt != nil || topic.Generation != current.TopicGeneration {
+		return nil, nil, "", errors.New("the conversation has been cleared or deleted")
 	}
 	history := chathistory.BuildTaskHistory(tasks, current, 200)
 	messages := make([]llm.Message, 0, len(history))
@@ -224,7 +228,7 @@ func (s *chatSession) resetLocalTopic(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = contextcheckpoint.Reset(ctx, s.contextCheckpointRoot(), s.conversationKey())
+	err = contextcheckpoint.Reset(ctx, s.contextCheckpointRoot(), daemonruntime.ConsoleRunKey(s.conversationKey(), task.TopicGeneration))
 	writeErr := s.recordLocalResult(chatTurnResult{turn: &activeChatTurn{sharedTask: &task}, final: &agent.Final{Output: "Session reset."}, err: err})
 	if err != nil {
 		return err

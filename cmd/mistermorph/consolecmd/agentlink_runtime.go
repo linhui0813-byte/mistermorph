@@ -3,14 +3,17 @@ package consolecmd
 import (
 	"context"
 	"fmt"
-	"github.com/quailyquaily/mistermorph/internal/jobtriggers"
 	"log/slog"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/quailyquaily/mistermorph/internal/agentlink"
 	agentlinkruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/agentlink"
 	"github.com/quailyquaily/mistermorph/internal/configdefaults"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
+	"github.com/quailyquaily/mistermorph/internal/jobtriggers"
 )
 
 // reloadAgentLinkRunner restarts the runner that answers Agent Link messages, on the current
@@ -74,12 +77,34 @@ func (r *consoleLocalRuntime) deliverAgentLinkLateReply(ctx context.Context, rep
 		return fmt.Errorf("the answer was not asked for from a Console topic")
 	}
 	topicID := strings.TrimSpace(reply.Origin.TopicID)
+	key := buildConsoleConversationKey(topicID)
+	var originGeneration uint64
+	if originKey := reply.Origin.ConversationKey; originKey != "" && originKey != key {
+		suffix, ok := strings.CutPrefix(originKey, key+":generation:")
+		parsed, err := strconv.ParseUint(suffix, 10, 64)
+		if !ok || err != nil {
+			return fmt.Errorf("invalid Console conversation key for the late reply")
+		}
+		originGeneration = parsed
+	}
 	peer := strings.TrimSpace(reply.PeerName)
 	if peer == "" {
 		peer = reply.ContactID
 	}
 	task := fmt.Sprintf("[Agent Link] %s (%s) answered the message you sent it:\n\n%s", peer, reply.ContactID, agentlink.TextWithAttachmentNotes(reply.Message))
-	if result := r.trySteerConsoleRun(task, topicID); result.Found {
+	trigger := daemonruntime.TaskTrigger{Source: "agentlink", Event: "reply", Ref: reply.Message.MessageID}
+	r.topicAdmissionMu.Lock()
+	unlock := sync.OnceFunc(r.topicAdmissionMu.Unlock)
+	defer unlock()
+	if originGeneration != r.topicGeneration(topicID) {
+		now := time.Now().UTC()
+		info := daemonruntime.TaskInfo{
+			ID: "agentlink-reply:" + reply.Message.MessageID, Task: task, TopicID: topicID,
+			Status: daemonruntime.TaskDone, CreatedAt: now, FinishedAt: &now,
+		}
+		return r.store.AdmitTaskInGeneration(&info, trigger, originGeneration)
+	}
+	if r.runControl != nil && r.runControl.Steer("console", daemonruntime.ConsoleRunKey(key, originGeneration), task).Found {
 		return nil
 	}
 	generation, err := r.captureGeneration()
@@ -90,8 +115,14 @@ func (r *consoleLocalRuntime) deliverAgentLinkLateReply(ctx context.Context, rep
 	if generation.reader != nil {
 		timeout = consoleDefaultTimeoutFromReader(generation.reader)
 	}
-	_, ownershipTransferred, err := r.submitTaskViaBus(ctx, generation, task, "", "", timeout,
-		topicID, "", "", nil, daemonruntime.TaskTrigger{Source: "agentlink", Event: "reply", Ref: reply.Message.MessageID})
+	job, resp, _, err := r.admitTask(generation, task, "", "", timeout, topicID, "", "", nil, trigger,
+		consoleTaskAdmission{topicGeneration: &originGeneration})
+	unlock()
+	if err != nil {
+		generation.release()
+		return err
+	}
+	_, ownershipTransferred, err := r.publishAcceptedTask(ctx, job, resp)
 	if !ownershipTransferred {
 		generation.release()
 	}

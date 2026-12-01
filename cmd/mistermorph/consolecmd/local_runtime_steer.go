@@ -76,7 +76,7 @@ func (r *consoleLocalRuntime) steerConsoleConversation(job consoleLocalTaskJob) 
 // submitSteerTask records a message steered into a running task as a task of its own, running
 // until its reply is written. The reply, or what kept the message from the task, is its output.
 func (r *consoleLocalRuntime) submitSteerTask(generation *consoleLocalRuntimeGeneration, result runtimecontrol.SteerResult, task string, timeout time.Duration, topicID string, topicTitle string, workspaceDir string, trigger daemonruntime.TaskTrigger) (daemonruntime.SubmitTaskResponse, error) {
-	job, _, err := r.acceptTask(generation, task, "", "", timeout, topicID, topicTitle, workspaceDir, nil, trigger)
+	job, _, _, err := r.admitTask(generation, task, "", "", timeout, topicID, topicTitle, workspaceDir, nil, trigger, consoleTaskAdmission{steer: &result})
 	if err != nil {
 		return daemonruntime.SubmitTaskResponse{}, err
 	}
@@ -90,7 +90,6 @@ func (r *consoleLocalRuntime) submitSteerTask(generation *consoleLocalRuntimeGen
 	if err := updater.Update(job.TaskID, func(info *daemonruntime.TaskInfo) {
 		info.Status = daemonruntime.TaskRunning
 		info.StartedAt = &startedAt
-		info.SteerTargetTaskID = steerTargetTaskID
 	}); err != nil {
 		return daemonruntime.SubmitTaskResponse{}, err
 	}
@@ -140,7 +139,7 @@ func (r *consoleLocalRuntime) finishSteerTask(taskID string, reply runtimecontro
 // steerConsoleChild sends task to the child childID of the task running in topicID: the child
 // takes it in at its next step. A message it cannot take is refused (SteerRejectedError) and
 // nothing is sent, so the person keeps it and may send it to the parent instead.
-func (r *consoleLocalRuntime) steerConsoleChild(task string, topicID string, childID string, hasFiles bool) (daemonruntime.SubmitTaskResponse, error) {
+func (r *consoleLocalRuntime) steerConsoleChild(task string, topicID string, childID string, hasFiles bool, generation uint64) (daemonruntime.SubmitTaskResponse, error) {
 	if hasFiles {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("a message for a subagent cannot carry files")
 	}
@@ -149,7 +148,8 @@ func (r *consoleLocalRuntime) steerConsoleChild(task string, topicID string, chi
 	}
 	result := runtimecontrol.ChildSteerResult{Reason: runtimecontrol.SteerRejectedNoRun}
 	if r != nil && r.runControl != nil {
-		result = r.runControl.SteerChild("console", r.currentTopicRunKey(topicID), childID, task)
+		runKey := daemonruntime.ConsoleRunKey(buildConsoleConversationKey(topicID), generation)
+		result = r.runControl.SteerChild("console", runKey, childID, task)
 	}
 	if !result.Queued {
 		return daemonruntime.SubmitTaskResponse{}, &daemonruntime.SteerRejectedError{
@@ -164,6 +164,7 @@ func (r *consoleLocalRuntime) steerConsoleChild(task string, topicID string, chi
 		ID:                     result.TaskID,
 		Status:                 daemonruntime.TaskRunning,
 		TopicID:                topicID,
+		TopicGeneration:        generation,
 		SteerTargetTaskID:      result.TaskID,
 		SteerTargetChildID:     result.ChildID,
 		SteerTargetChildTaskID: result.ChildTaskID,

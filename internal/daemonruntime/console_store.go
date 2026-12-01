@@ -289,20 +289,30 @@ func (s *ConsoleFileStore) RecordTaskUpsert(info TaskInfo, trigger TaskTrigger) 
 }
 
 func (s *ConsoleFileStore) UpsertWithTrigger(info TaskInfo, trigger TaskTrigger, topicTitle string) error {
-	return s.putTask(&info, trigger, topicTitle, "")
+	return s.putTask(&info, trigger, topicTitle, "", nil)
 }
 
 // AdmitTask records a new task and returns its generation to the caller through info.
 func (s *ConsoleFileStore) AdmitTask(info *TaskInfo, trigger TaskTrigger, topicTitle string) error {
-	return s.putTask(info, trigger, topicTitle, "")
+	return s.putTask(info, trigger, topicTitle, "", nil)
 }
 
 // UpsertDerivedTask records output belonging to another task in the same topic.
 func (s *ConsoleFileStore) UpsertDerivedTask(info TaskInfo, trigger TaskTrigger, sourceID string) error {
-	return s.putTask(&info, trigger, "", sourceID)
+	return s.AdmitDerivedTask(&info, trigger, "", sourceID)
 }
 
-func (s *ConsoleFileStore) putTask(admitted *TaskInfo, trigger TaskTrigger, topicTitle, sourceID string) error {
+// AdmitDerivedTask records a task in its source's generation and returns the assigned generation.
+func (s *ConsoleFileStore) AdmitDerivedTask(info *TaskInfo, trigger TaskTrigger, topicTitle, sourceID string) error {
+	return s.putTask(info, trigger, topicTitle, strings.TrimSpace(sourceID), nil)
+}
+
+// AdmitTaskInGeneration records delayed work in the generation where it originated.
+func (s *ConsoleFileStore) AdmitTaskInGeneration(info *TaskInfo, trigger TaskTrigger, generation uint64) error {
+	return s.putTask(info, trigger, "", "", &generation)
+}
+
+func (s *ConsoleFileStore) putTask(admitted *TaskInfo, trigger TaskTrigger, topicTitle, sourceID string, generation *uint64) error {
 	if s == nil {
 		return nil
 	}
@@ -322,15 +332,23 @@ func (s *ConsoleFileStore) putTask(admitted *TaskInfo, trigger TaskTrigger, topi
 	currentTopic, topicExists := s.topics[info.TopicID]
 	previous, existed := s.items[info.ID]
 	info.TopicGeneration = currentTopic.Generation
+	if sourceID == "" {
+		sourceID = info.SteerTargetTaskID
+	}
 	if existed {
 		info.TopicGeneration = previous.TopicGeneration
+	} else if generation != nil {
+		if !topicExists || *generation > currentTopic.Generation {
+			return ErrTopicNotFound
+		}
+		info.TopicGeneration = *generation
 	} else if source, ok := s.items[sourceID]; ok && source.TopicID == info.TopicID {
 		info.TopicGeneration = source.TopicGeneration
 	}
 	if !existed && topicDeleted(currentTopic) {
 		return fmt.Errorf("topic %q was deleted", info.TopicID)
 	}
-	if !existed && activeConsoleTask(info) && info.SteerTargetTaskID == "" {
+	if !existed && info.TopicGeneration == currentTopic.Generation && activeConsoleTask(info) && info.SteerTargetTaskID == "" {
 		for _, other := range s.items {
 			if other.TopicID == info.TopicID && other.TopicGeneration == info.TopicGeneration && activeConsoleTask(other) && other.SteerTargetTaskID == "" &&
 				(trigger.Source == "chat" || s.triggers[other.ID].Source == "chat") {

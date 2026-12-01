@@ -2,6 +2,7 @@ package chatcmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -106,6 +107,9 @@ func chatSteerConversation(history []llm.Message) []runtimecontrol.ConversationL
 // steerActiveTurn steers input into turn and shows the reply through show once it is written. In a
 // shared topic, the message and its reply are recorded as a task steered into the turn's task.
 func (s *chatSession) steerActiveTurn(turn *activeChatTurn, input string, show func(text string)) error {
+	if !s.turnInCurrentGeneration(turn) {
+		return errors.New("the conversation has been cleared or deleted; send again when the old turn ends")
+	}
 	var result runtimecontrol.SteerResult
 	if turn != nil && turn.steering != nil {
 		result = turn.steering.control.Steer(chatSteerRuntime, turn.steering.key, input)
@@ -117,13 +121,24 @@ func (s *chatSession) steerActiveTurn(turn *activeChatTurn, input string, show f
 	}
 	recordID, recordErr := s.recordLocalSteer(turn, input, result)
 	respondErr := turn.steering.replies.Respond(result, func(_ context.Context, reply runtimecontrol.SteerReply) error {
-		show(reply.Text)
+		if s.turnInCurrentGeneration(turn) {
+			show(reply.Text)
+		}
 		return s.finishLocalSteer(recordID, reply)
 	})
 	if recordErr != nil {
 		return recordErr
 	}
 	return respondErr
+}
+
+func (s *chatSession) turnInCurrentGeneration(turn *activeChatTurn) bool {
+	if turn == nil || turn.sharedTask == nil {
+		return true
+	}
+	task := turn.sharedTask
+	topic, ok := s.sharedTopics.GetTopic(task.TopicID)
+	return ok && topic.DeletedAt == nil && topic.Generation == task.TopicGeneration
 }
 
 // recordLocalSteer records a message steered into a shared topic's turn as a task running until
@@ -142,7 +157,7 @@ func (s *chatSession) recordLocalSteer(turn *activeChatTurn, input string, resul
 		task.Status, task.FinishedAt = daemonruntime.TaskDone, &now
 		task.Result = map[string]any{"final": &agent.Final{Output: runtimecontrol.SteerRejectedText(result.Reason)}, "steer_reply_status": string(runtimecontrol.SteerNotQueued)}
 	}
-	if err := s.sharedTopics.UpsertWithTrigger(task, daemonruntime.TaskTrigger{Source: "chat", Ref: s.chatOwner, Event: "chat_steer"}, ""); err != nil {
+	if err := s.sharedTopics.UpsertDerivedTask(task, daemonruntime.TaskTrigger{Source: "chat", Ref: s.chatOwner, Event: "chat_steer"}, turn.sharedTask.ID); err != nil {
 		return "", err
 	}
 	return task.ID, nil

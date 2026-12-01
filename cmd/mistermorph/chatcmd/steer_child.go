@@ -66,7 +66,7 @@ func (s *chatSession) steerChildCommand(turn *activeChatTurn, args string, rows 
 	if err != nil {
 		return "", err
 	}
-	if turn == nil || turn.steering == nil {
+	if turn == nil || turn.steering == nil || !s.turnInCurrentGeneration(turn) {
 		return "", errors.New(runtimecontrol.ChildSteerRejectedText(runtimecontrol.ChildSteerResult{Reason: runtimecontrol.SteerRejectedNoRun}))
 	}
 	result := turn.steering.control.SteerChild(chatSteerRuntime, turn.steering.key, id, text)

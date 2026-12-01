@@ -1368,7 +1368,7 @@ func (r *consoleLocalRuntime) deleteTopic(id string) (bool, error) {
 		_, _, _ = store.Delete(conversationKey)
 	}
 	for revision := uint64(0); ; revision++ {
-		runKey := consoleRunKey(conversationKey, revision)
+		runKey := daemonruntime.ConsoleRunKey(conversationKey, revision)
 		if r.runControl != nil {
 			r.runControl.Stop("console", runKey, "topic_deleted")
 		}
@@ -1685,9 +1685,11 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 			return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("topic not found")
 		}
 	}
-	if req.TopicGeneration != nil && *req.TopicGeneration != r.topicGeneration(req.TopicID) {
+	topicGeneration := r.topicGeneration(req.TopicID)
+	if req.TopicGeneration != nil && *req.TopicGeneration != topicGeneration {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("the conversation has been cleared")
 	}
+	runKey := daemonruntime.ConsoleRunKey(buildConsoleConversationKey(req.TopicID), topicGeneration)
 	timeout := consoleDefaultTimeoutFromReader(generation.reader)
 	if strings.TrimSpace(req.Timeout) != "" {
 		d, err := time.ParseDuration(strings.TrimSpace(req.Timeout))
@@ -1704,7 +1706,7 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 	task := strings.TrimSpace(req.Task)
 	if childID := strings.TrimSpace(req.SteerTargetChildID); childID != "" {
 		// A message for a child goes to it as written: never a command, a new task or the parent.
-		return r.steerConsoleChild(task, strings.TrimSpace(req.TopicID), childID, len(req.FileReferences) > 0)
+		return r.steerConsoleChild(task, strings.TrimSpace(req.TopicID), childID, len(req.FileReferences) > 0, topicGeneration)
 	}
 	command, _ := chatcommands.ParseCommand(task)
 	command = chatcommands.NormalizeCommand(command)
@@ -1718,11 +1720,11 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 	// it references. Such a message is refused, rather than let the run take the links for data
 	// it was given; without a run in progress it starts a task, which reads them as it starts.
 	hasJobReferences := len(jobrefs.ExtractIDs(task)) > 0
-	if hasJobReferences && r.runControl != nil && r.runControl.Steerable("console", r.currentTopicRunKey(req.TopicID)) {
+	if hasJobReferences && r.runControl != nil && r.runControl.Steerable("console", runKey) {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest(consoleSteerJobReferenceRefusal)
 	}
-	if !hasJobReferences && !contextCompactionOnly && command != "/reset" && command != "/init" && command != "/update" && len(req.FileReferences) == 0 {
-		if result := r.trySteerConsoleRun(task, strings.TrimSpace(req.TopicID)); result.Found {
+	if r.runControl != nil && !hasJobReferences && !contextCompactionOnly && command != "/reset" && command != "/init" && command != "/update" && len(req.FileReferences) == 0 {
+		if result := r.runControl.Steer("console", runKey, task); result.Found {
 			resp, err := r.submitSteerTask(
 				generation,
 				result,
@@ -1771,13 +1773,6 @@ func consoleJobReferenceRequester(trigger daemonruntime.TaskTrigger) *jobrefs.Re
 		return &jobrefs.Requester{}
 	}
 	return nil
-}
-
-func (r *consoleLocalRuntime) trySteerConsoleRun(task string, topicID string) runtimecontrol.SteerResult {
-	if r == nil || r.runControl == nil || strings.TrimSpace(task) == "" {
-		return runtimecontrol.SteerResult{}
-	}
-	return r.runControl.Steer("console", r.currentTopicRunKey(topicID), task)
 }
 
 func (r *consoleLocalRuntime) stopTask(_ context.Context, req daemonruntime.StopTaskRequest) (daemonruntime.StopTaskResponse, error) {

@@ -1,6 +1,7 @@
 package daemonruntime
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -8,6 +9,14 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/chathistory"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
+
+// ConsoleRunKey identifies the conversation state of one topic generation.
+func ConsoleRunKey(conversationKey string, generation uint64) string {
+	if generation == 0 {
+		return conversationKey
+	}
+	return conversationKey + ":generation:" + strconv.FormatUint(generation, 10)
+}
 
 // ClearTopic starts a new conversation within an existing topic. A single journal event
 // advances the generation. The tasks, including unfinished work, stay in the journal.

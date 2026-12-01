@@ -14,9 +14,13 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/quailyquaily/mistermorph/agent"
+	"github.com/quailyquaily/mistermorph/internal/agentlink"
+	"github.com/quailyquaily/mistermorph/internal/audience"
+	agentlinkruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/agentlink"
 	"github.com/quailyquaily/mistermorph/internal/contextcheckpoint"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
 	"github.com/quailyquaily/mistermorph/internal/llmutil"
+	"github.com/quailyquaily/mistermorph/internal/memories"
 	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
 	"github.com/quailyquaily/mistermorph/internal/runtimepaths"
 	"github.com/quailyquaily/mistermorph/internal/topiccontext"
@@ -32,7 +36,7 @@ func TestDeleteClearedTopicRemovesAllGenerationSnapshots(t *testing.T) {
 	old.Generation.paths = paths
 	snapshots := topiccontext.NewStore(paths.TopicContextPath)
 	other := buildConsoleConversationKey("another-topic")
-	for _, key := range []string{old.runKey(), consoleRunKey(old.ConversationKey, 1), consoleRunKey(old.ConversationKey, 2), other} {
+	for _, key := range []string{old.runKey(), daemonruntime.ConsoleRunKey(old.ConversationKey, 1), daemonruntime.ConsoleRunKey(old.ConversationKey, 2), other} {
 		snapshots.ObserveRequest(topiccontext.WithScope(ctx, topiccontext.Scope{ConversationKey: key}),
 			llm.Request{Model: "test"}, topiccontext.UsageSample{Scene: "console.loop", InputTokens: 20})
 		if _, found, err := snapshots.Snapshot(key); err != nil || !found {
@@ -48,7 +52,7 @@ func TestDeleteClearedTopicRemovesAllGenerationSnapshots(t *testing.T) {
 		t.Fatalf("delete = %v, err = %v", deleted, err)
 	}
 	for _, generation := range []uint64{0, 1, 2} {
-		key := consoleRunKey(old.ConversationKey, generation)
+		key := daemonruntime.ConsoleRunKey(old.ConversationKey, generation)
 		if _, found, err := snapshots.Snapshot(key); err != nil || found {
 			t.Errorf("deleted generation %d snapshot found = %v, err = %v", generation, found, err)
 		}
@@ -62,10 +66,30 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	rt, old, _ := newConsoleProgressPersistenceRuntime(t, nil, "work", false)
 	defer old.Generation.release()
 	ctx := context.Background()
+	old.Generation.paths = runtimepaths.FromReader(old.Generation.reader)
+	memoryPath := old.Generation.paths.MemoryDBPath
+	memoryStore, err := memories.Open(ctx, memoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := audience.Owner()
+	saved, saveErr := memoryStore.Save(ctx, owner, memories.Draft{
+		Subject: memories.SubjectGeneral, Name: "saved-preference", Type: memories.TypeFeedback,
+		Description: "Work preference", Body: "Use metric units.",
+	})
+	closeErr := memoryStore.Close()
+	if saveErr != nil || closeErr != nil {
+		t.Fatalf("saving memory: %v, closing memory store: %v", saveErr, closeErr)
+	}
 	if err := rt.store.Upsert(daemonruntime.TaskInfo{
 		ID: "previous", TopicID: old.TopicID, Task: "pre-clear user text",
 		Status: daemonruntime.TaskDone, CreatedAt: old.CreatedAt.Add(-time.Minute),
 		Result: map[string]any{"final": map[string]any{"output": "pre-clear reply text"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.store.Update(old.TaskID, func(task *daemonruntime.TaskInfo) {
+		task.LLMProfile = "previous-profile"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +124,7 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	defer lease.Finish()
 
 	topic, err := rt.clearTopic(old.TopicID)
-	if err != nil || topic.Generation != 1 || lease.Context.Err() == nil {
+	if err != nil || topic.Generation != 1 || topic.LastLLMProfile != "previous-profile" || lease.Context.Err() == nil {
 		t.Fatalf("clear = %+v, err = %v, old lease = %v", topic, err, lease.Context.Err())
 	}
 	zero := uint64(0)
@@ -116,8 +140,16 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	old.Generation.commonDeps.ResolveLLMRouteWithProfile = func(purpose, profile string) (llmutil.ResolvedRoute, error) {
+		if profile != "explicit-profile" {
+			t.Errorf("requested profile = %q", profile)
+		}
+		route, err := old.Generation.commonDeps.ResolveLLMRoute(purpose)
+		route.ClientConfig.Model = "explicit-model"
+		return route, err
+	}
 	old.Generation.acquire()
-	job, submitted, err := rt.acceptTask(old.Generation, "first message after clear", "", "", time.Minute, old.TopicID, "", "", nil, daemonruntime.TaskTrigger{Source: "ui"})
+	job, submitted, err := rt.acceptTask(old.Generation, "first message after clear", "", "explicit-profile", time.Minute, old.TopicID, "", "", nil, daemonruntime.TaskTrigger{Source: "ui"})
 	if err != nil {
 		old.Generation.release()
 		t.Fatal(err)
@@ -136,6 +168,9 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 		})
 	}
 	rt.handleTaskJob(ctx, job.runKey(), job)
+	if request.Model != "explicit-model" {
+		t.Errorf("fresh model request used %q", request.Model)
+	}
 	raw, err := json.Marshal(request.Messages)
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +192,57 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	}
 	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "keep" {
 		t.Fatalf("workspace changed: %q, %v", b, err)
+	}
+	reopened, err := memories.Open(ctx, memoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if memory, found, err := reopened.Get(ctx, owner, saved.Memory.ID); err != nil || !found ||
+		memory.Body != saved.Memory.Body || memory.UpdatedAt != saved.Memory.UpdatedAt {
+		t.Fatalf("saved memory changed: %+v, %v", memory, err)
+	}
+}
+
+func TestConsoleClearArchivesLateAgentLinkReply(t *testing.T) {
+	f := newConsoleSteerFixture(t)
+	topic, err := f.rt.clearTopic(f.topicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := buildConsoleConversationKey(f.topicID)
+	ctx := context.Background()
+	fresh, err := f.control.StartLease(ctx, time.Minute, runtimecontrol.ActiveRun{
+		Runtime: "console", ConversationKey: daemonruntime.ConsoleRunKey(key, topic.Generation), TaskID: "fresh",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Finish()
+	reply := agentlinkruntime.LateReply{
+		Origin:    agentlink.Origin{Runtime: "console", TopicID: f.topicID, ConversationKey: key},
+		ContactID: "peer",
+		Message:   agentlink.Message{MessageID: "old-reply"},
+	}
+	if err := f.rt.deliverAgentLinkLateReply(ctx, reply); err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh.SteerQueue.Drain(); len(got) != 0 {
+		t.Fatalf("fresh run got old reply: %v", got)
+	}
+	if items := f.store.List(daemonruntime.TaskListOptions{TopicID: f.topicID}); len(items) != 0 {
+		t.Fatalf("fresh transcript contains old reply: %+v", items)
+	}
+	if archived, ok := f.store.Get("agentlink-reply:old-reply"); !ok || archived.TopicGeneration != 0 || archived.Status != daemonruntime.TaskDone {
+		t.Fatalf("archived late reply = %+v", archived)
+	}
+	reply.Origin.ConversationKey = daemonruntime.ConsoleRunKey(key, topic.Generation)
+	reply.Message.MessageID = "fresh-reply"
+	if err := f.rt.deliverAgentLinkLateReply(ctx, reply); err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh.SteerQueue.Drain(); len(got) != 1 {
+		t.Fatalf("fresh run did not get its own reply: %v", got)
 	}
 }
 

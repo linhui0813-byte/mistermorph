@@ -14,6 +14,7 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/consoleuser"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
 	"github.com/quailyquaily/mistermorph/internal/idempotency"
+	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 	"github.com/quailyquaily/mistermorph/internal/workspace"
 )
@@ -66,14 +67,18 @@ func (r *consoleLocalRuntime) publishAcceptedTask(ctx context.Context, job conso
 }
 
 func (r *consoleLocalRuntime) acceptTask(generation *consoleLocalRuntimeGeneration, task string, model string, llmProfile string, timeout time.Duration, topicID string, topicTitle string, workspaceDir string, fileReferences []daemonruntime.FileReference, trigger daemonruntime.TaskTrigger) (consoleLocalTaskJob, daemonruntime.SubmitTaskResponse, error) {
-	job, resp, _, err := r.acceptTaskReplacing(generation, task, model, llmProfile, timeout, topicID, topicTitle, workspaceDir, fileReferences, trigger, "")
+	job, resp, _, err := r.admitTask(generation, task, model, llmProfile, timeout, topicID, topicTitle, workspaceDir, fileReferences, trigger, consoleTaskAdmission{})
 	return job, resp, err
 }
 
-// acceptTaskReplacing records a task as acceptTask does; with replaceTaskID it records it in place
-// of that message of the topic and every task after it (ConsoleFileStore.ReplaceTopicTasks), and
-// returns the dropped tasks' IDs.
-func (r *consoleLocalRuntime) acceptTaskReplacing(generation *consoleLocalRuntimeGeneration, task string, model string, llmProfile string, timeout time.Duration, topicID string, topicTitle string, workspaceDir string, fileReferences []daemonruntime.FileReference, trigger daemonruntime.TaskTrigger, replaceTaskID string) (consoleLocalTaskJob, daemonruntime.SubmitTaskResponse, []string, error) {
+type consoleTaskAdmission struct {
+	replaceTaskID   string
+	steer           *runtimecontrol.SteerResult
+	topicGeneration *uint64
+}
+
+// admitTask records a new run, an edit, or a follow-up to work already admitted.
+func (r *consoleLocalRuntime) admitTask(generation *consoleLocalRuntimeGeneration, task string, model string, llmProfile string, timeout time.Duration, topicID string, topicTitle string, workspaceDir string, fileReferences []daemonruntime.FileReference, trigger daemonruntime.TaskTrigger, admission consoleTaskAdmission) (consoleLocalTaskJob, daemonruntime.SubmitTaskResponse, []string, error) {
 	if r == nil || r.store == nil {
 		return consoleLocalTaskJob{}, daemonruntime.SubmitTaskResponse{}, nil, fmt.Errorf("console runtime is not initialized")
 	}
@@ -171,10 +176,18 @@ func (r *consoleLocalRuntime) acceptTaskReplacing(generation *consoleLocalRuntim
 		), audience.Owner()),
 	}
 	var removed []string
-	if replaceTaskID == "" {
+	switch {
+	case admission.replaceTaskID != "":
+		removed, err = r.store.ReplaceTopicTask(admission.replaceTaskID, &info, trigger)
+	case admission.steer != nil:
+		if admission.steer.Queued {
+			info.SteerTargetTaskID = admission.steer.TaskID
+		}
+		err = r.store.AdmitDerivedTask(&info, trigger, topicTitle, admission.steer.TaskID)
+	case admission.topicGeneration != nil:
+		err = r.store.AdmitTaskInGeneration(&info, trigger, *admission.topicGeneration)
+	default:
 		err = r.store.AdmitTask(&info, trigger, topicTitle)
-	} else {
-		removed, err = r.store.ReplaceTopicTask(replaceTaskID, &info, trigger)
 	}
 	if err != nil {
 		return consoleLocalTaskJob{}, daemonruntime.SubmitTaskResponse{}, nil, err
