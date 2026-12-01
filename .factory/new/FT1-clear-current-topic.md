@@ -31,3 +31,14 @@ All seven new Console tests, the affected Go packages, `nsh check`, and nine Chr
 The configured Go gate still fails after retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. In a separate Go test run, three installer subtests expected Linux secret-store warnings on macOS. The Console passed 218 of 219 test files; six timezone-sensitive assertions in `todo-calendar.test.tsx` failed again in isolation. All three failure groups reproduced on unchanged base `d4039c1d`; no FT1-specific failures were observed. No persistent or unpinned installs or lockfile changes.
 
 Moved from `new/` to `review/` with the failing checks recorded.
+
+## factory · review · 2026-12-01 16:16
+head: 4696196f5188fa1eab0b42fcf92dbf08c6219d9c
+verdict: fix
+fix:
+- [P1] web/console-nsh/pages/chat/chatController.ts:4047: A peer can clear a newly created topic before its first send returns, and the sender still shows the old reply because it checks the draft's generation. Validate the returned task against the new topic's generation before displaying or following it.
+- [P1] internal/daemonruntime/console_store_clear.go:35: If the last model turn was `/update`, clearing saves an older model profile. Preserve the latest model choice, including choices used by commands that run the model.
+- [P1] web/console-nsh/pages/chat/chatController.ts:3264: Reopening a cleared topic that contains only `/help` output selects Default and discards the saved profile. Restore the saved profile when there is no model turn and honor an explicit return to Default.
+- [P1] internal/daemonruntime/console_store.go:572: Clearing a running work thread cancels its task but leaves the card in the separate Solo topic stuck on Running. Keep linked card status updates while suppressing stale transcript notifications.
+notes:
+- [P2] cmd/mistermorph/consolecmd/local_runtime.go:1361: Explicitly deleting a previously cleared topic leaves newer generations' coder sessions and context snapshots behind. Clean up every generation on topic deletion.
