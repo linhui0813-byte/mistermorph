@@ -13,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/quailyquaily/mistermorph/guard"
 	"github.com/quailyquaily/mistermorph/internal/chattrace"
+	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 	"github.com/quailyquaily/mistermorph/llm"
 )
@@ -24,15 +25,18 @@ type runtimeEndpointStreamClient interface {
 }
 
 type consoleStreamFrame struct {
-	Attachments []taskdomain.FileAttachment `json:"attachments,omitempty"`
-	Trace       *chattrace.Snapshot         `json:"trace,omitempty"`
-	TaskID      string                      `json:"task_id"`
-	Seq         uint64                      `json:"seq"`
-	Status      string                      `json:"status,omitempty"`
-	Text        string                      `json:"text,omitempty"`
-	Reasoning   string                      `json:"reasoning,omitempty"`
-	Error       string                      `json:"error,omitempty"`
-	Plan        *consolePlanProgress        `json:"plan,omitempty"`
+	Attachments            []taskdomain.FileAttachment `json:"attachments,omitempty"`
+	Trace                  *chattrace.Snapshot         `json:"trace,omitempty"`
+	TaskID                 string                      `json:"task_id"`
+	Seq                    uint64                      `json:"seq"`
+	TopicID                string                      `json:"topic_id,omitempty"`
+	TopicGeneration        uint64                      `json:"topic_generation,omitempty"`
+	CurrentTopicGeneration *uint64                     `json:"current_topic_generation,omitempty"`
+	Status                 string                      `json:"status,omitempty"`
+	Text                   string                      `json:"text,omitempty"`
+	Reasoning              string                      `json:"reasoning,omitempty"`
+	Error                  string                      `json:"error,omitempty"`
+	Plan                   *consolePlanProgress        `json:"plan,omitempty"`
 	// Insights are the messages the agent has sent so far before its reply, in order.
 	Insights []string                 `json:"insights,omitempty"`
 	Activity *consoleActivityProgress `json:"activity,omitempty"`
@@ -621,12 +625,14 @@ func (s *server) handleStreamWebSocket(w http.ResponseWriter, r *http.Request) {
 	endpointRef := strings.TrimSpace(r.URL.Query().Get("endpoint"))
 	var frames <-chan consoleStreamFrame
 	var closeFrames func()
+	var store *daemonruntime.ConsoleFileStore
 	if endpointRef == "" || endpointRef == consoleLocalEndpointRef {
 		if s.localRuntime == nil || s.localRuntime.streamHub == nil {
 			writeError(w, http.StatusServiceUnavailable, "stream is unavailable")
 			return
 		}
 		frames, closeFrames = s.localRuntime.streamHub.Subscribe(taskID)
+		store = s.localRuntime.store
 	} else {
 		endpoint, ok := s.lookupRuntimeEndpoint(endpointRef)
 		if !ok {
@@ -649,7 +655,7 @@ func (s *server) handleStreamWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeFrames()
 
-	s.serveStreamWebSocket(w, r, taskID, frames)
+	s.serveStreamWebSocket(w, r, taskID, frames, store)
 }
 
 func (s *server) handleRuntimeStreamWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -668,7 +674,7 @@ func (s *server) handleRuntimeStreamWebSocket(w http.ResponseWriter, r *http.Req
 	}
 	frames, unsubscribe := s.localRuntime.streamHub.Subscribe(taskID)
 	defer unsubscribe()
-	s.serveStreamWebSocket(w, r, taskID, frames)
+	s.serveStreamWebSocket(w, r, taskID, frames, s.localRuntime.store)
 }
 
 func (s *server) serveStreamWebSocket(
@@ -676,6 +682,7 @@ func (s *server) serveStreamWebSocket(
 	r *http.Request,
 	taskID string,
 	frames <-chan consoleStreamFrame,
+	store *daemonruntime.ConsoleFileStore,
 ) {
 	if !s.webSockets.Begin() {
 		writeError(w, http.StatusServiceUnavailable, "stream is shutting down")
@@ -729,14 +736,31 @@ func (s *server) serveStreamWebSocket(
 	pingTicker := time.NewTicker(25 * time.Second)
 	defer pingTicker.Stop()
 
+	task, _ := store.Get(taskID)
 	for {
 		select {
 		case frame, ok := <-frames:
 			if !ok {
 				return
 			}
+			if task != nil && task.TopicID != "" {
+				topic, ok := store.GetTopic(task.TopicID)
+				if !ok {
+					return
+				}
+				if task.TopicGeneration != topic.Generation {
+					// A queued frame can outlive a clear. Send only the generation change.
+					frame = consoleStreamFrame{TaskID: taskID, Seq: frame.Seq, Done: true}
+				}
+				frame.TopicID = topic.ID
+				frame.TopicGeneration = task.TopicGeneration
+				frame.CurrentTopicGeneration = &topic.Generation
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(frame); err != nil {
+				return
+			}
+			if frame.CurrentTopicGeneration != nil && *frame.CurrentTopicGeneration != frame.TopicGeneration {
 				return
 			}
 		case <-pingTicker.C:

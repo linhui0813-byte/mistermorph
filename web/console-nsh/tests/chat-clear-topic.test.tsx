@@ -15,6 +15,7 @@ function turn(id: string, task: string, output: string, minute: number, extra: R
 
 function runtime() {
   let generation = 0;
+  let savedProfile = "chosen";
   let refuse = false;
   let tasks = [
     turn("old-reply", "Previous question", "Previous reply", 1),
@@ -30,15 +31,15 @@ function runtime() {
       { id: "studio", title: "Studio", created_at: at(0), updated_at: at(3) },
       { id: "elsewhere", title: "Elsewhere", created_at: at(0), updated_at: at(2) },
     ] } },
-    "GET /proxy:/llm/profiles": { body: { items: [{ name: "chosen", model: "chosen-model" }] } },
+    "GET /proxy:/llm/profiles": { body: { items: [{ name: "chosen", model: "chosen-model" }, { name: "new-profile", model: "new-model" }] } },
     "GET /proxy:/tasks": (request) => request.uri?.includes("topic_id=studio")
-      ? { body: { items: [...tasks].reverse(), topic_generation: generation, last_llm_profile: "chosen" } }
+      ? { body: { items: [...tasks].reverse(), topic_generation: generation, last_llm_profile: savedProfile } }
       : { body: { items: [turn("elsewhere", "Other topic question", "Other topic reply", 1, { topic_id: "elsewhere" })], topic_generation: 0 } },
     "POST /proxy:/topics/studio/clear": () => {
       if (refuse) return { status: 503, body: { error: "The journal is unavailable." } };
       tasks = [];
       generation += 1;
-      return { body: { id: "studio", title: "Studio", generation, last_llm_profile: "chosen" } };
+      return { body: { id: "studio", title: "Studio", generation, last_llm_profile: savedProfile } };
     },
     "POST /proxy:/tasks": (request) => {
       sends.push(request);
@@ -52,6 +53,7 @@ function runtime() {
     api,
     sends,
     generation: () => generation,
+    setSavedProfile: (profile: string) => { savedProfile = profile; },
     refuse: () => { refuse = true; },
     add: (task: ReturnType<typeof turn>) => tasks.push(task),
   };
@@ -245,6 +247,92 @@ test("a peer can clear the new topic before the first send returns", async () =>
   expect(r.sends[0].json.topic_id).toBe("studio");
   expect(r.sends[0].json.topic_generation).toBe(1);
 });
+
+for (const firstSend of [false, true]) {
+  for (const delayedEvent of [false, true]) {
+    test(`a held ${firstSend ? "first" : "existing-topic"} send checks the server with a ${delayedEvent ? "delayed" : "missing"} clear event`, async () => {
+      const r = runtime();
+      const old = turn("held-send", "Held turn", "Archived hold reply", 4, { topic_generation: 0 });
+      let created = !firstSend;
+      const { app, calls } = await openConsole({ location: firstSend ? "/e/default/chat" : CHAT, clearTopicSockets: true, api: {
+        ...r.api,
+        "GET /proxy:/topics": () => created ? (r.api["GET /proxy:/topics"] as StubResponse) : { body: { items: [] } },
+        "POST /proxy:/tasks": (request) => {
+          if (request.json.task !== old.task) return (r.api["POST /proxy:/tasks"] as (r: ApiRequest) => StubResponse)(request);
+          created = true;
+          return { body: old };
+        },
+        "GET /proxy:/tasks/held-send": { body: old },
+      } });
+      await app.waitFor(firstSend ? "Write something here to start a new chat." : "Previous reply");
+      await socketReady(app, NOTIFICATIONS);
+      await app.host.send("morph.fixture.hold-response", "POST /tasks");
+      await send(app, old.task);
+      await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === "POST /tasks"));
+      (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+      await app.host.send("morph.fixture.release-response", "POST /tasks");
+      // A periodic refresh would take five seconds.
+      await app.waitFor(EMPTY, { timeout: 2000 });
+      if (delayedEvent) await clearFrame(app, r.generation());
+      expect(app.shows(old.task)).toBe(false);
+      expect(app.shows("Archived hold reply")).toBe(false);
+      expect(calls.some((call) => call.uri === "/tasks/held-send")).toBe(false);
+      expect(app.host.posts().some((item) => item.name === "morph.fixture.socket-open" && String(item.data).includes("task_id=held-send"))).toBe(false);
+      await send(app, "New after the held send");
+      await app.waitFor("Fresh reply");
+      expect(r.sends[0].json.topic_id).toBe("studio");
+      expect(r.sends[0].json.topic_generation).toBe(1);
+    });
+  }
+}
+
+for (const transport of ["poll", "stream"]) {
+  test(`a task ${transport} rejects archived output without a clear notification`, async () => {
+    const r = runtime();
+    const active = turn("active", "Running turn", "", 3, { status: "running", finished_at: undefined, result: undefined });
+    r.add(active);
+    const { app, calls } = await openConsole({ location: CHAT, clearTopicSockets: true, clock: true, api: {
+      ...r.api,
+      "GET /proxy:/tasks/active": () => ({ body: r.generation() === 0 ? active : {
+        ...turn("active", active.task, "Archived poll reply", 4),
+        current_topic_generation: r.generation(),
+      } }),
+    } });
+    await socketReady(app, "task_id=active");
+    await app.waitFor("Running turn");
+    (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+    if (transport === "stream") {
+      await socketFrame(app, "task_id=active", {
+        topic_id: "studio", current_topic_generation: 1, done: true, text: "Archived stream reply",
+      });
+    } else {
+      await app.clock!.runFor(2200);
+      expect(calls.some((call) => call.uri === "/tasks/active")).toBe(true);
+    }
+    await app.waitFor(EMPTY, { timeout: 2000 });
+    expect(app.shows("Archived poll reply")).toBe(false);
+    expect(app.shows("Archived stream reply")).toBe(false);
+  });
+}
+
+for (const reconnect of [false, true]) {
+  test(`an open peer sends with the saved ${reconnect ? "Default after reconnect" : "profile after a clear event"}`, async () => {
+    const r = runtime();
+    const { app } = await openConsole({ location: CHAT, api: r.api, clearTopicSockets: true, clock: true });
+    await app.waitFor("label:LLM profile: chosen");
+    await socketReady(app, NOTIFICATIONS);
+    if (reconnect) await app.host.send("morph.fixture.socket-disconnect", {});
+    r.setSavedProfile(reconnect ? "" : "new-profile");
+    (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+    if (reconnect) await app.clock!.runFor(3100);
+    else await clearFrame(app, r.generation());
+    await app.waitFor(EMPTY);
+    await send(app, "Use the restored profile");
+    await app.waitFor("Fresh reply");
+    expect(r.sends[0].json.topic_generation).toBe(1);
+    expect(r.sends[0].json.llm_profile).toBe(reconnect ? undefined : "new-profile");
+  });
+}
 
 for (const modelTurn of [false, true]) {
   test(`reopening with /help ${modelTurn ? "keeps an explicit Default model turn" : "restores the saved profile"}`, async () => {

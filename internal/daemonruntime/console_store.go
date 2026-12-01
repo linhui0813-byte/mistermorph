@@ -594,24 +594,29 @@ func (s *ConsoleFileStore) ProjectionError() error {
 }
 
 func (s *ConsoleFileStore) Get(id string) (*TaskInfo, bool) {
+	task, _ := s.GetTaskWithTopic(id)
+	return task, task != nil
+}
+
+// GetTaskWithTopic reads a retained task and its current topic under the same lock.
+func (s *ConsoleFileStore) GetTaskWithTopic(id string) (*TaskInfo, TopicInfo) {
 	if s == nil {
-		return nil, false
+		return nil, TopicInfo{}
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, false
+		return nil, TopicInfo{}
 	}
 	unlock, err := s.lockShared()
 	if err != nil {
-		return nil, false
+		return nil, TopicInfo{}
 	}
 	defer unlock()
 	item, ok := s.items[id]
 	if !ok {
-		return nil, false
+		return nil, TopicInfo{}
 	}
-	cp := item
-	return &cp, true
+	return &item, s.topics[item.TopicID]
 }
 
 // TopicStartedFromSolo reports whether the stored topic id is a work thread Solo started.

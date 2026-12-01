@@ -277,16 +277,20 @@ func (r *consoleLocalRuntime) syncSoloThread(taskID string) {
 	if !ok {
 		return
 	}
-	task, found := r.store.Get(taskID)
+	task, topic := r.store.GetTaskWithTopic(taskID)
 	state := daemonruntime.SoloThreadFailed
-	if found && task != nil {
+	if task != nil {
 		state = daemonruntime.SoloThreadStateOf(task.Status)
 	}
 	ended := daemonruntime.SoloThreadStateEnded(state)
+	outcome := ""
+	if ended && (task == nil || task.TopicGeneration == topic.Generation) {
+		outcome = soloThreadOutcome(task)
+	}
 	// What the task's result kept of its workers (at a pause or its end) joins what the card has;
 	// a worker still marked live when the task ended took the task's ending with it.
 	participants, omitted := rec.Participants, rec.ParticipantsOmitted
-	if found && task != nil {
+	if task != nil {
 		recorded, recordedOmitted := soloParticipantsOfResult(task.Result)
 		participants, omitted = daemonruntime.MergeSoloParticipants(participants, omitted, recorded, recordedOmitted)
 	}
@@ -298,11 +302,11 @@ func (r *consoleLocalRuntime) syncSoloThread(taskID string) {
 		rec.State = state
 		if ended && changedState {
 			finished := time.Now().UTC()
-			if found && task != nil && task.FinishedAt != nil {
+			if task != nil && task.FinishedAt != nil {
 				finished = task.FinishedAt.UTC()
 			}
 			rec.FinishedAt = finished.Format(time.RFC3339)
-			rec.Summary = solo.CutRunes(soloThreadOutcome(task, found), soloCardSummaryRunes)
+			rec.Summary = solo.CutRunes(outcome, soloCardSummaryRunes)
 		}
 		if err := r.store.Update(cardID, func(info *daemonruntime.TaskInfo) {
 			info.Result = soloRecordResult(rec, soloCardText(rec))
@@ -312,7 +316,7 @@ func (r *consoleLocalRuntime) syncSoloThread(taskID string) {
 		}
 	}
 	if ended {
-		r.postSoloSummaryLocked(rec, task, found)
+		r.postSoloSummaryLocked(rec, outcome)
 	}
 }
 
@@ -438,8 +442,8 @@ func (r *consoleLocalRuntime) writeSoloThreadParticipants(taskID string, reading
 
 // soloThreadOutcome is what a finished thread came to, in its own words: its reply, or why it
 // failed or stopped.
-func soloThreadOutcome(task *daemonruntime.TaskInfo, found bool) string {
-	if !found || task == nil {
+func soloThreadOutcome(task *daemonruntime.TaskInfo) string {
+	if task == nil {
 		return "The thread's task is gone."
 	}
 	reply := chathistory.TaskResultOutput(task.Result)
@@ -466,12 +470,11 @@ func soloThreadOutcome(task *daemonruntime.TaskInfo, found bool) string {
 	}
 }
 
-func (r *consoleLocalRuntime) postSoloSummaryLocked(rec daemonruntime.SoloThread, task *daemonruntime.TaskInfo, found bool) {
+func (r *consoleLocalRuntime) postSoloSummaryLocked(rec daemonruntime.SoloThread, outcome string) {
 	summaryID := daemonruntime.SoloThreadSummaryID(rec.TaskID)
 	if _, exists := r.store.Get(summaryID); exists {
 		return
 	}
-	outcome := soloThreadOutcome(task, found)
 	rec.Kind = daemonruntime.SoloRecordSummary
 	rec.Summary = solo.CutRunes(outcome, soloSummaryRunes)
 	var head string

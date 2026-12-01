@@ -388,8 +388,14 @@ func (routes *routeRegistration) registerTaskRoutes() {
 			http.NotFound(w, r)
 			return
 		}
-		info, ok := reader.Get(suffix)
-		if !ok || info == nil {
+		var info *TaskInfo
+		var topic TopicInfo
+		if console, ok := reader.(*ConsoleFileStore); ok {
+			info, topic = console.GetTaskWithTopic(suffix)
+		} else {
+			info, _ = reader.Get(suffix)
+		}
+		if info == nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -400,7 +406,14 @@ func (routes *routeRegistration) registerTaskRoutes() {
 			task[0].Result = withLiveResult(task[0].Result, liveResult(task[0].ID))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(task[0])
+		if topic.ID != "" {
+			_ = json.NewEncoder(w).Encode(struct {
+				TaskInfo
+				CurrentTopicGeneration uint64 `json:"current_topic_generation"`
+			}{task[0], topic.Generation})
+		} else {
+			_ = json.NewEncoder(w).Encode(task[0])
+		}
 	})
 
 	// The tag view's arrangement: the order of the tag groups and of the topics within them.

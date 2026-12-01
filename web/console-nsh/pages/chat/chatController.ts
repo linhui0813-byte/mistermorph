@@ -2658,6 +2658,7 @@ export function createChatController() {
       if (streamSockets.get(key) !== entry) return;
       const frame = safeJSON(typeof event.data === "string" ? event.data : "", null);
       if (!frame || typeof frame !== "object") return;
+      if (!acceptTaskHistoryResponse(endpointRef, frame)) return;
       replaceHistoryItems(applyUserReaction(untracked(chatHistoryItems), key, frame.user_reaction, endpointRef));
       const existingItem = untracked(chatHistoryItems).find((item) => item.id === historyID) || null;
       const nextPlan = normalizePlan(frame.plan || existingItem?.plan);
@@ -2903,6 +2904,7 @@ export function createChatController() {
     try {
       const detail = await runtimeApiFetchForEndpoint(endpointRef, `/tasks/${encodeURIComponent(taskID)}`);
       if (!viewActive || generation !== pollGeneration) return;
+      if (!acceptTaskHistoryResponse(endpointRef, detail)) return;
       replaceHistoryItems(applyUserReaction(untracked(chatHistoryItems), key, detail?.user_reaction, endpointRef));
       const status = normalizeTaskStatus(detail?.status);
       const resolvedID = resolveAgentHistoryID(taskID, historyID);
@@ -3153,6 +3155,17 @@ export function createChatController() {
   const topicHistoryScope = (ref: string, id: string) => `${ref}\u0000${id}`;
   let clearingScope = "";
   let submittingHistoryScope = "";
+  let pendingHistoryProfileScope = "";
+
+  function acceptTaskHistoryResponse(endpointRef: string, data: any) {
+    if (!untracked(consoleTopicsEnabled) || data?.current_topic_generation === undefined) return true;
+    const topicID = normalizeTopicID(data.topic_id);
+    const scope = topicHistoryScope(endpointRef, topicID);
+    if (scope !== historyScope()) return false;
+    const change = observeHistoryGeneration(endpointRef, topicID, data.current_topic_generation);
+    if (change > 0) void refreshHistory({ reconnect: true });
+    return change === 0 && (data.topic_generation ?? 0) === (historyGenerations.get(scope) ?? 0);
+  }
 
   // The generation travels with the page it describes. Push events can advance it before a
   // request returns, and a read can advance it if the push was missed.
@@ -3166,6 +3179,7 @@ export function createChatController() {
     if (value === previous) return 0;
     invalidateResource(resourceKey("chat", "history", endpointRef, `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(topicID)}`));
     if (scope === historyScope()) {
+      pendingHistoryProfileScope = scope;
       historyLoadVersion += 1;
       clearPollTimers();
       clearStreamSockets();
@@ -3189,6 +3203,13 @@ export function createChatController() {
       });
     }
     return 1;
+  }
+
+  function reconcileHistoryProfile(scope: string, data: any) {
+    if (pendingHistoryProfileScope !== scope || data?.topic_generation !== historyGenerations.get(scope)) return false;
+    applyComposerTopicLLMProfile(lastUsedChatLLMProfile(data?.items, data?.last_llm_profile));
+    pendingHistoryProfileScope = "";
+    return true;
   }
 
   function historyPath(cursor = "") {
@@ -3259,10 +3280,9 @@ export function createChatController() {
       const show = (data: any) => {
         const tasks = Array.isArray(data?.items) ? data.items : [];
         historyNextCursor.set(String(data?.next_cursor || "").trim());
-        if (untracked(consoleTopicsEnabled)) {
-          if (tasks.length > 0 || !data?.topic_generation || openingScope) {
-            applyComposerTopicLLMProfile(lastUsedChatLLMProfile(tasks, data?.last_llm_profile));
-          }
+        if (untracked(consoleTopicsEnabled) && !reconcileHistoryProfile(scope, data) &&
+            (tasks.length > 0 || !data?.topic_generation || openingScope)) {
+          applyComposerTopicLLMProfile(lastUsedChatLLMProfile(tasks, data?.last_llm_profile));
         }
         const current = untracked(chatHistoryItems);
         const next = keepHistoryItemIDs(
@@ -3357,9 +3377,10 @@ export function createChatController() {
     if (!viewActive || version !== historyLoadVersion || scope !== historyScope()) return;
     const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
     if (change < 0) return;
+    const reconciledProfile = reconcileHistoryProfile(scope, data);
     // An authoritative clear takes precedence over a concurrent send or pagination. An ordinary
     // refresh must still leave an optimistic send and the older page it was merging alone.
-    if (!change && (options.clearOnly || untracked(sending) || untracked(historyLoadingOlder) || untracked(historyLoading) ||
+    if (!change && !reconciledProfile && (options.clearOnly || untracked(sending) || untracked(historyLoadingOlder) || untracked(historyLoading) ||
       (options.reconnect ? sends : historyAskedAt.get(key)) !== historySends)) return;
     keepHistoryAnswer(key, data);
     const tasks = Array.isArray(data?.items) ? data.items : [];
@@ -3971,6 +3992,11 @@ export function createChatController() {
       return cleared;
     }
     if (!direct && untracked(composerFilesPending)) return false;
+    if (pendingHistoryProfileScope === scope) {
+      await refreshHistory({ reconnect: true });
+      if (pendingHistoryProfileScope === scope || scope !== historyScope() || untracked(sending) ||
+          (!direct && draftText !== untracked(taskInput))) return false;
+    }
     let taskScope = scope;
     let generation = historyGenerations.get(scope);
     const sameGeneration = () => (historyGenerations.get(taskScope) ?? 0) === (generation ?? 0);
@@ -4045,7 +4071,6 @@ export function createChatController() {
 
     try {
       const submitted = await runtimeApiFetchForEndpoint(endpointRef, "/tasks", { method: "POST", body: requestBody });
-      if (!sameGeneration()) return false;
       const taskID = String(submitted?.id || "").trim();
       const status = normalizeTaskStatus(submitted?.status);
       const steerTargetTaskID = String(submitted?.steer_target_task_id || "").trim();
@@ -4058,15 +4083,36 @@ export function createChatController() {
         // server-assigned topic, even while this composer is still on the new-topic draft.
         generation = submitted?.topic_generation ?? generation ?? 0;
       }
-      const needsHistory = usesTopics && !sameGeneration();
       accepted = true;
       acceptedTopicID = submittedTopicID;
+      if (ownClaim !== sendingClaim) return true;
       if (!direct) {
         clearChatDraft(submittedScope.endpointRef, submittedScope.topicID);
         clearComposerFileDraft(submittedScope);
       }
+      const submittedDraftKey = composerFileDraftKey(submittedScope);
+      const sameDraftScope = () => submittedDraftKey === composerFileDraftKey(untracked(composerDraftScope));
+      // The workspace attachment was consumed even if this page handed its draft off.
+      if (requestBody.workspace_dir && (draftsKept ? drafts.workspaceKey === submittedDraftKey : sameDraftScope()) &&
+          untracked(pendingWorkspaceDir) === requestBody.workspace_dir) pendingWorkspaceDir.set("");
       // A response belongs to the composer that submitted it, even after navigation.
-      if (composerFileDraftKey(submittedScope) !== composerFileDraftKey(untracked(composerDraftScope))) return true;
+      const stillHere = () => viewActive && ownClaim === sendingClaim && sameDraftScope();
+      if (!stillHere()) return true;
+      let currentHistory: any;
+      let needsHistory = usesTopics && !sameGeneration();
+      if (usesTopics && !needsHistory && (submitted?.topic_generation !== undefined || historyGenerations.has(taskScope))) {
+        // A send response describes admission, so its generation can be obsolete on arrival.
+        // This read starts after that response, even for a topic the send just created.
+        try {
+          currentHistory = await runtimeApiFetchForEndpoint(endpointRef,
+            `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(submittedTopicID)}`);
+          needsHistory = currentHistory?.topic_generation !== generation;
+        } catch {
+          needsHistory = true;
+        }
+      }
+      if (!stillHere()) return true;
+      needsHistory ||= usesTopics && !sameGeneration();
       release();
       if (!options.keyboardDismissed && !direct) focusComposerOnDesktop();
       let targetHistoryID = "";
@@ -4096,12 +4142,15 @@ export function createChatController() {
           // The thread on screen is this topic's: its first exchange.
           if (!needsHistory) historyItemsScope.set(historyScope());
         });
-        if (needsHistory) void loadHistory();
-        else if (submitted?.topic_generation !== undefined || !requestBody.topic_id) {
+        if (needsHistory) {
+          // Reopen against a fresh page, including when the validation read was unavailable.
+          observeHistoryGeneration(endpointRef, topicID, currentHistory?.topic_generation);
+          reconcileHistoryProfile(historyScope(), currentHistory);
+          void loadHistory();
+        } else if (submitted?.topic_generation !== undefined || !requestBody.topic_id) {
           observeHistoryGeneration(endpointRef, topicID, generation);
         }
         if (String(requestBody.workspace_dir || "").trim()) {
-          pendingWorkspaceDir.set("");
           applyWorkspacePayload({ topic_id: topicID, workspace_dir: requestBody.workspace_dir, source: "attachment" });
           rememberRecentWorkspaceDir(requestBody.workspace_dir);
         }

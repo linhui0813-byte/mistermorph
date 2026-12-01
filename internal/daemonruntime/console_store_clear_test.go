@@ -147,6 +147,15 @@ func TestClearTopicRouteRefusalsAndEmptyTranscript(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || len(page.Items) != 0 || page.Generation != i {
 			t.Fatalf("history page = %+v, %v", page, err)
 		}
+		poll := request(http.MethodGet, "/tasks/old", "token", http.StatusOK)
+		var detail struct {
+			TaskInfo
+			CurrentTopicGeneration uint64 `json:"current_topic_generation"`
+		}
+		if err := json.Unmarshal(poll.Body.Bytes(), &detail); err != nil || detail.ID != "old" ||
+			detail.TopicGeneration != 0 || detail.CurrentTopicGeneration != i {
+			t.Fatalf("retained task detail = %+v, %v", detail, err)
+		}
 	}
 }
 

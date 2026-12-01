@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
 )
 
 func TestConsoleTaskStreamProxiesRemoteConsoleEndpoint(t *testing.T) {
@@ -18,6 +19,18 @@ func TestConsoleTaskStreamProxiesRemoteConsoleEndpoint(t *testing.T) {
 	)
 
 	remote, remoteRuntime := newConsoleRuntimeMountTestServer("/morph", runtimeToken)
+	store, err := daemonruntime.NewConsoleFileStore(daemonruntime.ConsoleFileStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := store.CreateNamedTopic("Studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Upsert(daemonruntime.TaskInfo{ID: taskID, TopicID: topic.ID, Status: daemonruntime.TaskRunning}); err != nil {
+		t.Fatal(err)
+	}
+	remoteRuntime.store = store
 	remoteRuntime.streamHub = newConsoleStreamHub()
 	remoteRuntime.streamHub.publish(consoleStreamFrame{TaskID: taskID, UserReaction: "👍"})
 	remoteRuntime.streamHub.PublishReasoning(taskID, "remote reasoning")
@@ -80,5 +93,20 @@ func TestConsoleTaskStreamProxiesRemoteConsoleEndpoint(t *testing.T) {
 	}
 	if frame.TaskID != taskID || frame.Reasoning != "remote reasoning" || frame.UserReaction != "👍" {
 		t.Fatalf("remote stream frame = %#v", frame)
+	}
+	if frame.TopicID != topic.ID || frame.CurrentTopicGeneration == nil || *frame.CurrentTopicGeneration != 0 {
+		t.Fatalf("live frame generation = %+v", frame)
+	}
+	if _, err := store.ClearTopic(topic.ID); err != nil {
+		t.Fatal(err)
+	}
+	remoteRuntime.streamHub.PublishFinal(taskID, "archived reply")
+	frame = consoleStreamFrame{}
+	if err := conn.ReadJSON(&frame); err != nil {
+		t.Fatalf("read remote clear frame: %v", err)
+	}
+	if frame.TopicID != topic.ID || frame.CurrentTopicGeneration == nil || *frame.CurrentTopicGeneration != 1 ||
+		frame.TopicGeneration != 0 || !frame.Done || frame.Text != "" || frame.Reasoning != "" || frame.UserReaction != "" {
+		t.Fatalf("archived frame = %+v", frame)
 	}
 }

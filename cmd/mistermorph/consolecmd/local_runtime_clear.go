@@ -36,7 +36,10 @@ func (r *consoleLocalRuntime) currentTopicRunKey(id string) string {
 
 func (r *consoleLocalRuntime) clearTopic(id string) (daemonruntime.TopicInfo, error) {
 	r.topicAdmissionMu.Lock()
+	// Keep a Solo terminal update on one side of the generation change.
+	r.soloMu.Lock()
 	topic, err := r.store.ClearTopic(id)
+	r.soloMu.Unlock()
 	r.topicAdmissionMu.Unlock()
 	if err != nil {
 		return daemonruntime.TopicInfo{}, err

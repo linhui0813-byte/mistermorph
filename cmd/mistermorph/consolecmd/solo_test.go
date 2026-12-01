@@ -550,6 +550,71 @@ func TestClearWorkThreadUpdatesLinkedSoloCard(t *testing.T) {
 	}
 }
 
+func TestClearedWorkThreadPublishesOnlyTerminalStatusToSolo(t *testing.T) {
+	for _, status := range []daemonruntime.TaskStatus{daemonruntime.TaskDone, daemonruntime.TaskCanceled} {
+		t.Run(string(status), func(t *testing.T) {
+			rt := &consoleLocalRuntime{}
+			store, err := daemonruntime.NewConsoleFileStore(daemonruntime.ConsoleFileStoreOptions{
+				OnArchivedTaskUpdate: rt.observeSoloThreadTask,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.store = store
+			if _, err := store.EnsureSoloTopic(); err != nil {
+				t.Fatal(err)
+			}
+			thread, err := store.CreateThreadTopic("Build a report", daemonruntime.ConsoleSoloTopicID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const taskID = "work-task"
+			trigger := daemonruntime.TaskTrigger{Source: "ui", Event: daemonruntime.SoloThreadTriggerEvent, Ref: consoleChatTriggerRef}
+			if err := rt.store.UpsertWithTrigger(daemonruntime.TaskInfo{
+				ID: taskID, TopicID: thread.ID, Task: "Build it", Status: daemonruntime.TaskRunning,
+			}, trigger, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := rt.writeSoloThreadCard(daemonruntime.SoloThread{
+				Kind: daemonruntime.SoloRecordCard, TopicID: thread.ID, TaskID: taskID, Title: thread.Title, State: daemonruntime.SoloThreadRunning,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.store.ClearTopic(thread.ID); err != nil {
+				t.Fatal(err)
+			}
+			const archived = "archived work-thread reply"
+			const canceled = "archived cancellation details"
+			if err := rt.store.Update(taskID, func(task *daemonruntime.TaskInfo) {
+				task.Status = status
+				task.Result = map[string]any{"final": map[string]any{"output": archived}}
+				if status == daemonruntime.TaskCanceled {
+					task.Error = canceled
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rt.soloSyncs.Wait()
+			for _, id := range []string{daemonruntime.SoloThreadCardID(taskID), daemonruntime.SoloThreadSummaryID(taskID)} {
+				task, ok := rt.store.Get(id)
+				if !ok {
+					t.Fatalf("missing Solo record %q", id)
+				}
+				rec, ok := solo.ThreadOf(*task)
+				if !ok || rec.State != daemonruntime.SoloThreadStateOf(status) || rec.FinishedAt == "" || rec.Summary != "" {
+					t.Fatalf("Solo record = %+v", rec)
+				}
+				if output := fmt.Sprint(task.Result); strings.Contains(output, archived) || strings.Contains(output, canceled) {
+					t.Fatalf("archived text leaked into Solo: %s", output)
+				}
+			}
+			if retained, ok := rt.store.Get(taskID); !ok || !strings.Contains(fmt.Sprint(retained.Result), archived) {
+				t.Fatalf("original task was not retained: %+v", retained)
+			}
+		})
+	}
+}
+
 func TestSoloAnswersFromAnotherTopicWithItsChip(t *testing.T) {
 	h := newSoloHarness(t)
 	pricing, err := h.rt.store.CreateNamedTopic("Pricing")
