@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 2
+round: 3
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -60,3 +60,8 @@ notes:
 - [P2] web/console-nsh/pages/chat/chatController.ts:3264: A single history page can hide the latest model choice or mistake a Solo card for a Default turn. Resolve the model choice across the current generation, excluding Solo records.
 
 Fresh Codex review of the exact candidate. Whitespace, model-profile unit tests, focused clear tests, Console type check and the affected Go packages passed. The required full gates did not pass on this Mac: the Darwin vet warning and installer test failures recur on base, and the full Console gate still has failures. No physical client check or deploy was performed.
+
+## factory · 2026-12-01 19:01
+Round 3 pushed: `dc2eb9c20944970a0b7914d7d4f55dd399ceb747`. The build addresses late archived replies after clear, restores the saved model profile on connected clients, and keeps late Solo status updates without copying archived reply text.
+
+The build reported all 18 focused `/clear` tests and both affected Go packages passed. The full Go and Console suites still have known failures. No physical tablet or installed desktop app was tested. This push retry did not rerun tests; this commit awaits independent review.
