@@ -67,7 +67,10 @@ export function lastUsedChatLLMProfile(rawTasks, savedProfile = "") {
   let latestTask = null;
   let latestCreatedAt = 0;
   for (const task of rawTasks) {
-    if (text(task?.steer_target_task_id) || !usesModelProfile(task)) {
+    const id = text(task?.id);
+    // Match the daemon's soloRecordID: thread cards and summaries are not model turns.
+    if (id.startsWith("solothread_") || id.startsWith("solosummary_") ||
+        text(task?.steer_target_task_id) || !usesModelProfile(task)) {
       continue;
     }
     const parsedCreatedAt = Date.parse(text(task?.created_at));

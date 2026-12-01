@@ -48,7 +48,7 @@ test("lastUsedChatLLMProfile preserves an explicit return to the default route",
     lastUsedChatLLMProfile([
       { created_at: "2026-08-02T09:00:00Z", llm_profile: "cheap" },
       { created_at: "2026-08-02T10:00:00Z" },
-    ]),
+    ], "saved"),
     ""
   );
 });
@@ -56,10 +56,21 @@ test("lastUsedChatLLMProfile preserves an explicit return to the default route",
 test("lastUsedChatLLMProfile ignores local command output and uses the saved profile until a model turn", () => {
   const help = { task: "/help", created_at: "2026-08-02T11:00:00Z" };
   const update = { task: "/update", created_at: "2026-08-02T10:00:00Z" };
+  assert.equal(lastUsedChatLLMProfile([], "saved"), "saved");
   assert.equal(lastUsedChatLLMProfile([help], "saved"), "saved");
   assert.equal(lastUsedChatLLMProfile([help, update], "saved"), "");
   assert.equal(lastUsedChatLLMProfile([help, { ...update, llm_profile: "guide" }], "saved"), "guide");
 });
+
+for (const id of ["solothread_work", "solosummary_work"]) {
+  test(`lastUsedChatLLMProfile skips ${id} when restoring the topic profile`, () => {
+    const soloRecord = { id, task: "", created_at: "2026-08-02T11:00:00Z" };
+    const modelTurn = { id: "task-real", task: "Plan the work", created_at: "2026-08-02T10:00:00Z" };
+    assert.equal(lastUsedChatLLMProfile([soloRecord], "saved"), "saved");
+    assert.equal(lastUsedChatLLMProfile([soloRecord, { ...modelTurn, llm_profile: "quality" }], "saved"), "quality");
+    assert.equal(lastUsedChatLLMProfile([soloRecord, modelTurn], "saved"), "");
+  });
+}
 
 test("resolveAvailableChatLLMProfile falls back only when a named profile is unavailable", () => {
   const profiles = normalizeChatLLMProfiles([

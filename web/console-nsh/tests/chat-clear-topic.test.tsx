@@ -13,14 +13,14 @@ function turn(id: string, task: string, output: string, minute: number, extra: R
   return { id, task, topic_id: "studio", status: "done", created_at: at(minute), finished_at: at(minute), llm_profile: "chosen", result: { final: { output } }, ...extra };
 }
 
-function runtime() {
+function runtime(topicID = "studio", title = "Studio") {
   let generation = 0;
   let savedProfile = "chosen";
   let refuse = false;
   let tasks = [
     turn("old-reply", "Previous question", "Previous reply", 1),
     turn("old-command", "/help", "Previous command output", 2),
-  ];
+  ].map((task) => ({ ...task, topic_id: topicID }));
   const sends: ApiRequest[] = [];
   const api: Record<string, ApiHandler> = {
     "GET /commands": { body: { items: [
@@ -28,23 +28,25 @@ function runtime() {
       { value: "/models reset", title: "/models reset" },
     ] } },
     "GET /proxy:/topics": { body: { items: [
-      { id: "studio", title: "Studio", created_at: at(0), updated_at: at(3) },
+      { id: topicID, title, created_at: at(0), updated_at: at(3) },
       { id: "elsewhere", title: "Elsewhere", created_at: at(0), updated_at: at(2) },
     ] } },
     "GET /proxy:/llm/profiles": { body: { items: [{ name: "chosen", model: "chosen-model" }, { name: "new-profile", model: "new-model" }] } },
-    "GET /proxy:/tasks": (request) => request.uri?.includes("topic_id=studio")
+    "GET /proxy:/tasks": (request) => request.uri?.includes(`topic_id=${topicID}`)
       ? { body: { items: [...tasks].reverse(), topic_generation: generation, last_llm_profile: savedProfile } }
       : { body: { items: [turn("elsewhere", "Other topic question", "Other topic reply", 1, { topic_id: "elsewhere" })], topic_generation: 0 } },
-    "POST /proxy:/topics/studio/clear": () => {
+    [`POST /proxy:/topics/${topicID}/clear`]: () => {
       if (refuse) return { status: 503, body: { error: "The journal is unavailable." } };
       tasks = [];
       generation += 1;
-      return { body: { id: "studio", title: "Studio", generation, last_llm_profile: savedProfile } };
+      return { body: { id: topicID, title, generation, last_llm_profile: savedProfile } };
     },
     "POST /proxy:/tasks": (request) => {
       sends.push(request);
       const id = tasks.some((task) => task.id === "fresh") ? "fresh-peer" : "fresh";
-      const fresh = turn(id, request.json.task, "Fresh reply", 4, { topic_generation: generation, llm_profile: request.json.llm_profile });
+      const fresh = turn(id, request.json.task, "Fresh reply", 4, {
+        topic_id: topicID, topic_generation: generation, llm_profile: request.json.llm_profile,
+      });
       tasks.push(fresh);
       return { body: fresh };
     },
@@ -418,3 +420,28 @@ for (const modelTurn of [false, true]) {
     }
   });
 }
+
+test("a peer that reopens a cleared Solo topic with a thread card sends with the saved profile", async () => {
+  const topicID = "_solo";
+  const location = `/e/default/chat/${topicID}`;
+  const r = runtime(topicID, "Solo");
+  const { app: desktop } = await openConsole({ location, api: r.api, runtime: "desktop" });
+  await desktop.waitFor("Previous reply");
+  await send(desktop, "/clear");
+  await desktop.waitFor(EMPTY);
+  r.add(turn("solothread_work", "", "Work thread started", 3, {
+    topic_id: topicID,
+    topic_generation: r.generation(),
+    llm_profile: undefined,
+    result: { solo_thread: { kind: "card", topic_id: "thread-1", task_id: "work", title: "Build report", state: "done" } },
+  }));
+
+  const { app: peer } = await openConsole({ location, api: r.api, runtime: "desktop" });
+  await peer.waitFor("id:chat-solo-thread.card.done");
+  await send(peer, "Start a fresh Solo turn");
+  await peer.waitFor("Fresh reply");
+  expect(r.sends).toHaveLength(1);
+  expect(r.sends[0].json.topic_id).toBe(topicID);
+  expect(r.sends[0].json.topic_generation).toBe(1);
+  expect(r.sends[0].json.llm_profile).toBe("chosen");
+});
