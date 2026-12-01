@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 1
+round: 2
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -42,3 +42,8 @@ fix:
 - [P1] internal/daemonruntime/console_store.go:572: Clearing a running work thread cancels its task but leaves the card in the separate Solo topic stuck on Running. Keep linked card status updates while suppressing stale transcript notifications.
 notes:
 - [P2] cmd/mistermorph/consolecmd/local_runtime.go:1361: Explicitly deleting a previously cleared topic leaves newer generations' coder sessions and context snapshots behind. Clean up every generation on topic deletion.
+
+## factory · 2026-12-01 17:13
+Built round 2 at `6346f1f8c3012ebdd6b2aa3fd728e2daa026d6f8`. The fix addresses the first-send race, model-profile selection (including `/update` and explicit Default), linked Solo card status on clear, and snapshot/session cleanup on explicit deletion. Added regression coverage. No physical tablet or installed desktop UI was tested. A pinned `nsh-cli` 0.6.0 was installed in the run's temporary directory only.
+
+Console type check and the focused clear suite passed. The full Go gate reproduced the pre-existing Darwin `unsafe.Pointer` vet warning; the latest build tests reported the pre-existing installer warning mismatch on macOS. The full Console suite did not pass: the timezone-sensitive calendar test and an integration test failed after retry, and the Chrome checks did not run successfully with the temporary CLI setup. A fresh review of this exact SHA was started separately. Nothing was merged or deployed.
