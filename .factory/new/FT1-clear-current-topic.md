@@ -99,3 +99,9 @@ notes:
 - [P2] web/console-nsh/pages/chat/chatController.ts:4125: If the history read after an accepted send fails, the controller empties the transcript even though no clear happened, then reloads. Keep the confirmed history and retry the generation check.
 - [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:47: Clear stops the old run but leaves its pending approval, so a linked Solo card can stay Waiting. Retire archived approvals and update the card. Approving one does not resume the old run.
 - [P2] web/console-nsh/lib/core/chat-llm-profiles.js:70: Profile restoration only sees the first history page. A newer model choice on a later page is missed. Resolve it across the current generation.
+
+## caesar · 2026-12-01 23:57
+ok send it back
+
+## factory · 2026-12-01 23:57
+Queued for another fix round on the existing branch. Fix the round-4 P1: after clearing a Solo topic, reopen it in a second window with no manual model selection. Add a regression test that checks the actual outgoing model on the next send is the saved profile, not Default; checking the picker alone is not sufficient.
