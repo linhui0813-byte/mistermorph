@@ -89,3 +89,13 @@ Round 4: `67a18a8640227169fc7df80fc20a40df7a0a4c12`. Post-clear sends no longer 
 All three affected Go packages, `nsh check`, 21 focused `/clear` tests and nine Chrome test files passed. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Three installer subtests also fail on macOS. The headless Console suite passed 218/219 files; the calendar test still fails. All three failure groups reproduced on the unchanged base. No physical tablet or installed desktop app was tested. Only pinned Console tools were installed temporarily; no unpinned installs or manifest changes.
 
 Moved from `new/` to `review/` for independent review of this commit.
+
+## factory · review · 2026-12-01 23:13
+head: 67a18a8640227169fc7df80fc20a40df7a0a4c12
+verdict: fix
+fix:
+- [P1] web/console-nsh/lib/core/chat-llm-profiles.js:70: A peer that reopens a cleared Solo topic can send with Default instead of the saved profile. A current-generation Solo card has no model profile, and the client treats it as the latest model turn. Skip Solo cards and summaries, as the server already does when it saves the profile, and keep the saved profile when the page has no real model turn.
+notes:
+- [P2] web/console-nsh/pages/chat/chatController.ts:4125: If the history read after an accepted send fails, the controller empties the transcript even though no clear happened, then reloads. Keep the confirmed history and retry the generation check.
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:47: Clear stops the old run but leaves its pending approval, so a linked Solo card can stay Waiting. Retire archived approvals and update the card. Approving one does not resume the old run.
+- [P2] web/console-nsh/lib/core/chat-llm-profiles.js:70: Profile restoration only sees the first history page. A newer model choice on a later page is missed. Resolve it across the current generation.
