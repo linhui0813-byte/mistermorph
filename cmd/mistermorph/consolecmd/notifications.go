@@ -1,6 +1,7 @@
 package consolecmd
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,10 +15,11 @@ import (
 // Topic events carry identifiers and status only, never task text or output.
 type consoleNotification struct {
 	*awarenessloop.CronNotification
-	ID      string `json:"id"`
-	Type    string `json:"type,omitempty"`
-	TopicID string `json:"topic_id,omitempty"`
-	Status  string `json:"status,omitempty"`
+	ID         string `json:"id"`
+	Type       string `json:"type,omitempty"`
+	TopicID    string `json:"topic_id,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 type consoleNotificationHub struct {
@@ -142,16 +144,10 @@ func (s *server) handleNotificationWebSocket(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if s == nil || s.localRuntime == nil || s.localRuntime.notificationHub == nil {
+	if s == nil || s.streamTickets == nil {
 		writeError(w, http.StatusServiceUnavailable, "notifications are unavailable")
 		return
 	}
-	if !s.webSockets.Begin() {
-		writeError(w, http.StatusServiceUnavailable, "notifications are shutting down")
-		return
-	}
-	defer s.webSockets.Done()
-
 	ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
 	if ticket == "" {
 		writeError(w, http.StatusBadRequest, "missing ticket")
@@ -162,9 +158,59 @@ func (s *server) handleNotificationWebSocket(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.streamTickets.Delete(ticket)
+	ref := strings.TrimSpace(r.URL.Query().Get("endpoint"))
+	if ref == "" || ref == consoleLocalEndpointRef {
+		s.serveLocalNotifications(w, r, false)
+		return
+	}
+	endpoint, ok := s.lookupRuntimeEndpoint(ref)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid endpoint")
+		return
+	}
+	client, ok := endpoint.Client.(interface {
+		OpenNotificationStream(context.Context) (*websocket.Conn, error)
+	})
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "endpoint notifications are unavailable")
+		return
+	}
+	upstream, err := client.OpenNotificationStream(r.Context())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	events, unsubscribe := relayRemoteFrames(upstream, func(event consoleNotification) bool {
+		return event.Type == "topic_cleared"
+	})
+	defer unsubscribe()
+	s.serveNotificationWebSocket(w, r, events, true)
+}
+
+func (s *server) handleRuntimeNotificationWebSocket(w http.ResponseWriter, r *http.Request) {
+	s.serveLocalNotifications(w, r, true)
+}
+
+func (s *server) serveLocalNotifications(w http.ResponseWriter, r *http.Request, onlyClears bool) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.localRuntime == nil || s.localRuntime.notificationHub == nil {
+		writeError(w, http.StatusServiceUnavailable, "notifications are unavailable")
+		return
+	}
 	events, unsubscribe := s.localRuntime.notificationHub.Subscribe()
 	defer unsubscribe()
+	s.serveNotificationWebSocket(w, r, events, onlyClears)
+}
 
+func (s *server) serveNotificationWebSocket(w http.ResponseWriter, r *http.Request, events <-chan consoleNotification, onlyClears bool) {
+	if !s.webSockets.Begin() {
+		writeError(w, http.StatusServiceUnavailable, "notifications are shutting down")
+		return
+	}
+	defer s.webSockets.Done()
 	upgrader := websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
 			return sameOriginRequest(r)
@@ -206,6 +252,9 @@ func (s *server) handleNotificationWebSocket(w http.ResponseWriter, r *http.Requ
 		case event, ok := <-events:
 			if !ok {
 				return
+			}
+			if onlyClears && event.Type != "topic_cleared" {
+				continue
 			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(event); err != nil {

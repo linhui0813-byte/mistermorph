@@ -1,0 +1,151 @@
+package daemonruntime
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/quailyquaily/mistermorph/internal/taskdomain"
+)
+
+func TestClearTopicKeepsRetainedTasksAndSurvivesReplay(t *testing.T) {
+	root := t.TempDir()
+	journal, err := taskdomain.NewJournal(filepath.Join(root, "journal"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	open := func() *ConsoleFileStore {
+		t.Helper()
+		store, err := NewConsoleFileStore(ConsoleFileStoreOptions{RootDir: t.TempDir(), Persist: true, Journal: journal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	store := open()
+	topic, err := store.CreateNamedTopic("Studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.CreateNamedTopic("Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	write := func(info TaskInfo, trigger TaskTrigger) {
+		t.Helper()
+		if err := store.UpsertWithTrigger(info, trigger, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(TaskInfo{ID: "old", TopicID: topic.ID, CreatedAt: now, Task: "private prompt", LLMProfile: "chosen", Status: TaskRunning}, TaskTrigger{Source: "chat"})
+	write(TaskInfo{ID: "command", TopicID: topic.ID, CreatedAt: now.Add(time.Second), Task: "/help", Status: TaskDone}, TaskTrigger{})
+	write(TaskInfo{ID: "pending", TopicID: topic.ID, CreatedAt: now.Add(2 * time.Second), Task: "steered", SteerTargetTaskID: "old", Status: TaskPending}, TaskTrigger{})
+	write(TaskInfo{ID: "other", TopicID: other.ID, CreatedAt: now, Task: "another topic", Status: TaskDone}, TaskTrigger{})
+	updated, err := store.ClearTopic(topic.ID)
+	if err != nil || updated.ID != topic.ID || updated.Title != topic.Title || updated.Generation != 1 || updated.LastLLMProfile != "chosen" {
+		t.Fatalf("clear = %+v, %v", updated, err)
+	}
+	assertEmpty := func(reader *ConsoleFileStore, generation uint64) {
+		t.Helper()
+		items, tp := reader.ListTopicTasks(TaskListOptions{TopicID: topic.ID})
+		if len(items) != 0 || tp.Generation != generation || tp.LastLLMProfile != "chosen" {
+			t.Fatalf("cleared topic = %+v, tasks = %+v", tp, items)
+		}
+	}
+	assertEmpty(store, 1)
+	if err := store.Update("old", func(task *TaskInfo) {
+		task.Status = TaskDone
+		task.Result = "late reply"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	write(TaskInfo{ID: "pending", TopicID: topic.ID, Task: "late update", Status: TaskDone, CreatedAt: now}, TaskTrigger{})
+	reloaded := open()
+	assertEmpty(reloaded, 1)
+	if tasks := reloaded.List(TaskListOptions{TopicID: other.ID}); len(tasks) != 1 || tasks[0].ID != "other" {
+		t.Fatalf("other topic changed: %+v", tasks)
+	}
+	for _, id := range []string{"old", "pending", "command"} {
+		if task, ok := reloaded.Get(id); !ok || task.TopicGeneration != 0 {
+			t.Fatalf("retained %s = %+v", id, task)
+		}
+	}
+	fresh := TaskInfo{ID: "fresh", TopicID: topic.ID, CreatedAt: now.Add(-time.Hour), Task: "first turn", Status: TaskDone, LLMProfile: "chosen"}
+	if err := reloaded.AdmitTask(&fresh, TaskTrigger{}, ""); err != nil || fresh.TopicGeneration != 1 {
+		t.Fatalf("fresh task = %+v, %v", fresh, err)
+	}
+	if tasks := reloaded.List(TaskListOptions{TopicID: topic.ID}); len(tasks) != 1 || tasks[0].ID != fresh.ID {
+		t.Fatalf("transcript = %+v", tasks)
+	}
+	if _, err := reloaded.ReplaceTopicTasks("old", fresh, TaskTrigger{}); !errors.Is(err, ErrMessageNotFound) {
+		t.Fatalf("editing an archived turn: %v", err)
+	}
+	for _, generation := range []uint64{2, 3} {
+		if _, err := reloaded.ClearTopic(topic.ID); err != nil {
+			t.Fatal(err)
+		}
+		assertEmpty(reloaded, generation)
+	}
+}
+
+func TestClearTopicRouteRefusalsAndEmptyTranscript(t *testing.T) {
+	store, err := NewConsoleFileStore(ConsoleFileStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := store.CreateNamedTopic("Studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Upsert(TaskInfo{ID: "old", TopicID: topic.ID, Task: "/help", Status: TaskDone}); err != nil {
+		t.Fatal(err)
+	}
+	refuse := true
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, RoutesOptions{Mode: "console", AuthToken: "token", TaskTopic: TaskTopicRoutes{
+		TaskReader: store, TopicReader: store,
+		ClearTopic: func(id string) (TopicInfo, error) {
+			if refuse && id == topic.ID {
+				return TopicInfo{}, errors.New("journal unavailable")
+			}
+			return store.ClearTopic(id)
+		},
+	}})
+	request := func(method, path, token string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		mux.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec
+	}
+	path := "/topics/" + topic.ID + "/clear"
+	request(http.MethodPost, path, "wrong", http.StatusUnauthorized)
+	request(http.MethodGet, path, "token", http.StatusMethodNotAllowed)
+	request(http.MethodPost, "/topics/missing/clear", "token", http.StatusNotFound)
+	request(http.MethodPost, path, "token", http.StatusServiceUnavailable)
+	if tasks := store.List(TaskListOptions{TopicID: topic.ID}); len(tasks) != 1 || tasks[0].ID != "old" {
+		t.Fatalf("failed clear changed history: %+v", tasks)
+	}
+	refuse = false
+	for i := uint64(1); i <= 2; i++ {
+		request(http.MethodPost, path, "token", http.StatusOK)
+		rec := request(http.MethodGet, "/tasks?topic_id="+topic.ID, "token", http.StatusOK)
+		var page struct {
+			Items      []TaskInfo `json:"items"`
+			Generation uint64     `json:"topic_generation"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || len(page.Items) != 0 || page.Generation != i {
+			t.Fatalf("history page = %+v, %v", page, err)
+		}
+	}
+}

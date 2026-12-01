@@ -84,6 +84,7 @@ const (
 type consoleLocalTaskJob struct {
 	TaskID          string
 	ConversationKey string
+	TopicGeneration uint64
 	TopicID         string
 	// UserDisplayName is the name of the Console's human as the task recorded it when accepted.
 	UserDisplayName  string
@@ -174,6 +175,8 @@ type consoleLocalRuntime struct {
 	handler               http.Handler
 	authToken             string
 	seq                   atomic.Uint64
+	// Serializes command handling and steering with clear, so neither can target the wrong run.
+	topicAdmissionMu sync.Mutex
 	// userDisplayName is the saved name of the Console's human for a task accepted now; set by the
 	// console server. Without it tasks record consoleDisplayName.
 	userDisplayName func() string
@@ -1119,7 +1122,7 @@ func (r *consoleLocalRuntime) topicMetadataForTopic(ctx context.Context, topicID
 			HomeDir:      workspace.HostHomeDir(),
 		},
 	}
-	item, ok, err := topiccontext.NewStore(topicContextPath).Get(conversationKey)
+	item, ok, err := topiccontext.NewStore(topicContextPath).Get(r.currentTopicRunKey(topicID))
 	if err != nil {
 		return daemonruntime.TopicMetadata{}, err
 	}
@@ -1151,7 +1154,7 @@ func (r *consoleLocalRuntime) topicContextForTopic(ctx context.Context, topicID,
 	if topicID == "" {
 		return daemonruntime.TopicContext{}, daemonruntime.BadRequest("topic_id is required")
 	}
-	conversationKey := buildConsoleConversationKey(topicID)
+	conversationKey := r.currentTopicRunKey(topicID)
 	store := topiccontext.NewStore(topicContextPath)
 	snapshot, ok, err := store.Snapshot(conversationKey)
 	if err != nil || !ok {
@@ -1341,13 +1344,14 @@ func (r *consoleLocalRuntime) deleteTopic(id string) (bool, error) {
 	if r == nil || r.store == nil {
 		return false, fmt.Errorf("console task store is unavailable")
 	}
+	runKey := r.currentTopicRunKey(id)
 	deleted, err := r.store.DeleteTopic(id)
 	if err != nil || !deleted {
 		return deleted, err
 	}
 	conversationKey := buildConsoleConversationKey(id)
 	if r.runControl != nil {
-		r.runControl.Stop("console", conversationKey, "topic_deleted")
+		r.runControl.Stop("console", runKey, "topic_deleted")
 	}
 	checkpointRoot := r.runtimePaths.CheckpointRoot
 	logger := slog.Default()
@@ -1407,6 +1411,7 @@ func (r *consoleLocalRuntime) routesOptions(authToken string) daemonruntime.Rout
 			TaskReader:   r.store,
 			TopicReader:  consoleSoloTopics{r: r},
 			TopicDeleter: topicDeleterFunc(r.deleteTopic),
+			ClearTopic:   r.clearTopic,
 			CreateTopic: func(title string) (daemonruntime.TopicInfo, error) {
 				return r.store.CreateNamedTopic(sanitizeConsoleTopicTitle(title))
 			},
@@ -1653,6 +1658,9 @@ func (r *consoleLocalRuntime) isManagedRuntimeRunning(kind string) bool {
 }
 
 func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, generation *consoleLocalRuntimeGeneration, req daemonruntime.SubmitTaskRequest) (daemonruntime.SubmitTaskResponse, error) {
+	r.topicAdmissionMu.Lock()
+	unlock := sync.OnceFunc(r.topicAdmissionMu.Unlock)
+	defer unlock()
 	releaseGeneration := true
 	defer func() {
 		if releaseGeneration {
@@ -1671,6 +1679,9 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 		if topic, ok := r.store.GetTopic(topicID); !ok || topic == nil || topic.DeletedAt != nil {
 			return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("topic not found")
 		}
+	}
+	if req.TopicGeneration != nil && *req.TopicGeneration != r.topicGeneration(req.TopicID) {
+		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("the conversation has been cleared")
 	}
 	timeout := consoleDefaultTimeoutFromReader(generation.reader)
 	if strings.TrimSpace(req.Timeout) != "" {
@@ -1702,7 +1713,7 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 	// it references. Such a message is refused, rather than let the run take the links for data
 	// it was given; without a run in progress it starts a task, which reads them as it starts.
 	hasJobReferences := len(jobrefs.ExtractIDs(task)) > 0
-	if hasJobReferences && r.runControl != nil && r.runControl.Steerable("console", buildConsoleConversationKey(strings.TrimSpace(req.TopicID))) {
+	if hasJobReferences && r.runControl != nil && r.runControl.Steerable("console", r.currentTopicRunKey(req.TopicID)) {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest(consoleSteerJobReferenceRefusal)
 	}
 	if !hasJobReferences && !contextCompactionOnly && command != "/reset" && command != "/init" && command != "/update" && len(req.FileReferences) == 0 {
@@ -1720,8 +1731,7 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 			return resp, err
 		}
 	}
-	resp, ownershipTransferred, err := r.submitTaskViaBus(
-		ctx,
+	job, resp, err := r.acceptTask(
 		generation,
 		task,
 		strings.TrimSpace(req.Model),
@@ -1733,6 +1743,11 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 		req.FileReferences,
 		trigger,
 	)
+	unlock()
+	if err != nil {
+		return daemonruntime.SubmitTaskResponse{}, err
+	}
+	resp, ownershipTransferred, err := r.publishAcceptedTask(ctx, job, resp)
 	if ownershipTransferred {
 		releaseGeneration = false
 	}
@@ -1757,7 +1772,7 @@ func (r *consoleLocalRuntime) trySteerConsoleRun(task string, topicID string) ru
 	if r == nil || r.runControl == nil || strings.TrimSpace(task) == "" {
 		return runtimecontrol.SteerResult{}
 	}
-	return r.runControl.Steer("console", buildConsoleConversationKey(topicID), task)
+	return r.runControl.Steer("console", r.currentTopicRunKey(topicID), task)
 }
 
 func (r *consoleLocalRuntime) stopTask(_ context.Context, req daemonruntime.StopTaskRequest) (daemonruntime.StopTaskResponse, error) {
@@ -1776,7 +1791,7 @@ func (r *consoleLocalRuntime) stopTask(_ context.Context, req daemonruntime.Stop
 		if taskID != "" {
 			result = r.runControl.StopTask("console", taskID, reason)
 		} else {
-			result = r.runControl.Stop("console", buildConsoleConversationKey(topicID), reason)
+			result = r.runControl.Stop("console", r.currentTopicRunKey(topicID), reason)
 		}
 	}
 	status := "not_found"
@@ -1946,7 +1961,7 @@ func (r *consoleLocalRuntime) approveApproval(ctx context.Context, req daemonrun
 		}
 		return daemonruntime.ApprovalDecisionResponse{}, failErr
 	}
-	if err := r.runner.Enqueue(ctx, job.ConversationKey, func(version uint64) consoleLocalTaskJob {
+	if err := r.runner.Enqueue(ctx, job.runKey(), func(version uint64) consoleLocalTaskJob {
 		job.Version = version
 		return job
 	}); err != nil {
@@ -2326,7 +2341,7 @@ func (r *consoleLocalRuntime) handleConsoleRuntimeCommand(generation *consoleLoc
 	}
 	topicID := strings.TrimSpace(req.TopicID)
 	if normalizedCmd == "/stop" {
-		conversationKey := buildConsoleConversationKey(topicID)
+		conversationKey := r.currentTopicRunKey(topicID)
 		result := runtimecontrol.StopResult{}
 		if r != nil && r.runControl != nil {
 			result = r.runControl.Stop("console", conversationKey, "/stop")
@@ -2357,7 +2372,7 @@ func (r *consoleLocalRuntime) handleConsoleRuntimeCommand(generation *consoleLoc
 		SkillCommand: func() (string, error) {
 			return skillsutil.RenderSkillStatus(skillsutil.SkillsConfigFromReader(generation.reader), nil)
 		},
-		ContextCommand:      topiccontext.NewStore(generation.paths.TopicContextPath).CommandFunc(conversationKey),
+		ContextCommand:      topiccontext.NewStore(generation.paths.TopicContextPath).CommandFunc(r.currentTopicRunKey(topicID)),
 		WorkspaceStore:      store,
 		WorkspaceKey:        conversationKey,
 		DefaultWorkspaceDir: strings.TrimSpace(generation.reader.GetString("workspace_dir")),
@@ -2476,6 +2491,10 @@ func (r *consoleLocalRuntime) handleTaskJob(workerCtx context.Context, conversat
 		if err := runtimecore.MarkTaskFailed(r.store, job.TaskID, "console task generation is not initialized", false); err != nil {
 			r.currentLogger().Error("console_task_state_write_error", "task_id", job.TaskID, "status", daemonruntime.TaskFailed, "error", err.Error())
 		}
+		return
+	}
+	if job.TopicGeneration != r.topicGeneration(job.TopicID) {
+		r.handleDroppedTaskJob(conversationKey, job)
 		return
 	}
 	defer job.Generation.release()
@@ -2645,7 +2664,16 @@ func (r *consoleLocalRuntime) handleTaskJob(workerCtx context.Context, conversat
 		previewSink.HandleRetry(ctx, event)
 	})
 
-	final, agentCtx, runErr := r.runTask(runCtx, conversationKey, job, onStream, steerSource, planStepUpdate)
+	var final *agent.Final
+	var agentCtx *agent.Context
+	var runErr error
+	// If clear raced with lease registration, it may have missed the lease. Conversely, a
+	// clear after this check can stop the registered lease by its old generation's key.
+	if job.TopicGeneration != r.topicGeneration(job.TopicID) {
+		runErr = context.Canceled
+	} else {
+		final, agentCtx, runErr = r.runTask(runCtx, conversationKey, job, onStream, steerSource, planStepUpdate)
+	}
 	contextCanceled := taskdomain.EndedByCancellation(runCtx, runErr)
 	userStopped := false
 	if lease != nil {
@@ -2793,7 +2821,7 @@ func (r *consoleLocalRuntime) handleTaskJobPanic(conversationKey string, job con
 		return
 	}
 	if strings.TrimSpace(conversationKey) == "" {
-		conversationKey = job.ConversationKey
+		conversationKey = job.runKey()
 	}
 	if r.runControl != nil {
 		r.runControl.Finish("console", conversationKey, taskID)
@@ -2825,7 +2853,7 @@ func (r *consoleLocalRuntime) runTask(ctx context.Context, conversationKey strin
 	ctx = llmstats.WithRunID(ctx, job.TaskID)
 	ctx = topiccontext.WithScope(ctx, topiccontext.Scope{
 		Runtime:         "console",
-		ConversationKey: job.ConversationKey,
+		ConversationKey: conversationKey,
 		TopicID:         job.TopicID,
 	})
 	// The owner's own chat runs may switch workspace for the rest of the run (workspace_use);
@@ -3037,7 +3065,7 @@ func (r *consoleLocalRuntime) runTask(ctx context.Context, conversationKey strin
 	if installOnly {
 		reg = restrictToSkillInstallTools(reg, reactTool.Name())
 	}
-	imageToolScope := strings.TrimSpace(job.ConversationKey)
+	imageToolScope := strings.TrimSpace(conversationKey)
 	if imageToolScope == "" && strings.TrimSpace(job.TopicID) != "" {
 		imageToolScope = "console:" + strings.TrimSpace(job.TopicID)
 	}
@@ -3184,7 +3212,7 @@ func (r *consoleLocalRuntime) maybeRefreshTopicTitle(job consoleLocalTaskJob) {
 	if !ok || topic == nil {
 		return
 	}
-	if topic.LLMTitleGeneratedAt != nil || topic.TitleCustomized || topic.TitleRevision != 0 || topic.DeletedAt != nil {
+	if topic.Generation != job.TopicGeneration || topic.LLMTitleGeneratedAt != nil || topic.TitleCustomized || topic.TitleRevision != 0 || topic.DeletedAt != nil {
 		return
 	}
 	ctx := context.Background()
@@ -3202,6 +3230,11 @@ func (r *consoleLocalRuntime) maybeRefreshTopicTitle(job consoleLocalTaskJob) {
 		title, err := r.generateTopicTitle(ctx, job.Generation, textutil.TruncateRunes(taskText, 1200))
 		if err != nil {
 			r.currentLogger().Debug("console_topic_title_generate_failed", "topic_id", topicID, "error", err.Error())
+			return
+		}
+		r.topicAdmissionMu.Lock()
+		defer r.topicAdmissionMu.Unlock()
+		if r.topicGeneration(topicID) != job.TopicGeneration {
 			return
 		}
 		if err := r.store.SetTopicTitleFromLLM(topicID, topic.Title, title.Title, title.Icon); err != nil {

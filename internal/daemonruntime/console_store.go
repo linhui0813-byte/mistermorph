@@ -287,10 +287,24 @@ func (s *ConsoleFileStore) RecordTaskUpsert(info TaskInfo, trigger TaskTrigger) 
 }
 
 func (s *ConsoleFileStore) UpsertWithTrigger(info TaskInfo, trigger TaskTrigger, topicTitle string) error {
+	return s.putTask(&info, trigger, topicTitle, "")
+}
+
+// AdmitTask records a new task and returns its generation to the caller through info.
+func (s *ConsoleFileStore) AdmitTask(info *TaskInfo, trigger TaskTrigger, topicTitle string) error {
+	return s.putTask(info, trigger, topicTitle, "")
+}
+
+// UpsertDerivedTask records output belonging to another task in the same topic.
+func (s *ConsoleFileStore) UpsertDerivedTask(info TaskInfo, trigger TaskTrigger, sourceID string) error {
+	return s.putTask(&info, trigger, "", sourceID)
+}
+
+func (s *ConsoleFileStore) putTask(admitted *TaskInfo, trigger TaskTrigger, topicTitle, sourceID string) error {
 	if s == nil {
 		return nil
 	}
-	info = normalizeConsoleTaskInfo(info)
+	info := normalizeConsoleTaskInfo(*admitted)
 	if info.ID == "" {
 		return nil
 	}
@@ -303,30 +317,38 @@ func (s *ConsoleFileStore) UpsertWithTrigger(info TaskInfo, trigger TaskTrigger,
 	defer unlock()
 
 	info.TopicID = s.normalizeTopicIDLocked(info.TopicID)
-	if topic, ok := s.topics[info.TopicID]; ok && topicDeleted(topic) {
-		if _, exists := s.items[info.ID]; !exists {
-			return fmt.Errorf("topic %q was deleted", info.TopicID)
-		}
+	currentTopic, topicExists := s.topics[info.TopicID]
+	previous, existed := s.items[info.ID]
+	info.TopicGeneration = currentTopic.Generation
+	if existed {
+		info.TopicGeneration = previous.TopicGeneration
+	} else if source, ok := s.items[sourceID]; ok && source.TopicID == info.TopicID {
+		info.TopicGeneration = source.TopicGeneration
 	}
-	if _, exists := s.items[info.ID]; !exists && activeConsoleTask(info) && info.SteerTargetTaskID == "" {
+	if !existed && topicDeleted(currentTopic) {
+		return fmt.Errorf("topic %q was deleted", info.TopicID)
+	}
+	if !existed && activeConsoleTask(info) && info.SteerTargetTaskID == "" {
 		for _, other := range s.items {
-			if other.TopicID == info.TopicID && activeConsoleTask(other) && other.SteerTargetTaskID == "" &&
+			if other.TopicID == info.TopicID && other.TopicGeneration == info.TopicGeneration && activeConsoleTask(other) && other.SteerTargetTaskID == "" &&
 				(trigger.Source == "chat" || s.triggers[other.ID].Source == "chat") {
 				return ErrTopicBusy
 			}
 		}
 	}
-	currentTopic, topicExists := s.topics[info.TopicID]
 	effectiveTrigger := s.triggerForTaskLocked(info.ID, trigger)
 	// A run a TODO item's schedule fired moves its topic up when it ends, and only when it came
 	// to something (see UpdateWithTrigger); any other task moves its topic up as it is recorded.
 	touch := !(topicExists && IsCronTopicID(info.TopicID) && isScheduledCronRunTrigger(effectiveTrigger))
-	topic := nextConsoleTopic(currentTopic, topicExists, info.TopicID, topicTitle, now, touch)
+	topic := currentTopic
+	if info.TopicGeneration == currentTopic.Generation {
+		topic = nextConsoleTopic(currentTopic, topicExists, info.TopicID, topicTitle, now, touch)
+	}
 	cursor, err := s.appendTaskEventLocked(info, &topic, now, effectiveTrigger, taskdomain.JournalTypeTaskUpsert)
 	if err != nil {
 		return err
 	}
-	previous, existed := s.items[info.ID]
+	*admitted = info
 	previousTopic := currentTopic
 	s.items[info.ID] = info
 	s.updateTaskOrderLocked(previous, existed, info)
@@ -339,7 +361,7 @@ func (s *ConsoleFileStore) UpsertWithTrigger(info TaskInfo, trigger TaskTrigger,
 	}
 	s.projectionCursor = cursor
 	s.persistTopicsProjectionLocked(now)
-	if s.onTaskUpdate != nil {
+	if s.onTaskUpdate != nil && info.TopicGeneration == topic.Generation {
 		s.onTaskUpdate(previous, info, s.triggers[info.ID])
 	}
 	return nil
@@ -352,11 +374,15 @@ func (s *ConsoleFileStore) UpsertWithTrigger(info TaskInfo, trigger TaskTrigger,
 // (ErrMessageNotFound), when the topic is gone (ErrTopicNotFound), or while any task of the topic
 // is unfinished (ErrTopicRunning). It returns the dropped tasks' IDs, newest first.
 func (s *ConsoleFileStore) ReplaceTopicTasks(targetID string, info TaskInfo, trigger TaskTrigger) ([]string, error) {
+	return s.ReplaceTopicTask(targetID, &info, trigger)
+}
+
+func (s *ConsoleFileStore) ReplaceTopicTask(targetID string, admitted *TaskInfo, trigger TaskTrigger) ([]string, error) {
 	if s == nil {
 		return nil, fmt.Errorf("console task store is nil")
 	}
 	targetID = strings.TrimSpace(targetID)
-	info = normalizeConsoleTaskInfo(info)
+	info := normalizeConsoleTaskInfo(*admitted)
 	if targetID == "" || info.ID == "" || targetID == info.ID {
 		return nil, ErrMessageNotFound
 	}
@@ -374,14 +400,14 @@ func (s *ConsoleFileStore) ReplaceTopicTasks(targetID string, info TaskInfo, tri
 		return nil, ErrTopicNotFound
 	}
 	target, ok := s.items[targetID]
-	if !ok || strings.TrimSpace(target.TopicID) != info.TopicID {
+	if !ok || strings.TrimSpace(target.TopicID) != info.TopicID || target.TopicGeneration != topic.Generation {
 		return nil, ErrMessageNotFound
 	}
 	if _, exists := s.items[info.ID]; exists {
 		return nil, fmt.Errorf("task %q already exists", info.ID)
 	}
 	for _, id := range s.orderedIDsByTopic[info.TopicID] {
-		if activeConsoleTask(s.items[id]) {
+		if item := s.items[id]; item.TopicGeneration == topic.Generation && activeConsoleTask(item) {
 			return nil, ErrTopicRunning
 		}
 	}
@@ -391,7 +417,7 @@ func (s *ConsoleFileStore) ReplaceTopicTasks(targetID string, info TaskInfo, tri
 	removed := make([]string, 0, 4)
 	for _, id := range s.orderedIDsByTopic[info.TopicID] {
 		item := s.items[id]
-		if id != targetID && !taskComesBefore(item, target) {
+		if item.TopicGeneration != topic.Generation || (id != targetID && !taskComesBefore(item, target)) {
 			continue
 		}
 		if IsSoloTopicID(info.TopicID) && soloRecordID(id) {
@@ -399,12 +425,14 @@ func (s *ConsoleFileStore) ReplaceTopicTasks(targetID string, info TaskInfo, tri
 		}
 		removed = append(removed, id)
 	}
+	info.TopicGeneration = topic.Generation
 	effectiveTrigger := taskdomain.NormalizeTaskTrigger(trigger)
 	topic = nextConsoleTopic(topic, true, info.TopicID, "", now, true)
 	cursor, err := taskdomain.AppendTaskReplaceEvent(s.journal, s.target, now, effectiveTrigger, info, &topic, removed)
 	if err != nil {
 		return nil, err
 	}
+	*admitted = info
 	s.applyTaskReplaceLocked(info, effectiveTrigger, removed)
 	s.topics[topic.ID] = topic
 	s.orderedTopicIDs = upsertOrderedTopicID(s.orderedTopicIDs, s.topics, topic.ID)
@@ -512,6 +540,7 @@ func (s *ConsoleFileStore) UpdateWithTrigger(id string, trigger TaskTrigger, fn 
 	item.ID = id
 	item.TopicID = s.normalizeTopicIDLocked(item.TopicID)
 	previous := s.items[id]
+	item.TopicGeneration = previous.TopicGeneration
 	effectiveTrigger := s.triggerForTaskLocked(id, trigger)
 	// A scheduled TODO run moves its topic up as it ends, unless it found nothing to do: a quiet
 	// run leaves the topic where it was in the list.
@@ -540,7 +569,7 @@ func (s *ConsoleFileStore) UpdateWithTrigger(id string, trigger TaskTrigger, fn 
 	if touched != nil {
 		s.persistTopicsProjectionLocked(now)
 	}
-	if s.onTaskUpdate != nil {
+	if s.onTaskUpdate != nil && item.TopicGeneration == s.topics[item.TopicID].Generation {
 		s.onTaskUpdate(previous, item, s.triggers[id])
 	}
 	return nil
@@ -627,8 +656,14 @@ func (s *ConsoleFileStore) GetTrigger(taskID string) (TaskTrigger, bool) {
 }
 
 func (s *ConsoleFileStore) List(opts TaskListOptions) []TaskInfo {
+	items, _ := s.ListTopicTasks(opts)
+	return items
+}
+
+// ListTopicTasks reads a transcript page and its generation under the same lock.
+func (s *ConsoleFileStore) ListTopicTasks(opts TaskListOptions) ([]TaskInfo, TopicInfo) {
 	if s == nil {
-		return nil
+		return nil, TopicInfo{}
 	}
 	limit := opts.Limit
 	if limit <= 0 {
@@ -644,7 +679,7 @@ func (s *ConsoleFileStore) List(opts TaskListOptions) []TaskInfo {
 	useCursor := cursorOK && strings.TrimSpace(opts.Cursor) != ""
 	unlock, err := s.lockShared()
 	if err != nil {
-		return nil
+		return nil, TopicInfo{}
 	}
 	defer unlock()
 	orderedIDs := s.orderedIDs
@@ -673,7 +708,7 @@ func (s *ConsoleFileStore) List(opts TaskListOptions) []TaskInfo {
 		if topicID == "" && !opts.AllTopics && (strings.TrimSpace(item.TopicID) == ConsoleAwarenessTopicID || IsAgentLinkTopicID(item.TopicID) || IsCronTopicID(item.TopicID)) {
 			continue
 		}
-		if topicDeleted(s.topics[strings.TrimSpace(item.TopicID)]) {
+		if topic := s.topics[item.TopicID]; topicDeleted(topic) || item.TopicGeneration != topic.Generation {
 			continue
 		}
 		out = append(out, item)
@@ -681,7 +716,7 @@ func (s *ConsoleFileStore) List(opts TaskListOptions) []TaskInfo {
 			break
 		}
 	}
-	return out
+	return out, s.topics[topicID]
 }
 
 func (s *ConsoleFileStore) updateTaskOrderLocked(previous TaskInfo, existed bool, next TaskInfo) {
@@ -773,7 +808,7 @@ func (s *ConsoleFileStore) DeleteTopic(id string) (bool, error) {
 		return true, nil
 	}
 	for _, task := range s.items {
-		if task.TopicID == id && activeConsoleTask(task) && (s.skipRecovery || s.triggers[task.ID].Source == "chat") {
+		if task.TopicID == id && task.TopicGeneration == topic.Generation && activeConsoleTask(task) && (s.skipRecovery || s.triggers[task.ID].Source == "chat") {
 			return false, ErrTopicBusy
 		}
 	}
@@ -1075,7 +1110,8 @@ func (s *ConsoleFileStore) TopicTitleTasks(id string, recentLimit int) []TaskInf
 		return nil
 	}
 	defer unlock()
-	if topic, ok := s.topics[id]; !ok || topicDeleted(topic) || recentLimit <= 0 {
+	topic, ok := s.topics[id]
+	if !ok || topicDeleted(topic) || recentLimit <= 0 {
 		return nil
 	}
 	var first TaskInfo
@@ -1083,7 +1119,7 @@ func (s *ConsoleFileStore) TopicTitleTasks(id string, recentLimit int) []TaskInf
 	for _, taskID := range s.orderedIDsByTopic[id] {
 		task := s.items[taskID]
 		text := strings.TrimSpace(task.Task)
-		if text == "" || strings.HasPrefix(text, "/") {
+		if task.TopicGeneration != topic.Generation || text == "" || strings.HasPrefix(text, "/") {
 			continue
 		}
 		first = task
@@ -1311,7 +1347,7 @@ func (s *ConsoleFileStore) replayJournalLocked(cursor domainjournal.Cursor) erro
 			return nil
 		}
 		switch rec.Event.Type {
-		case taskdomain.JournalTypeTopicUpsert, taskdomain.JournalTypeTopicTitleUpdated, taskdomain.JournalTypeTopicTagsUpdated, taskdomain.JournalTypeTopicDeleted:
+		case taskdomain.JournalTypeTopicUpsert, taskdomain.JournalTypeTopicTitleUpdated, taskdomain.JournalTypeTopicTagsUpdated, taskdomain.JournalTypeTopicCleared, taskdomain.JournalTypeTopicDeleted:
 			if payload.Topic == nil {
 				return nil
 			}

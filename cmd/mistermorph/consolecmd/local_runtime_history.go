@@ -37,10 +37,13 @@ func (r *consoleLocalRuntime) consoleTopicHistory(job consoleLocalTaskJob, toolR
 	if topicID == "" {
 		topicID = daemonruntime.ConsoleDefaultTopicID
 	}
-	tasks := r.store.List(daemonruntime.TaskListOptions{
+	tasks, topic := r.store.ListTopicTasks(daemonruntime.TaskListOptions{
 		TopicID: topicID,
 		Limit:   consoleHistoryRestoreScanLimit,
 	})
+	if topic.Generation != job.TopicGeneration {
+		return nil
+	}
 	current := daemonruntime.TaskInfo{ID: job.TaskID, CreatedAt: job.CreatedAt}
 	if toolRecords {
 		return chathistory.BuildTaskHistoryWithToolRecords(tasks, current, consoleHistoryRestoreTaskLimit)

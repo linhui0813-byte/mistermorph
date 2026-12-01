@@ -93,6 +93,8 @@ export interface ConsoleOptions {
    * the app's storage, so `kv: first.app.storage()` opens the app again as after it was closed.
    */
   cacheFiles?: boolean;
+  /** A WebSocket controlled by the test (tests/clearTopicConsole.tsx). */
+  clearTopicSockets?: boolean;
   /** The window draws glass (tests/glassConsole.tsx): bars over the lists, a glass composer and navigation. */
   glass?: boolean;
   /**
@@ -215,7 +217,9 @@ export async function openConsole(options: ConsoleOptions = {}): Promise<{ app: 
   const routes = { ...defaults(options), ...(options.api || {}) };
   // A bare "*" is a GET of any URL; each method needs its own catch-all.
   const network = Object.fromEntries(["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => [`${method} *`, answer]));
-  const entry = options.popupProbe
+  const entry = options.clearTopicSockets
+    ? "./clearTopicConsole.tsx"
+    : options.popupProbe
     ? "./popupProbeConsole.tsx"
     : options.loginProbe
     ? "./loginProbeConsole.tsx"
@@ -236,7 +240,9 @@ export async function openConsole(options: ConsoleOptions = {}): Promise<{ app: 
         : options.glass
           ? "./glassConsole.tsx"
           : "../App.tsx";
-  const probe: Record<string, null> = options.loginProbe
+  const probe: Record<string, null> = options.clearTopicSockets
+    ? { "morph.fixture.socket-open": null, "morph.fixture.response-held": null }
+    : options.loginProbe
     ? { "morph.fixture.login": null, "morph.fixture.scans": null }
     : options.scrollProbe
       ? { "morph.fixture.scroll": null, "morph.fixture.saved": null }
@@ -264,7 +270,7 @@ export async function openConsole(options: ConsoleOptions = {}): Promise<{ app: 
         ...(options.kv || {}),
       },
       host:
-        options.host || options.slowSlides || options.scrollProbe || options.barRooms || options.navPanel || options.loginProbe || options.popupProbe || options.keyboard
+        options.host || options.clearTopicSockets || options.slowSlides || options.scrollProbe || options.barRooms || options.navPanel || options.loginProbe || options.popupProbe || options.keyboard
           ? { handlers: { ...probe, ...(options.keyboard ? { "morph.keyboard.state": { physical: options.keyboard } } : {}), ...(options.host || {}) } }
           : null,
       clock: options.clock ? {} : null,

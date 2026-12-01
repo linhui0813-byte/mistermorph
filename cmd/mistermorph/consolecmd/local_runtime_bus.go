@@ -172,9 +172,9 @@ func (r *consoleLocalRuntime) acceptTaskReplacing(generation *consoleLocalRuntim
 	}
 	var removed []string
 	if replaceTaskID == "" {
-		err = r.store.UpsertWithTrigger(info, trigger, topicTitle)
+		err = r.store.AdmitTask(&info, trigger, topicTitle)
 	} else {
-		removed, err = r.store.ReplaceTopicTasks(replaceTaskID, info, trigger)
+		removed, err = r.store.ReplaceTopicTask(replaceTaskID, &info, trigger)
 	}
 	if err != nil {
 		return consoleLocalTaskJob{}, daemonruntime.SubmitTaskResponse{}, nil, err
@@ -182,6 +182,7 @@ func (r *consoleLocalRuntime) acceptTaskReplacing(generation *consoleLocalRuntim
 	job := consoleLocalTaskJob{
 		TaskID:          taskID,
 		ConversationKey: conversationKey,
+		TopicGeneration: info.TopicGeneration,
 		TopicID:         topicID,
 		UserDisplayName: userDisplayName,
 		WorkspaceDir:    resolvedWorkspaceDir,
@@ -332,6 +333,7 @@ func (r *consoleLocalRuntime) handleConsoleBusInbound(ctx context.Context, msg b
 		job = consoleLocalTaskJob{
 			TaskID:          stored.ID,
 			ConversationKey: buildConsoleConversationKey(stored.TopicID),
+			TopicGeneration: stored.TopicGeneration,
 			TopicID:         stored.TopicID,
 			UserDisplayName: consoleUserNameOfConversation(stored.Conversation),
 			WorkspaceDir:    "",
@@ -362,7 +364,7 @@ func (r *consoleLocalRuntime) handleConsoleBusInbound(ctx context.Context, msg b
 	}
 	// Naming runs independently as soon as the admitted task reaches the queue.
 	r.maybeRefreshTopicTitle(job)
-	if err := r.runner.Enqueue(ctx, job.ConversationKey, func(version uint64) consoleLocalTaskJob {
+	if err := r.runner.Enqueue(ctx, job.runKey(), func(version uint64) consoleLocalTaskJob {
 		job.Version = version
 		return job
 	}); err != nil {

@@ -1,0 +1,214 @@
+import type { App, StubResponse } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { openConsole, type ApiHandler, type ApiRequest } from "./harness";
+
+const CHAT = "/e/default/chat/studio";
+const COMPOSER = "id:chat-composer-input";
+const SEND = "id:chat-composer-send";
+const EMPTY = "No tasks in this topic yet.";
+const NOTIFICATIONS = "/notifications/ws";
+const at = (minute: number) => new Date(Date.UTC(2026, 10, 20, 10, minute)).toISOString();
+
+function turn(id: string, task: string, output: string, minute: number, extra: Record<string, unknown> = {}) {
+  return { id, task, topic_id: "studio", status: "done", created_at: at(minute), finished_at: at(minute), llm_profile: "chosen", result: { final: { output } }, ...extra };
+}
+
+function runtime() {
+  let generation = 0;
+  let refuse = false;
+  let tasks = [
+    turn("old-reply", "Previous question", "Previous reply", 1),
+    turn("old-command", "/help", "Previous command output", 2),
+  ];
+  const sends: ApiRequest[] = [];
+  const api: Record<string, ApiHandler> = {
+    "GET /commands": { body: { items: [
+      { value: "/clear", title: "/clear" },
+      { value: "/models reset", title: "/models reset" },
+    ] } },
+    "GET /proxy:/topics": { body: { items: [
+      { id: "studio", title: "Studio", created_at: at(0), updated_at: at(3) },
+      { id: "elsewhere", title: "Elsewhere", created_at: at(0), updated_at: at(2) },
+    ] } },
+    "GET /proxy:/llm/profiles": { body: { items: [{ name: "chosen", model: "chosen-model" }] } },
+    "GET /proxy:/tasks": (request) => request.uri?.includes("topic_id=studio")
+      ? { body: { items: [...tasks].reverse(), topic_generation: generation, last_llm_profile: "chosen" } }
+      : { body: { items: [turn("elsewhere", "Other topic question", "Other topic reply", 1, { topic_id: "elsewhere" })], topic_generation: 0 } },
+    "POST /proxy:/topics/studio/clear": () => {
+      if (refuse) return { status: 503, body: { error: "The journal is unavailable." } };
+      tasks = [];
+      generation += 1;
+      return { body: { id: "studio", title: "Studio", generation, last_llm_profile: "chosen" } };
+    },
+    "POST /proxy:/tasks": (request) => {
+      sends.push(request);
+      const fresh = turn("fresh", request.json.task, "Fresh reply", 4);
+      tasks.push(fresh);
+      return { body: fresh };
+    },
+    "GET /proxy:/tasks/fresh": () => ({ body: tasks.find((task) => task.id === "fresh") }),
+  };
+  return {
+    api,
+    sends,
+    generation: () => generation,
+    refuse: () => { refuse = true; },
+    add: (task: ReturnType<typeof turn>) => tasks.push(task),
+  };
+}
+
+async function send(app: App, text: string) {
+  await app.type(COMPOSER, text);
+  await app.press(SEND);
+}
+
+function socketReady(app: App, target: string) {
+  return app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.socket-open" && String(item.data).includes(target)));
+}
+
+function socketFrame(app: App, target: string, frame: object) {
+  return app.host.send("morph.fixture.socket-frame", { target, frame });
+}
+
+async function clearFrame(app: App, generation: number) {
+  await socketFrame(app, NOTIFICATIONS, { type: "topic_cleared", topic_id: "studio", generation });
+}
+
+for (const initiator of ["desktop", "tablet"] as const) {
+  test(`/clear from the ${initiator} removes the shared transcript and keeps its topic`, async () => {
+    const r = runtime();
+    const { app: desktop } = await openConsole({ location: CHAT, api: r.api, runtime: "desktop", clearTopicSockets: true });
+    const { app: tablet } = await openConsole({ location: CHAT, api: r.api, platform: "ios", width: 820, height: 1180, clearTopicSockets: true });
+    const from = initiator === "desktop" ? desktop : tablet;
+    const peer = from === desktop ? tablet : desktop;
+    for (const app of [from, peer]) {
+      await app.waitFor("Previous command output");
+      await socketReady(app, NOTIFICATIONS);
+    }
+    await send(from, "/clear");
+    await from.waitFor(EMPTY);
+    await clearFrame(peer, r.generation());
+    await peer.waitFor(EMPTY, { timeout: 2000 });
+    for (const app of [from, peer]) {
+      expect(app.count("id:chat-item-user")).toBe(0);
+      expect(app.count("id:chat-item-agent")).toBe(0);
+      expect(app.shows("Previous reply")).toBe(false);
+      expect(app.shows("Previous command output")).toBe(false);
+      expect(app.value(COMPOSER)).toBe("");
+    }
+    expect(r.sends.length).toBe(0);
+    await send(from, "First new turn");
+    await from.waitFor("Fresh reply");
+    expect(r.sends[0].json.topic_id).toBe("studio");
+    expect(r.sends[0].json.topic_generation).toBe(1);
+
+    await desktop.host.send("morph.pop", { location: "/e/default/chat/elsewhere" });
+    await desktop.waitFor("Other topic reply");
+  });
+}
+
+test("a missed notification is reconciled on reconnect, and a re-open reads the cleared generation", async () => {
+  const r = runtime();
+  const { app: offline } = await openConsole({ location: CHAT, api: r.api, clearTopicSockets: true, clock: true });
+  await offline.waitFor("Previous reply");
+  await socketReady(offline, NOTIFICATIONS);
+  await offline.host.send("morph.fixture.socket-disconnect", {});
+  const { app: online } = await openConsole({ location: CHAT, api: r.api });
+  await online.waitFor("Previous reply");
+  await send(online, "/clear");
+  await online.waitFor(EMPTY);
+  expect(offline.shows("Previous reply")).toBe(true);
+
+  // The socket reconnects and asks for the authoritative page. No clear frame is replayed.
+  await offline.clock!.runFor(3100);
+  await offline.waitFor(EMPTY);
+  const { app: reopened } = await openConsole({ location: CHAT, api: r.api });
+  await reopened.waitFor(EMPTY);
+  await reopened.waitFor("label:LLM profile: chosen");
+  expect(reopened.shows("Previous reply")).toBe(false);
+});
+
+test("late stream frames, polls and a command response cannot put older messages back", async () => {
+  const r = runtime();
+  const active = turn("running", "Running turn", "", 3, { status: "running", finished_at: undefined, result: undefined });
+  r.add(active);
+  const oldPoll = "GET /tasks/running";
+  const oldCommand = "POST /tasks";
+  const held = (key: string) => () => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === key);
+  const { app, calls } = await openConsole({ location: CHAT, clearTopicSockets: true, api: {
+    ...r.api,
+    "GET /proxy:/tasks/running": { body: { ...active, result: { final: { output: "Late poll from old task" } } } },
+    "POST /proxy:/tasks": (request) => request.json.task === "/help"
+      ? { body: { id: "late-command", status: "done", topic_id: "studio", steer_target_task_id: "running" } }
+      : (r.api["POST /proxy:/tasks"] as (r: ApiRequest) => StubResponse)(request),
+  } });
+  await socketReady(app, "task_id=running");
+  await socketFrame(app, "task_id=running", { text: "Old partial reply" });
+  await app.waitFor("Old partial reply");
+  await app.host.send("morph.fixture.hold-response", oldPoll);
+  await app.waitUntil(held(oldPoll), { timeout: 4000 });
+  await app.host.send("morph.fixture.hold-response", oldCommand);
+  await send(app, "/help");
+  await app.waitUntil(held(oldCommand), { timeout: 4000 });
+  const oldPage = `GET ${calls.find((call) => call.uri?.startsWith("/tasks?") && call.uri.endsWith("topic_id=studio"))?.uri}`;
+  await app.host.send("morph.fixture.hold-response", oldPage);
+  await app.waitUntil(held(oldPage), { timeout: 7000 });
+
+  const clear = r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse;
+  clear();
+  await clearFrame(app, r.generation());
+  await app.waitFor(EMPTY, { timeout: 2000 });
+  await socketFrame(app, "task_id=running", { text: "Late stream from old task", done: true });
+  for (const key of [oldPoll, oldCommand, oldPage]) await app.host.send("morph.fixture.release-response", key);
+
+  await send(app, "New after late output");
+  await app.waitFor("Fresh reply");
+  expect(app.count("id:chat-item-user")).toBe(1);
+  expect(app.count("id:chat-item-agent")).toBe(1);
+  expect(app.shows("Late stream from old task")).toBe(false);
+  expect(app.shows("Late poll from old task")).toBe(false);
+  expect(calls.some((call) => call.uri === "/tasks/late-command")).toBe(false);
+});
+
+test("empty topics can be cleared, and the slash menu still offers both commands", async () => {
+  const r = runtime();
+  const clear = r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse;
+  clear();
+  const { app, calls } = await openConsole({ location: CHAT, api: r.api });
+  await app.waitFor(EMPTY);
+  await app.type(COMPOSER, "/cle");
+  await app.waitFor("id:chat-composer-suggestions >> text:/clear");
+  await app.press("id:chat-composer-suggestions >> text:/clear");
+  await app.press(SEND);
+  await app.waitUntil(() => r.generation() === 2 && app.value(COMPOSER) === "");
+  expect(calls.some((request) => request.uri === "/topics/studio/clear")).toBe(true);
+  await app.type(COMPOSER, "/mode");
+  await app.waitFor("id:chat-composer-suggestions >> text:/models reset");
+});
+
+test("a refused clear keeps history and a draft without an error bubble", async () => {
+  const r = runtime();
+  r.refuse();
+  const { app } = await openConsole({ location: CHAT, api: r.api });
+  await app.waitFor("Previous command output");
+  const messages = app.count("id:chat-item-agent");
+  await send(app, "/clear");
+  await app.waitFor("The journal is unavailable.");
+  expect(app.count("id:chat-item-agent")).toBe(messages);
+  expect(app.shows("Previous reply")).toBe(true);
+  expect(app.value(COMPOSER)).toBe("/clear");
+});
+
+test("/clear in the new-topic draft leaves it a draft", async () => {
+  const r = runtime();
+  const { app, calls } = await openConsole({ location: "/e/default/chat", api: {
+    ...r.api,
+    "GET /proxy:/topics": { body: { items: [] } },
+  } });
+  await app.waitFor("Write something here to start a new chat.");
+  await send(app, "/clear");
+  await app.waitFor("Open an existing topic to use /clear.");
+  expect(calls.some((request) => request.method === "POST" && request.uri?.startsWith("/topics"))).toBe(false);
+  expect(r.sends.length).toBe(0);
+  expect(app.count("id:chat-item-user")).toBe(0);
+});

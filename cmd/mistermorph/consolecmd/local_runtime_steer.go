@@ -148,7 +148,7 @@ func (r *consoleLocalRuntime) steerConsoleChild(task string, topicID string, chi
 	}
 	result := runtimecontrol.ChildSteerResult{Reason: runtimecontrol.SteerRejectedNoRun}
 	if r != nil && r.runControl != nil {
-		result = r.runControl.SteerChild("console", buildConsoleConversationKey(topicID), childID, task)
+		result = r.runControl.SteerChild("console", r.currentTopicRunKey(topicID), childID, task)
 	}
 	if !result.Queued {
 		return daemonruntime.SubmitTaskResponse{}, &daemonruntime.SteerRejectedError{

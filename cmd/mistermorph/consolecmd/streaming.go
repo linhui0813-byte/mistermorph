@@ -643,7 +643,9 @@ func (s *server) handleStreamWebSocket(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		frames, closeFrames = relayRemoteStreamFrames(upstream, taskID)
+		frames, closeFrames = relayRemoteFrames(upstream, func(frame consoleStreamFrame) bool {
+			return strings.TrimSpace(frame.TaskID) == taskID
+		})
 	}
 	defer closeFrames()
 
@@ -750,19 +752,19 @@ func (s *server) serveStreamWebSocket(
 	}
 }
 
-func relayRemoteStreamFrames(upstream *websocket.Conn, taskID string) (<-chan consoleStreamFrame, func()) {
-	frames := make(chan consoleStreamFrame, 4)
+func relayRemoteFrames[T any](upstream *websocket.Conn, accept func(T) bool) (<-chan T, func()) {
+	frames := make(chan T, 4)
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer close(frames)
 		for {
-			var frame consoleStreamFrame
+			var frame T
 			if err := upstream.ReadJSON(&frame); err != nil {
 				return
 			}
-			if strings.TrimSpace(frame.TaskID) != taskID {
+			if !accept(frame) {
 				continue
 			}
 			select {

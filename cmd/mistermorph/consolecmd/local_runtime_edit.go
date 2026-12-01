@@ -99,7 +99,7 @@ func (r *consoleLocalRuntime) replaceTaskWithGeneration(ctx context.Context, gen
 	}
 	// The coder sessions remember the dropped turns; the replacement starts them afresh.
 	if bundle := generation.bundle; bundle != nil && bundle.taskRuntime != nil {
-		bundle.taskRuntime.CoderSessions.Reset(job.ConversationKey)
+		bundle.taskRuntime.CoderSessions.Reset(job.runKey())
 	}
 	resp, ownershipTransferred, err := r.publishAcceptedTask(ctx, job, resp)
 	if ownershipTransferred {

@@ -62,6 +62,8 @@ import { endpointChannelLabel } from "../../lib/core/endpoints.js";
 import { endpointRefFromRouteParam, endpointRoutePath } from "../../lib/core/endpoint-routes.js";
 import { modelVendorMeta } from "../../lib/core/model-vendor.js";
 import { SETUP_PROVIDER_OPTIONS } from "../../lib/core/setup-contract.js";
+import { followRemoteTopicHistory } from "../../lib/core/system-notifications.js";
+import { subscribeTopicHistory } from "../../lib/core/topic-history-events.js";
 import { invalidateResource, loadResource, peekResource, readResource, resourceKey, writeResource } from "../../lib/core/resources.js";
 import { rememberRecentWorkspaceDir } from "../../lib/core/recent-workspace-dirs.js";
 import { buildTreeRows, hasOwnTreePath, setTreeExpanded, setTreeItems } from "../../lib/core/workspace-tree.js";
@@ -2200,9 +2202,10 @@ export function createChatController() {
     });
   }
 
-  function applyTopicMetadataPayload(data: any, endpointRef: string) {
+  function applyTopicMetadataPayload(data: any, endpointRef: string, contextIsCurrent = true) {
     const workspace = data?.workspace && typeof data.workspace === "object" ? data.workspace : data;
     applyWorkspacePayload(workspace, endpointRef);
+    if (!contextIsCurrent) return;
     const context = data?.context && typeof data.context === "object" ? data.context : null;
     topicContext.set(context && context.available ? context : null);
   }
@@ -2215,6 +2218,8 @@ export function createChatController() {
       resetWorkspaceState();
       return true;
     }
+    const scope = topicHistoryScope(endpointRef, topicID);
+    const generation = historyGenerations.get(scope) ?? 0;
     batch(() => {
       workspaceLoading.set(true);
       workspaceError.set("");
@@ -2222,7 +2227,7 @@ export function createChatController() {
     try {
       const data = await runtimeApiFetchForEndpoint(endpointRef, `/topic/${encodeURIComponent(topicID)}/metadata`);
       if (request !== workspaceRequestSeq) return false;
-      applyTopicMetadataPayload(data, endpointRef);
+      applyTopicMetadataPayload(data, endpointRef, generation === (historyGenerations.get(scope) ?? 0));
       if (untracked(workspaceSidebarOpen) && untracked(workspaceSidebarTabID) === WORKSPACE_TAB_ID && String(untracked(workspaceDir) || "").trim()) {
         await loadWorkspaceTree("", { force: true });
       }
@@ -2629,13 +2634,14 @@ export function createChatController() {
     // A socket dropped while the page was in the background is replaced.
     if (existing && existing.historyID === historyID && existing.endpointRef === endpointRef && existing.socket.readyState <= WebSocket.OPEN) return;
     closeTaskStream(key);
+    const generation = pollGeneration;
     let ticket = "";
     try {
       ticket = String((await createConsoleStreamTicket())?.ticket || "").trim();
     } catch {
       return;
     }
-    if (!viewActive) return;
+    if (!viewActive || generation !== pollGeneration || !resolveAgentHistoryID(key, historyID)) return;
     const url = buildConsoleStreamURL(ticket, key, endpointRef);
     if (!url) return;
     let socket: WebSocket;
@@ -2892,10 +2898,11 @@ export function createChatController() {
   async function pollTask(taskID: string, historyID: string, endpointRef: string) {
     const generation = pollGeneration;
     const key = String(taskID || "").trim();
-    if (key && !trackedTasks.has(key)) trackedTasks.set(key, { historyID, endpointRef, failures: 0 });
+    if (!viewActive || !key || !resolveAgentHistoryID(key, historyID)) return;
+    if (!trackedTasks.has(key)) trackedTasks.set(key, { historyID, endpointRef, failures: 0 });
     try {
       const detail = await runtimeApiFetchForEndpoint(endpointRef, `/tasks/${encodeURIComponent(taskID)}`);
-      if (!viewActive) return;
+      if (!viewActive || generation !== pollGeneration) return;
       replaceHistoryItems(applyUserReaction(untracked(chatHistoryItems), key, detail?.user_reaction, endpointRef));
       const status = normalizeTaskStatus(detail?.status);
       const resolvedID = resolveAgentHistoryID(taskID, historyID);
@@ -3141,6 +3148,49 @@ export function createChatController() {
   // messages; a reload of the same topic keeps them.
   const historySwitching = () => historyLoading() && historyItemsScope() !== currentHistoryScope();
 
+  const historyGenerations = new Map<string, number>();
+  const generationAwareHistoryScope = signal("");
+  const topicHistoryScope = (ref: string, id: string) => `${ref}\u0000${id}`;
+  let clearingScope = "";
+  let submittingHistoryScope = "";
+
+  // The generation travels with the page it describes. Push events can advance it before a
+  // request returns, and a read can advance it if the push was missed.
+  function observeHistoryGeneration(endpointRef: string, topicID: string, value: unknown) {
+    if (!topicID || typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return 0;
+    const scope = topicHistoryScope(endpointRef, topicID);
+    const previous = historyGenerations.get(scope) ?? 0;
+    if (value < previous) return -1;
+    historyGenerations.set(scope, value);
+    if (scope === historyScope()) generationAwareHistoryScope.set(scope);
+    if (value === previous) return 0;
+    invalidateResource(resourceKey("chat", "history", endpointRef, `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(topicID)}`));
+    if (scope === historyScope()) {
+      historyLoadVersion += 1;
+      clearPollTimers();
+      clearStreamSockets();
+      approvalDetailAttempts.clear();
+      batch(() => {
+        topicContext.set(null);
+        if (submittingHistoryScope === scope && clearingScope !== scope) {
+          sendingClaim += 1;
+          submittingHistoryScope = "";
+          suppressDraftPersistence = false;
+          sending.set(false);
+        }
+        endMessageEdit();
+        closeActivityDetail({ restoreFocus: false });
+        closeRawDialog();
+        historyLoading.set(false);
+        historyLoadingOlder.set(false);
+        historyNextCursor.set("");
+        historyLoadError.set(null);
+        replaceHistoryItems([emptyHistoryItem()]);
+      });
+    }
+    return 1;
+  }
+
   function historyPath(cursor = "") {
     let path = `/tasks?limit=${CHAT_HISTORY_LIMIT}`;
     if (cursor) path += `&cursor=${encodeURIComponent(cursor)}`;
@@ -3173,10 +3223,11 @@ export function createChatController() {
 
   async function loadHistory(options: { preserveCurrent?: boolean; keepError?: boolean } = {}) {
     const scope = historyScope();
+    const openingScope = untracked(historyItemsScope) !== scope;
     clearPollTimers();
     clearStreamSockets();
     if (!options.keepError) err.set("");
-    const version = ++historyLoadVersion;
+    let version = ++historyLoadVersion;
     approvalDetailAttempts.clear();
     batch(() => {
       historyLoadingOlder.set(false);
@@ -3208,7 +3259,11 @@ export function createChatController() {
       const show = (data: any) => {
         const tasks = Array.isArray(data?.items) ? data.items : [];
         historyNextCursor.set(String(data?.next_cursor || "").trim());
-        if (untracked(consoleTopicsEnabled)) applyComposerTopicLLMProfile(lastUsedChatLLMProfile(tasks));
+        if (untracked(consoleTopicsEnabled)) {
+          if (tasks.length > 0 || !data?.topic_generation || openingScope) {
+            applyComposerTopicLLMProfile(tasks.length ? lastUsedChatLLMProfile(tasks) : String(data?.last_llm_profile || ""));
+          }
+        }
         const current = untracked(chatHistoryItems);
         const next = keepHistoryItemIDs(
           current,
@@ -3226,7 +3281,8 @@ export function createChatController() {
       if (!options.preserveCurrent && untracked(historyItemsScope) !== scope) {
         const cached: any = peekResource(key) ?? (await readResource(key));
         if (!viewActive || version !== historyLoadVersion) return true;
-        if (Array.isArray(cached?.items) && cached.items.length > 0) {
+        if (Array.isArray(cached?.items) && cached.items.length > 0 &&
+            Number(cached?.topic_generation || 0) >= (historyGenerations.get(scope) ?? 0)) {
           batch(() => {
             show(cached);
             historyItemsScope.set(scope);
@@ -3236,8 +3292,11 @@ export function createChatController() {
         }
       }
       const data = await requestHistory(key, endpointRef, path);
-      keepHistoryAnswer(key, data);
       if (!viewActive || version !== historyLoadVersion) return true;
+      const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
+      if (change < 0) return true;
+      version = historyLoadVersion;
+      keepHistoryAnswer(key, data);
       show(data);
       // The list follows its end while it is there: moved away from it meanwhile, the user stays.
       if (!shownFromLastTime) scrollHistoryToBottom({ force: true });
@@ -3276,8 +3335,8 @@ export function createChatController() {
 
   // Reloads the topic's latest tasks in place, for what another device added meanwhile. Nothing is
   // cleared while it loads, and older loaded pages stay.
-  async function refreshHistory() {
-    if (!viewActive || untracked(sending) || untracked(historyLoading) || untracked(historyLoadingOlder)) return;
+  async function refreshHistory(options: { reconnect?: boolean; clearOnly?: boolean } = {}) {
+    if (!viewActive || (!options.reconnect && untracked(historyLoading))) return;
     const endpointRef = untracked(submitEndpointRef);
     if (!endpointRef) return;
     const path = historyPath();
@@ -3285,26 +3344,24 @@ export function createChatController() {
     const scope = historyScope();
     const version = historyLoadVersion;
     const key = resourceKey("chat", "history", endpointRef, path);
+    const sends = historySends;
     let data: any;
     try {
-      data = await requestHistory(key, endpointRef, path);
-      keepHistoryAnswer(key, data);
+      data = options.reconnect
+        ? await runtimeApiFetchForEndpoint(endpointRef, path)
+        : await requestHistory(key, endpointRef, path);
     } catch {
       // The tasks being followed keep their own polling; the next refresh tries again.
       return;
     }
-    if (
-      !viewActive ||
-      untracked(sending) ||
-      untracked(historyLoadingOlder) ||
-      version !== historyLoadVersion ||
-      scope !== historyScope() ||
-      // A message sent since the request went out: the answer does not have it, and would take it
-      // off the screen. The reply's own polling goes on; the next refresh has it.
-      historyAskedAt.get(key) !== historySends
-    ) {
-      return;
-    }
+    if (!viewActive || version !== historyLoadVersion || scope !== historyScope()) return;
+    const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
+    if (change < 0) return;
+    // An authoritative clear takes precedence over a concurrent send or pagination. An ordinary
+    // refresh must still leave an optimistic send and the older page it was merging alone.
+    if (!change && (options.clearOnly || untracked(sending) || untracked(historyLoadingOlder) || untracked(historyLoading) ||
+      (options.reconnect ? sends : historyAskedAt.get(key)) !== historySends)) return;
+    keepHistoryAnswer(key, data);
     const tasks = Array.isArray(data?.items) ? data.items : [];
     if (tasks.length === 0) return;
     const current = untracked(chatHistoryItems);
@@ -3315,7 +3372,7 @@ export function createChatController() {
     const merged = mergeRefreshedHistoryItems(current, fresh);
     if (!merged.overlap) historyNextCursor.set(String(data?.next_cursor || "").trim());
     replaceHistoryItems(merged.items);
-    void loadApprovalDetails(endpointRef, version);
+    void loadApprovalDetails(endpointRef);
     followRunningTasks(endpointRef, true);
   }
 
@@ -3333,6 +3390,9 @@ export function createChatController() {
     try {
       const data = await runtimeApiFetchForEndpoint(endpointRef, path);
       if (!viewActive || version !== historyLoadVersion) return;
+      const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
+      if (change > 0) void refreshHistory({ reconnect: true });
+      if (change !== 0) return;
       const older = taskListHistoryItems(Array.isArray(data?.items) ? data.items : [], t, {
         agentName: untracked(activeAgentName),
         endpointRef,
@@ -3739,11 +3799,15 @@ export function createChatController() {
   // Claims `sending` for one request and gives back its release, which clears it only while that
   // claim is the latest: a send whose own follow-up (the topic list, the route, the first poll)
   // ends after the next message was sent never clears that message's claim.
-  function claimSending() {
+  function claimSending(topicScope = "") {
     const claim = ++sendingClaim;
+    submittingHistoryScope = topicScope;
     sending.set(true);
     return () => {
-      if (claim === sendingClaim) sending.set(false);
+      if (claim === sendingClaim) {
+        submittingHistoryScope = "";
+        sending.set(false);
+      }
     };
   }
 
@@ -3846,6 +3910,40 @@ export function createChatController() {
     entryFocus.request(arrived, () => viewActive && untracked(creatingTopic) && !untracked(popupOpen) && !composer?.focused());
   }
 
+  const usesClearCommand = (text: string) => text === "/clear" && untracked(consoleTopicsEnabled);
+
+  async function submitClear(endpointRef: string, scope: string, draftText: string, direct: boolean) {
+    const topicID = untracked(consoleTopicsEnabled) && !untracked(creatingTopic) ? normalizeTopicID(untracked(selectedTopicID)) : "";
+    if (!topicID) {
+      err.set(t("chat_clear_requires_topic"));
+      return false;
+    }
+    const release = claimSending();
+    clearingScope = scope;
+    err.set("");
+    try {
+      const topic = await runtimeApiFetchForEndpoint(endpointRef, `/topics/${encodeURIComponent(topicID)}/clear`, { method: "POST" });
+      if (topic?.id !== topicID || !Number.isSafeInteger(topic.generation) || topic.generation <= 0) {
+        throw new Error(t("chat_clear_failed"));
+      }
+      const change = observeHistoryGeneration(endpointRef, topicID, topic.generation);
+      if (viewActive && scope === historyScope()) {
+        if (!direct && untracked(taskInput) === draftText) {
+          taskInput.set("");
+          clearChatDraft(endpointRef, topicID);
+        }
+        if (change > 0) void refreshHistory({ reconnect: true });
+      }
+      return true;
+    } catch (error) {
+      if (viewActive && scope === historyScope()) err.set(errorMessage(error, t("chat_clear_failed")));
+      return false;
+    } finally {
+      clearingScope = "";
+      release();
+    }
+  }
+
   // `keyboardDismissed`: Send lowered a touch keyboard, so the field is not focused again after the
   // send, even where the window is wide enough for the desktop layout.
   // `text`: send this text instead of the composer's draft (a message a worker could not take, sent
@@ -3860,7 +3958,21 @@ export function createChatController() {
     }
     const draftText = direct ? String(options.text) : String(untracked(taskInput) || "");
     const task = draftText.trim();
-    if (!task || untracked(sending) || (!direct && untracked(composerFilesPending))) return false;
+    if (!task || untracked(sending)) return false;
+    const endpointRef = untracked(submitEndpointRef);
+    if (!endpointRef) {
+      err.set(untracked(submitBlockedMessage) || t("msg_select_endpoint"));
+      return false;
+    }
+    const scope = historyScope();
+    if (usesClearCommand(task)) {
+      const cleared = await submitClear(endpointRef, scope, draftText, direct);
+      if (viewActive && scope === historyScope() && !options.keyboardDismissed && !direct) focusComposerOnDesktop();
+      return cleared;
+    }
+    if (!direct && untracked(composerFilesPending)) return false;
+    const generation = historyGenerations.get(scope);
+    const sameGeneration = () => (historyGenerations.get(scope) ?? 0) === (generation ?? 0);
     // Images the model cannot take would fail the task (or not be shown): the draft stays to fix.
     const imageLimit = direct || untracked(messageEdit) ? "" : draftImageLimitMessage(untracked(composerFiles), (key, values) => t(key, values));
     if (imageLimit) {
@@ -3871,11 +3983,6 @@ export function createChatController() {
     const usesTopics = untracked(consoleTopicsEnabled);
     let accepted = false;
     let acceptedTopicID = "";
-    const endpointRef = untracked(submitEndpointRef);
-    if (!endpointRef) {
-      err.set(untracked(submitBlockedMessage) || t("msg_select_endpoint"));
-      return false;
-    }
     const llmProfile = String(untracked(composerLLMProfile) || "").trim();
     const pendingWorkspace = String(untracked(pendingWorkspaceDir) || "").trim();
     const { requestBody, submittedFiles, fileReferences } = buildComposerSubmission({
@@ -3887,13 +3994,16 @@ export function createChatController() {
     }) as { requestBody: Record<string, any>; submittedFiles: any[]; fileReferences: any[] };
     // Marks a task the chat watches, so the agent may ask its questions here.
     requestBody.trigger = CONSOLE_CHAT_TRIGGER;
+    if (generation !== undefined) requestBody.topic_generation = generation;
 
     // The draft goes with this send: a drop still being read was made on it, not on the next one.
     if (!direct) composerDropGeneration += 1;
     composerPaste.recheck();
     let releaseClaim = () => {};
+    let ownClaim = 0;
     batch(() => {
-      releaseClaim = claimSending();
+      releaseClaim = claimSending(scope);
+      ownClaim = sendingClaim;
       err.set("");
       suppressDraftPersistence = true;
       if (!direct) taskInput.set("");
@@ -3906,7 +4016,7 @@ export function createChatController() {
     const release = () => {
       if (released) return;
       released = true;
-      suppressDraftPersistence = false;
+      if (ownClaim === sendingClaim) suppressDraftPersistence = false;
       releaseClaim();
     };
     historySends += 1;
@@ -3934,6 +4044,7 @@ export function createChatController() {
 
     try {
       const submitted = await runtimeApiFetchForEndpoint(endpointRef, "/tasks", { method: "POST", body: requestBody });
+      if (!sameGeneration()) return false;
       const taskID = String(submitted?.id || "").trim();
       const status = normalizeTaskStatus(submitted?.status);
       const steerTargetTaskID = String(submitted?.steer_target_task_id || "").trim();
@@ -3981,7 +4092,7 @@ export function createChatController() {
         rememberTopicSelection(endpointRef, topicID);
         await loadTopics({ preferredTopicID: topicID, preserveSelection: true });
         // The page was left meanwhile (for Solo's workspaces): the address is that page's now.
-        if (!viewActive || pageShown?.() === false) return true;
+        if (!sameGeneration() || !viewActive || pageShown?.() === false) return true;
         if (endpointRef !== untracked(submitEndpointRef) || normalizeTopicID(untracked(selectedTopicID)) !== topicID) return true;
         await syncChatRoute(topicID, { replace: true });
       }
@@ -3989,6 +4100,7 @@ export function createChatController() {
       await pollTask(taskID, agentHistoryID, endpointRef);
       return true;
     } catch (error) {
+      if (!sameGeneration()) return false;
       let message = errorMessage(error, t("msg_load_failed"));
       if (!accepted) {
         // The agent no longer has an attachment (its file cache let it go): that pill says to upload
@@ -4212,7 +4324,7 @@ export function createChatController() {
     const current = () => viewActive && untracked(messageEdit) === edit && untracked(submitEndpointRef) === endpointRef;
     let release = () => {};
     batch(() => {
-      release = claimSending();
+      release = claimSending(historyScope());
       err.set("");
     });
     historySends += 1;
@@ -4355,6 +4467,7 @@ export function createChatController() {
   function onPageVisibilityChange() {
     if (isVisible()) {
       resumeTrackedTasks();
+      if (untracked(consoleTopicsEnabled)) void refreshHistory({ reconnect: true, clearOnly: true });
       // A load that failed is tried again at once, from the shortest wait.
       if (untracked(chatLoadFailed)) {
         chatLoadRetryAttempt = 0;
@@ -4363,6 +4476,24 @@ export function createChatController() {
     }
   }
   cleanup(onVisibilityChange(onPageVisibilityChange));
+
+  cleanup(subscribeTopicHistory((event) => {
+    if (event.topicID) {
+      const changed = observeHistoryGeneration(event.endpointRef, event.topicID, event.generation);
+      if (changed > 0 && historyScope() === topicHistoryScope(event.endpointRef, event.topicID)) {
+        void refreshHistory({ reconnect: true });
+      }
+    } else if (untracked(submitEndpointRef) === event.endpointRef && untracked(consoleTopicsEnabled)) {
+      void refreshHistory({ reconnect: true, clearOnly: true });
+    }
+  }));
+
+  // A selected remote Console has its own notification stream.
+  effect(() => {
+    const endpoint = submitEndpointRef();
+    if (!consoleTopicsEnabled() || endpoint === LOCAL_CONSOLE_ENDPOINT_REF || pageShown?.() === false) return;
+    cleanup(followRemoteTopicHistory(endpoint));
+  });
 
   // An open Solo follows the work threads it started while any runs (FT186): their cards change
   // state and their summaries come in. A thread the topic list does not have yet joins it.
@@ -4380,6 +4511,18 @@ export function createChatController() {
     const timer = setInterval(() => {
       if (isVisible()) void refreshHistory();
     }, SOLO_THREADS_REFRESH_INTERVAL_MS);
+    cleanup(() => clearInterval(timer));
+  });
+
+  // Also reconcile clears if a notification was missed or a socket is unavailable.
+  effect(() => {
+    const topicID = normalizeTopicID(selectedTopicID());
+    if (!consoleTopicsEnabled() || creatingTopic() || !topicID || topicID === AWARENESS_TOPIC_ID ||
+        isCronTopicID(topicID) || isAgentLinkTopicID(topicID) || pageShown?.() === false ||
+        generationAwareHistoryScope() !== currentHistoryScope() || soloLiveThreads()) return;
+    const timer = setInterval(() => {
+      if (isVisible()) void refreshHistory({ clearOnly: true });
+    }, 5000);
     cleanup(() => clearInterval(timer));
   });
 

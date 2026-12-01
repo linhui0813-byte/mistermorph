@@ -241,7 +241,7 @@ func (r *consoleLocalRuntime) writeSoloThreadCard(rec daemonruntime.SoloThread) 
 	r.soloMu.Lock()
 	defer r.soloMu.Unlock()
 	info := soloRecordInfo(daemonruntime.SoloThreadCardID(rec.TaskID), rec, soloCardText(rec), time.Now(), r.consoleUserDisplayName())
-	return r.store.UpsertWithTrigger(info, daemonruntime.TaskTrigger{Source: "ui", Event: "solo_thread_card", Ref: rec.TopicID}, "")
+	return r.store.UpsertDerivedTask(info, daemonruntime.TaskTrigger{Source: "ui", Event: "solo_thread_card", Ref: rec.TopicID}, rec.OriginTaskID)
 }
 
 // observeSoloThreadTask follows the tasks of work threads Solo started: each change of status
@@ -489,7 +489,7 @@ func (r *consoleLocalRuntime) postSoloSummaryLocked(rec daemonruntime.SoloThread
 		text += "\n\n" + quoted
 	}
 	info := soloRecordInfo(summaryID, rec, text, time.Now(), r.consoleUserDisplayName())
-	if err := r.store.UpsertWithTrigger(info, daemonruntime.TaskTrigger{Source: "ui", Event: "solo_thread_summary", Ref: rec.TopicID}, ""); err != nil {
+	if err := r.store.UpsertDerivedTask(info, daemonruntime.TaskTrigger{Source: "ui", Event: "solo_thread_summary", Ref: rec.TopicID}, daemonruntime.SoloThreadCardID(rec.TaskID)); err != nil {
 		r.currentLogger().Warn("console_solo_summary_write_failed", "task_id", rec.TaskID, "error", err.Error())
 	}
 }

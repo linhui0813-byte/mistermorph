@@ -1,0 +1,202 @@
+package consolecmd
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/quailyquaily/mistermorph/agent"
+	"github.com/quailyquaily/mistermorph/internal/contextcheckpoint"
+	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
+	"github.com/quailyquaily/mistermorph/internal/llmutil"
+	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
+	"github.com/quailyquaily/mistermorph/internal/workspace"
+	"github.com/quailyquaily/mistermorph/llm"
+)
+
+func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
+	rt, old, _ := newConsoleProgressPersistenceRuntime(t, nil, "work", false)
+	defer old.Generation.release()
+	ctx := context.Background()
+	if err := rt.store.Upsert(daemonruntime.TaskInfo{
+		ID: "previous", TopicID: old.TopicID, Task: "pre-clear user text",
+		Status: daemonruntime.TaskDone, CreatedAt: old.CreatedAt.Add(-time.Minute),
+		Result: map[string]any{"final": map[string]any{"output": "pre-clear reply text"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if history := rt.loadConsoleRunHistory(old); len(history) == 0 {
+		t.Fatal("fixture needs previous history")
+	}
+	checkpoint, err := contextcheckpoint.NewFileStore(old.Generation.reader.GetString("file_state_dir"), old.runKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldSummary = "pre-clear compacted history"
+	if err := checkpoint.Save(ctx, 0, agent.ContextCheckpoint{
+		Version: 1, Revision: 1, Message: llm.Message{Role: "user", Content: oldSummary},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rt.workspaceStore = workspace.NewStore(filepath.Join(t.TempDir(), "workspace_attachments.json"))
+	dir := t.TempDir()
+	sentinel := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rt.workspaceStore.Set(old.ConversationKey, workspace.Attachment{WorkspaceDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := rt.runControl.StartLease(ctx, time.Minute, runtimecontrol.ActiveRun{
+		Runtime: "console", ConversationKey: old.runKey(), TopicID: old.TopicID, TaskID: old.TaskID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Finish()
+
+	topic, err := rt.clearTopic(old.TopicID)
+	if err != nil || topic.Generation != 1 || lease.Context.Err() == nil {
+		t.Fatalf("clear = %+v, err = %v, old lease = %v", topic, err, lease.Context.Err())
+	}
+	zero := uint64(0)
+	if _, err := rt.submitTask(ctx, daemonruntime.SubmitTaskRequest{
+		Task: "/models reset", TopicID: old.TopicID, TopicGeneration: &zero,
+	}); err == nil || !strings.Contains(err.Error(), "cleared") {
+		t.Fatalf("stale command admission = %v", err)
+	}
+	if err := rt.store.Update(old.TaskID, func(info *daemonruntime.TaskInfo) {
+		info.Status = daemonruntime.TaskDone
+		info.Result = "late reply from old run"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	old.Generation.acquire()
+	job, _, err := rt.acceptTask(old.Generation, "first message after clear", "", "", time.Minute, old.TopicID, "", "", nil, daemonruntime.TaskTrigger{Source: "ui"})
+	if err != nil {
+		old.Generation.release()
+		t.Fatal(err)
+	}
+	if job.WorkspaceDir != dir || job.TopicGeneration != 1 || job.runKey() == old.runKey() || job.ConversationKey != old.ConversationKey {
+		t.Errorf("fresh task = %+v", job)
+	}
+	var request llm.Request
+	job.Generation.bundle.taskRuntime.ClientDecorator = func(llm.Client, llmutil.ResolvedRoute) llm.Client {
+		return topicNamingClientFunc(func(_ context.Context, req llm.Request) (llm.Result, error) {
+			request = req
+			return llm.Result{Text: `{"type":"final","output":"fresh reply"}`}, nil
+		})
+	}
+	rt.handleTaskJob(ctx, job.runKey(), job)
+	raw, err := json.Marshal(request.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := string(raw)
+	if !strings.Contains(messages, "first message after clear") {
+		t.Fatalf("no first user message: %s", messages)
+	}
+	for _, oldText := range []string{"pre-clear user text", "pre-clear reply text", "late reply from old run", old.Task, oldSummary} {
+		if strings.Contains(messages, oldText) {
+			t.Errorf("model request contained old text %q", oldText)
+		}
+	}
+	if tasks := rt.store.List(daemonruntime.TaskListOptions{TopicID: old.TopicID}); len(tasks) != 1 || tasks[0].ID != job.TaskID || tasks[0].Status != daemonruntime.TaskDone {
+		t.Fatalf("new transcript = %+v", tasks)
+	}
+	if retained, found, err := checkpoint.Load(ctx); err != nil || !found || retained.Message.Content != oldSummary {
+		t.Fatalf("previous checkpoint was changed: %+v, %v", retained, err)
+	}
+	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "keep" {
+		t.Fatalf("workspace changed: %q, %v", b, err)
+	}
+}
+
+func TestConsoleClearNotifiesDirectAndProxiedClientsFromEitherSide(t *testing.T) {
+	remote, rt := newConsoleRuntimeMountTestServer("/morph", "runtime-token")
+	rt.notificationHub = newConsoleNotificationHub()
+	var err error
+	rt.store, err = daemonruntime.NewConsoleFileStore(daemonruntime.ConsoleFileStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := rt.store.CreateNamedTopic("Shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	daemonruntime.RegisterRoutes(mux, rt.routesOptions("runtime-token"))
+	rt.handler = mux
+	remote.streamTickets = newSessionStore("")
+	upstream := httptest.NewServer(remote.handler())
+	defer upstream.Close()
+	defer remote.webSockets.CloseAndWait()
+
+	const ref = "ep_remote"
+	runtimeURL := upstream.URL + "/morph/runtime"
+	client := newDaemonTaskClient(runtimeURL, "runtime-token")
+	proxy, _ := newConsoleRuntimeMountTestServer("/", "")
+	proxy.streamTickets = newSessionStore("")
+	proxy.endpointByRef = map[string]runtimeEndpoint{ref: {Ref: ref, Client: client}}
+	downstream := httptest.NewServer(proxy.handler())
+	defer downstream.Close()
+	defer proxy.webSockets.CloseAndWait()
+
+	dial := func(base string, srv *server, prefix, endpoint string) *websocket.Conn {
+		t.Helper()
+		ticket, _, err := srv.streamTickets.Create(time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := url.Values{"ticket": {ticket}, "endpoint": {endpoint}}
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(base, "http")+prefix+"/api/notifications/ws?"+query.Encode(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	direct := dial(upstream.URL, remote, "/morph", "")
+	relayed := dial(downstream.URL, proxy, "", ref)
+	clearPath := "/topics/" + topic.ID + "/clear"
+	for _, generation := range []uint64{1, 2} {
+		// One request goes directly to the runtime. The other takes the endpoint client
+		// used by the Console's authenticated proxy.
+		if generation == 1 {
+			req, err := http.NewRequest(http.MethodPost, runtimeURL+clearPath, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer runtime-token")
+			resp, err := upstream.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("direct clear status = %d", resp.StatusCode)
+			}
+		} else {
+			status, body, err := client.Proxy(context.Background(), http.MethodPost, clearPath, nil, "")
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("proxied clear = %d, %s, %v", status, body, err)
+			}
+		}
+		for _, socket := range []*websocket.Conn{direct, relayed} {
+			_ = socket.SetReadDeadline(time.Now().Add(3 * time.Second))
+			var event consoleNotification
+			if err := socket.ReadJSON(&event); err != nil || event.Type != "topic_cleared" || event.TopicID != topic.ID || event.Generation != generation {
+				t.Fatalf("notification = %+v, %v", event, err)
+			}
+		}
+	}
+}

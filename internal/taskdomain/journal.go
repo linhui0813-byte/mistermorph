@@ -23,6 +23,7 @@ const (
 	JournalTypeTopicUpsert       = "topic_upsert"
 	JournalTypeTopicTitleUpdated = "topic_title_updated"
 	JournalTypeTopicTagsUpdated  = "topic_tags_updated"
+	JournalTypeTopicCleared      = "topic_cleared"
 	JournalTypeTopicDeleted      = "topic_deleted"
 )
 

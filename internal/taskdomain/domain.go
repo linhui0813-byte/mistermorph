@@ -75,6 +75,7 @@ type TaskInfo struct {
 	ApprovalRequestID string            `json:"approval_request_id,omitempty"`
 	Error             string            `json:"error,omitempty"`
 	Result            any               `json:"result,omitempty"`
+	TopicGeneration   uint64            `json:"topic_generation,omitempty"`
 	TopicID           string            `json:"topic_id,omitempty"`
 	SteerTargetTaskID string            `json:"steer_target_task_id,omitempty"`
 	FileReferences    []FileReference   `json:"file_references,omitempty"`
@@ -104,8 +105,11 @@ type TopicInfo struct {
 	JobID string `json:"job_id,omitempty"`
 	// StartedFrom is the topic whose run started this one as a work thread (the Solo topic,
 	// "_solo"), and "" for a topic a person started.
-	StartedFrom         string     `json:"started_from,omitempty"`
-	Tags                []string   `json:"tags,omitempty"`
+	StartedFrom string   `json:"started_from,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	// Generation separates restarts of this conversation. Generation zero includes legacy tasks.
+	Generation          uint64     `json:"generation,omitempty"`
+	LastLLMProfile      string     `json:"last_llm_profile,omitempty"`
 	TitleRevision       uint64     `json:"title_revision,omitempty"`
 	LLMTitleGeneratedAt *time.Time `json:"llm_title_generated_at,omitempty"`
 	// LLMProvider and LLMModel are what a TODO item's latest run used, kept here because a one-time

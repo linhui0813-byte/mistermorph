@@ -67,18 +67,33 @@ func (routes *routeRegistration) registerTaskRoutes() {
 				http.Error(w, "invalid cursor", http.StatusBadRequest)
 				return
 			}
-			items := reader.List(TaskListOptions{
+			listOpts := TaskListOptions{
 				Status:  status,
 				Limit:   limit + 1,
 				TopicID: strings.TrimSpace(r.URL.Query().Get("topic_id")),
 				Cursor:  cursorRaw,
-			})
+			}
+			var items []TaskInfo
+			var topic TopicInfo
+			if console, ok := reader.(*ConsoleFileStore); ok && listOpts.TopicID != "" {
+				items, topic = console.ListTopicTasks(listOpts)
+			} else {
+				items = reader.List(listOpts)
+			}
 			markAwaitingAnswer(items, awaitingAnswer)
 			page := pagination.PageFromLookahead(items, limit, func(item TaskInfo) string {
 				return pagination.EncodeKeysetCursor(item.CreatedAt, item.ID)
 			})
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(page)
+			if topic.ID != "" {
+				_ = json.NewEncoder(w).Encode(struct {
+					pagination.Page[TaskInfo]
+					TopicGeneration uint64 `json:"topic_generation"`
+					LastLLMProfile  string `json:"last_llm_profile"`
+				}{page, topic.Generation, topic.LastLLMProfile})
+			} else {
+				_ = json.NewEncoder(w).Encode(page)
+			}
 			return
 
 		case http.MethodPost:
@@ -452,6 +467,34 @@ func (routes *routeRegistration) registerTaskRoutes() {
 		suffix := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/topics/"))
 		if suffix == "" {
 			http.Error(w, "missing topic_id", http.StatusBadRequest)
+			return
+		}
+		if id, clear := strings.CutSuffix(suffix, "/clear"); clear {
+			if opts.ClearTopic == nil || id == "" || strings.Contains(id, "/") {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", "POST")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			topic, err := opts.ClearTopic(id)
+			if err != nil {
+				switch {
+				case errors.Is(err, ErrTopicNotFound):
+					http.NotFound(w, r)
+				default:
+					status := http.StatusServiceUnavailable
+					if _, ok := badRequestMessage(err); ok {
+						status = http.StatusBadRequest
+					}
+					http.Error(w, err.Error(), status)
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(topic)
 			return
 		}
 		if strings.HasSuffix(suffix, "/regenerate-title") {

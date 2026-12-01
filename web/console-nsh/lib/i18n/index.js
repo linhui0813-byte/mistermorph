@@ -825,6 +825,8 @@ const I18N = {
     chat_action_show_raw: "Show raw JSON",
     chat_raw_title: "Raw JSON",
     chat_missing_task_id: "Task submitted but ID is missing",
+    chat_clear_requires_topic: "Open an existing topic to use /clear.",
+    chat_clear_failed: "Could not clear this conversation.",
     chat_missing_topic_id: "Task submitted but topic ID is missing",
     chat_new_topic_intro: "Write something here to start a new chat.",
     chat_topic_empty: "No tasks in this topic yet.",

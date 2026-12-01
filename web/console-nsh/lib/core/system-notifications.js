@@ -27,6 +27,7 @@ import {
 import { installBackgroundTaskNotifications } from "./background-task-notifications.js";
 
 import { CONSOLE_LOCAL_ENDPOINT_REF } from "./endpoints";
+import { publishTopicHistoryEvent } from "./topic-history-events.js";
 import { handleTopicTaskNotification, trackNotificationForeground } from "./topic-task-notifications";
 
 const RECONNECT_DELAY_MS = 3000;
@@ -142,9 +143,18 @@ async function connectNotificationSocket(router) {
   }
   const socket = new WebSocket(url);
   activeSocket = socket;
+  socket.onopen = () => {
+    if (activeSocket === socket && generation === connectionGeneration && authValid.value) {
+      publishTopicHistoryEvent({ endpointRef: CONSOLE_LOCAL_ENDPOINT_REF });
+    }
+  };
   socket.onmessage = (message) => {
     if (activeSocket !== socket || generation !== connectionGeneration || !authValid.value) return;
     const raw = safeJSON(message.data, null);
+    if (raw?.type === "topic_cleared") {
+      publishClear(raw, CONSOLE_LOCAL_ENDPOINT_REF);
+      return;
+    }
     if (raw?.type === "topic_task_completed") {
       void handleTopicTaskNotification(raw, {
         scope: BASE_PATH,
@@ -169,6 +179,45 @@ async function connectNotificationSocket(router) {
   };
   socket.onerror = () => {
     socket.close();
+  };
+}
+
+function publishClear(frame, endpointRef) {
+  publishTopicHistoryEvent({ endpointRef, topicID: frame.topic_id, generation: frame.generation });
+}
+
+// The local socket stays installed for system notifications. A chat on another
+// Console follows only that endpoint's clear events while the chat is open.
+export function followRemoteTopicHistory(endpointRef) {
+  let active = true;
+  let socket;
+  let retry;
+  const schedule = () => {
+    if (active) retry = setTimeout(connect, RECONNECT_DELAY_MS);
+  };
+  async function connect() {
+    try {
+      const { ticket } = await createConsoleStreamTicket();
+      if (!active) return;
+      socket = new WebSocket(buildConsoleNotificationURL(ticket, endpointRef));
+      socket.onopen = () => {
+        if (active) publishTopicHistoryEvent({ endpointRef });
+      };
+      socket.onmessage = (message) => {
+        const frame = safeJSON(message.data, null);
+        if (active && frame?.type === "topic_cleared") publishClear(frame, endpointRef);
+      };
+      socket.onclose = schedule;
+      socket.onerror = () => socket.close();
+    } catch {
+      schedule();
+    }
+  }
+  void connect();
+  return () => {
+    active = false;
+    clearTimeout(retry);
+    socket?.close();
   };
 }
 

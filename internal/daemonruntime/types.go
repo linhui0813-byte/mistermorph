@@ -21,15 +21,16 @@ const (
 )
 
 type SubmitTaskRequest struct {
-	Task           string          `json:"task"`
-	Model          string          `json:"model,omitempty"`
-	LLMProfile     string          `json:"llm_profile,omitempty"`
-	Timeout        string          `json:"timeout,omitempty"` // time.ParseDuration; optional
-	TopicID        string          `json:"topic_id,omitempty"`
-	TopicTitle     string          `json:"topic_title,omitempty"`
-	WorkspaceDir   string          `json:"workspace_dir,omitempty"`
-	FileReferences []FileReference `json:"file_references,omitempty"`
-	Trigger        *TaskTrigger    `json:"trigger,omitempty"`
+	Task            string          `json:"task"`
+	Model           string          `json:"model,omitempty"`
+	LLMProfile      string          `json:"llm_profile,omitempty"`
+	Timeout         string          `json:"timeout,omitempty"` // time.ParseDuration; optional
+	TopicID         string          `json:"topic_id,omitempty"`
+	TopicGeneration *uint64         `json:"topic_generation,omitempty"`
+	TopicTitle      string          `json:"topic_title,omitempty"`
+	WorkspaceDir    string          `json:"workspace_dir,omitempty"`
+	FileReferences  []FileReference `json:"file_references,omitempty"`
+	Trigger         *TaskTrigger    `json:"trigger,omitempty"`
 	// SteerTargetChildID sends Task to a child the topic's running task started with spawn (its
 	// worker ID, such as "worker-2", or its subtask ID), at any depth, instead of to the task: the
 	// child takes it in at its next step. A child that cannot take it is refused with a

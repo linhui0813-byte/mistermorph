@@ -442,13 +442,14 @@ function buildConsoleStreamURL(ticket, taskID, endpointRef = "") {
   return `${WS_BASE}${joinBasePath(BASE_PATH, "/api")}/stream/ws?${query.toString()}`;
 }
 
-function buildConsoleNotificationURL(ticket) {
+function buildConsoleNotificationURL(ticket, endpointRef = "") {
   const streamTicket = String(ticket || "").trim();
   if (!streamTicket) {
     return "";
   }
   const query = new URLSearchParams();
   query.set("ticket", streamTicket);
+  if (endpointRef) query.set("endpoint", endpointRef);
   return `${WS_BASE}${joinBasePath(BASE_PATH, "/api")}/notifications/ws?${query.toString()}`;
 }
 

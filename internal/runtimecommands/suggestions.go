@@ -1,5 +1,7 @@
 package runtimecommands
 
+import "slices"
+
 // Suggestion describes a slash command candidate for chat composers.
 type Suggestion struct {
 	Value       string `json:"value"`
@@ -95,4 +97,14 @@ func Suggestions() []Suggestion {
 	out := make([]Suggestion, len(suggestions))
 	copy(out, suggestions)
 	return out
+}
+
+// ConsoleSuggestions adds the topic restart command to the Console's menu.
+func ConsoleSuggestions() []Suggestion {
+	return slices.Insert(Suggestions(), 7, Suggestion{
+		Value:       "/clear",
+		Title:       "/clear",
+		Description: "Restart the current topic with an empty conversation.",
+		InsertText:  "/clear ",
+	})
 }

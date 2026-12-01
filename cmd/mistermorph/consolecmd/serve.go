@@ -646,6 +646,7 @@ func (s *server) handler() http.Handler {
 		runtimeHandler := http.NewServeMux()
 		registerConsoleOwnedSettings(runtimeHandler, "", runtimeAuthorize)
 		runtimeHandler.HandleFunc("/stream/ws", runtimeAuthorize(s.handleRuntimeStreamWebSocket))
+		runtimeHandler.HandleFunc("/notifications/ws", runtimeAuthorize(s.handleRuntimeNotificationWebSocket))
 		if s.agentLink != nil {
 			// Served here rather than by the generation handler, which a long-lived stream would hold.
 			runtimeHandler.Handle(agentlink.WebSocketPath, s.agentLink.node.WebSocketHandler(func(r *http.Request) bool {

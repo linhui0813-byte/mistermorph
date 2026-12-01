@@ -203,12 +203,20 @@ func (c *daemonTaskClient) Download(ctx context.Context, endpointPath string) (r
 }
 
 func (c *daemonTaskClient) OpenTaskStream(ctx context.Context, taskID string) (*websocket.Conn, error) {
-	if err := c.ready(); err != nil {
-		return nil, err
-	}
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return nil, fmt.Errorf("task id is required")
+	}
+	return c.openStream(ctx, "/stream/ws", url.Values{"task_id": {taskID}})
+}
+
+func (c *daemonTaskClient) OpenNotificationStream(ctx context.Context) (*websocket.Conn, error) {
+	return c.openStream(ctx, "/notifications/ws", nil)
+}
+
+func (c *daemonTaskClient) openStream(ctx context.Context, path string, params url.Values) (*websocket.Conn, error) {
+	if err := c.ready(); err != nil {
+		return nil, err
 	}
 	target, err := url.Parse(c.baseURL)
 	if err != nil {
@@ -222,9 +230,11 @@ func (c *daemonTaskClient) OpenTaskStream(ctx context.Context, taskID string) (*
 	default:
 		return nil, fmt.Errorf("daemon server url must use http or https")
 	}
-	target.Path = strings.TrimRight(target.Path, "/") + "/stream/ws"
+	target.Path = strings.TrimRight(target.Path, "/") + path
 	query := target.Query()
-	query.Set("task_id", taskID)
+	for name, values := range params {
+		query[name] = values
+	}
 	target.RawQuery = query.Encode()
 
 	header := http.Header{"Authorization": []string{"Bearer " + c.authToken}}
