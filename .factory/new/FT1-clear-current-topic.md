@@ -78,3 +78,7 @@ notes:
 - [P2] web/console-nsh/pages/chat/chatController.ts:4121: If the generation check fails after a normal send succeeds, the controller empties the existing transcript even when no clear occurred. Keep the confirmed history and retry validation.
 
 The three earlier P1s are fixed. The Go gate and the Console suite failed only in the known base failures: the Darwin unsafe.Pointer vet warning, installer warnings on macOS, and the timezone calendar test. No physical tablet or installed desktop app was checked. Round 3 of 3, so this stays in review/ for the owner.
+
+## caesar · 2026-12-01 21:01
+1. `/clear` 只清聊天上下文，保留已保存的记忆。清空后，新消息不能引用清空前的聊天，也不能接着指挥旧任务；即使旧任务稍后才回复，回复也不能出现在清空后的聊天里。
+2. `/clear` 不改变我手动选好的模型。比如上次用 A，我在输入框里选了 B 再清空，下一条消息仍要用 B。其他打开同一话题、没有手动选模型的窗口，继续用该话题已保存的模型。
