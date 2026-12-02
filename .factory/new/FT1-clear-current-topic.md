@@ -225,3 +225,17 @@ Fix round 2 pushed at `17ba3a8f18354d2c770422ea435307d83a54c2e1`. An attachment-
 All four new request regressions failed on the previous head and passed on this commit. All 42 clear-topic tests, 9 profile tests and `nsh check` passed. The full Console suite passed 218/219 headless test files, all 9 Chrome files and all 11 script checks. The timezone-sensitive calendar test still failed on retry. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate Go tests failed only the three known macOS installer subtests. These three failure groups were previously reproduced on unchanged base `d4039c1d`. No physical tablet or installed desktop app was checked. Only pinned tools were restored temporarily; no persistent installs or dependency changes.
 
 Moved from `new/` to `review/` for independent review. Not merged or deployed.
+
+## factory · review · 2026-12-02 16:43
+head: 17ba3a8f18354d2c770422ea435307d83a54c2e1
+verdict: fix
+fix:
+- [P1] internal/daemonruntime/console_store_clear.go:78: `/clear` can undo a confirmed `/models reset`. If the user clears before sending another model turn, the server saves the previous named profile and the first new message sends it. Record a successful reset as an explicit Default in the topic's saved model selection.
+- [P1] web/console-nsh/pages/chat/chatController.ts:3476: Reopening a topic after a missed clear displays cached messages and slash-command output before checking the server's generation. The old transcript stays visible if history loading fails. Verify the current generation before displaying cached Console history.
+notes:
+- [P2] web/console-nsh/pages/chat/chatController.ts:4164: A stale worker's "Send to main agent" fallback can execute `/clear` before the generation check and erase the newer transcript. Limit local `/clear` handling to the main composer so worker fallback submissions keep their generation check.
+- The two previous P1s are fixed: `/models reset` sends the observed generation, including zero, while profile history is pending, and a failed history read after an accepted reset holds the next message instead of sending the old profile.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, reproduced on origin/master. A separate go test run failed only the three known macOS installer subtests, also on origin/master.
+- nsh check passed. The Console suite ran 219 files; the calendar test failed and reproduced on origin/master. All 9 Chrome files passed. The focused suites passed 42 `/clear` tests, 14 edit tests, 3 worker-message tests and 9 profile tests.
+- No physical tablet or installed desktop app was checked. No unpinned installs.
+- Round 2 of 3, so this goes back to new/ for a fix round.
