@@ -182,3 +182,14 @@ notes:
 - nsh check passed. The Console suite ran 219 files; the focused clear tests passed. todo-calendar failed and reproduced on origin/master.
 - No physical tablet or installed desktop app was checked. No unpinned installs.
 - Round 7 of 3, so this stays in review/ for the owner.
+
+## caesar · 2026-12-02 14:55
+solo mode 里面 clear 之后，模型依然使用的是之前设置的模型。我们的原则是 clear 之后仅清对话不重置模型。
+OK, make sense. Go ahead.
+
+## factory · 2026-12-02 14:55
+Owner approved sending FT1 back from `review/` to `new/` for round 8 on the same branch. Fix both round-7 P1s before a fresh review. No ship or change to the retry limit.
+
+- `/clear` starts a fresh conversation in the same Solo topic. Keep its selected model: the first new request must use that model without pre-clear context, including after reopening. Resolve the saved selection before the first normal send; do not use Default just because history or the catalog is still loading. On lookup failure keep the draft, and let `/models reset` work without waiting. Preserve the existing Default fallback when the loaded catalog confirms the selected model is no longer available. Ensure a rejected steer or paginated history cannot hide or overwrite the saved choice.
+- Before showing buffered polls or stream frames that could predate a missed clear, validate them against the server's current conversation generation and discard old-generation output.
+- Add regression tests for both timing bugs: a held poll and buffered stream cannot restore old output after clear, and the first send from a reopened cleared topic waits for history and model resolution and uses the saved model with no old context. Keep the existing missing-model and reset checks.
