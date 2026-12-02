@@ -152,3 +152,9 @@ notes:
 - nsh check passed. The Console suite ran 219 files; the focused clear, edit and worker-message tests passed. todo-calendar failed and reproduced on origin/master. solo-overviews failed once and passed in isolation.
 - No physical tablet or installed desktop app was checked. No unpinned installs.
 - Round 6 of 3, so this stays in review/ for the owner.
+
+## caesar · 2026-12-02 12:27
+ok go ahead
+
+## factory · 2026-12-02 12:27
+Queued for round 7 on the existing branch. Fix the round-6 P1: wait while the model catalog is still loading; once it is loaded, retain the saved model if available, otherwise fall back to Default and send. Let `/models reset` run even when profile selection is unresolved. Add a regression test that checks the next message actually sends with Default when its saved model is missing, and cover the reset path. Return the new commit to `review/`.
