@@ -481,6 +481,89 @@ for (const failure of [false, true]) {
   });
 }
 
+for (const items of [[], [{ name: "new-profile", model: "new-model" }]]) {
+  test(`a cleared peer sends with Default when its saved profile is missing ${items.length ? "from a named catalog" : "from a Default-only catalog"}`, async () => {
+    const r = runtime();
+    (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+    const { app } = await openConsole({ location: "/e/default/settings/general", clearTopicSockets: true, api: {
+      ...r.api,
+      "GET /proxy:/llm/profiles": { body: { items } },
+    } });
+    const catalog = "GET /llm/profiles";
+    await app.host.send("morph.fixture.hold-response", catalog);
+    await app.host.send("morph.pop", { location: CHAT });
+    await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === catalog));
+    await app.waitFor(EMPTY);
+
+    await send(app, "Use Default for the missing profile");
+    await app.wait(100);
+    expect(r.sends).toHaveLength(0);
+    await app.host.send("morph.fixture.release-response", catalog);
+    await app.waitFor("Fresh reply");
+    expect(r.sends).toHaveLength(1);
+    expect(r.sends[0].json).toMatchObject({ task: "Use Default for the missing profile", topic_id: "studio", topic_generation: 1 });
+    expect(r.sends[0].json.llm_profile).toBe(undefined);
+  });
+}
+
+test("/models reset sends while profile resolution is pending and a late catalog cannot restore the saved profile", async () => {
+  const r = runtime();
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+  const { app } = await openConsole({ location: "/e/default/settings/general", clearTopicSockets: true, api: r.api });
+  const catalog = "GET /llm/profiles";
+  await app.host.send("morph.fixture.hold-response", catalog);
+  await app.host.send("morph.pop", { location: CHAT });
+  await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === catalog));
+  await app.waitFor(EMPTY);
+
+  await send(app, "/models reset");
+  await app.waitFor("Fresh reply");
+  expect(r.sends).toHaveLength(1);
+  expect(r.sends[0].json).toMatchObject({ task: "/models reset", topic_id: "studio", topic_generation: 1 });
+  expect(r.sends[0].json.llm_profile).toBe(undefined);
+
+  await app.host.send("morph.fixture.release-response", catalog);
+  await app.waitFor("label:LLM profile: Default");
+  await send(app, "Use Default after reset");
+  await app.waitUntil(() => r.sends.length === 2);
+  expect(r.sends[1].json).toMatchObject({ task: "Use Default after reset", topic_id: "studio", topic_generation: 1 });
+  expect(r.sends[1].json.llm_profile).toBe(undefined);
+});
+
+test("a late reset response cannot discard the saved profile of a newer generation", async () => {
+  const r = runtime();
+  const clear = r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse;
+  clear();
+  const { app } = await openConsole({ location: "/e/default/settings/general", clearTopicSockets: true, api: r.api });
+  const catalog = "GET /llm/profiles";
+  const reset = "POST /tasks";
+  await app.host.send("morph.fixture.hold-response", catalog);
+  await app.host.send("morph.fixture.hold-response", reset);
+  await app.host.send("morph.pop", { location: CHAT });
+  await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === catalog));
+  await socketReady(app, NOTIFICATIONS);
+  await app.waitFor(EMPTY);
+
+  await send(app, "/models reset");
+  await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === reset));
+  expect(r.sends[0].json).toMatchObject({ task: "/models reset", topic_generation: 1 });
+  r.setSavedProfile("new-profile");
+  clear();
+  await clearFrame(app, r.generation());
+  await app.waitFor(EMPTY);
+  await app.host.send("morph.fixture.release-response", reset);
+  await app.host.send("morph.fixture.release-response", catalog);
+
+  await app.waitFor("label:LLM profile: new-profile");
+  expect(app.shows("/models reset")).toBe(false);
+  await send(app, "Use the newer generation's saved profile");
+  await app.waitFor("Fresh reply");
+  expect(r.sends).toHaveLength(2);
+  expect(r.sends[1].json).toMatchObject({
+    task: "Use the newer generation's saved profile", topic_id: "studio", topic_generation: 2, llm_profile: "new-profile",
+  });
+});
+
 for (const failure of [false, true]) {
   test(`a held edit stays archived after a missed clear${failure ? " and a failed validation read" : ""}`, async () => {
     const r = runtime();

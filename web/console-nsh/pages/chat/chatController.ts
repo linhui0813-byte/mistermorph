@@ -1622,6 +1622,7 @@ export function createChatController() {
 
   async function loadComposerLLMProfiles() {
     const seq = ++composerLLMProfilesLoadSeq;
+    composerLLMProfilesReady = false;
     const endpointRef = String(untracked(submitEndpointRef) || endpointState.selectedRef || "").trim();
     if (!endpointRef) {
       batch(() => {
@@ -3180,6 +3181,7 @@ export function createChatController() {
   let clearingScope = "";
   let submittingHistoryScope = "";
   let pendingHistoryProfile: { scope: string; value?: string } | null = null;
+  let historyProfileResetVersion = 0;
 
   function acceptTaskHistoryResponse(endpointRef: string, data: any) {
     if (!untracked(consoleTopicsEnabled) || data?.current_topic_generation === undefined) return true;
@@ -3240,8 +3242,9 @@ export function createChatController() {
     if (pendingHistoryProfile?.scope !== scope || pendingHistoryProfile.value === undefined) return;
     const saved = pendingHistoryProfile.value;
     const choice = composerProfileSelection?.scope === scope ? composerProfileSelection.value : saved;
-    // Cached profiles can populate the picker while loading, but a named choice needs validation.
-    if (choice && (!composerLLMProfilesReady || !resolveAvailableChatLLMProfile(choice, untracked(composerLLMProfiles)))) return;
+    // Cached profiles can populate the picker while loading, but only a successful catalog
+    // decides whether a named choice is available or should fall back to Default.
+    if (choice && !composerLLMProfilesReady) return;
     pendingHistoryProfile = null;
     applyComposerTopicLLMProfile(saved);
   }
@@ -3297,6 +3300,8 @@ export function createChatController() {
   async function loadHistory(options: { preserveCurrent?: boolean; keepError?: boolean } = {}) {
     const scope = historyScope();
     const openingScope = untracked(historyItemsScope) !== scope;
+    let profileResetVersion = historyProfileResetVersion;
+    const canRestoreProfile = () => profileResetVersion === historyProfileResetVersion;
     clearPollTimers();
     clearStreamSockets();
     if (!options.keepError) err.set("");
@@ -3332,7 +3337,7 @@ export function createChatController() {
       const show = (data: any, authoritative = false) => {
         const tasks = Array.isArray(data?.items) ? data.items : [];
         historyNextCursor.set(String(data?.next_cursor || "").trim());
-        if (untracked(consoleTopicsEnabled) && !(authoritative && reconcileHistoryProfile(scope, data)) &&
+        if (canRestoreProfile() && untracked(consoleTopicsEnabled) && !(authoritative && reconcileHistoryProfile(scope, data)) &&
             (tasks.length > 0 || !data?.topic_generation || openingScope)) {
           applyComposerTopicLLMProfile(lastUsedChatLLMProfile(tasks, data?.last_llm_profile));
         }
@@ -3355,7 +3360,9 @@ export function createChatController() {
         if (!viewActive || version !== historyLoadVersion) return true;
         if (Array.isArray(cached?.items) && cached.items.length > 0 &&
             Number(cached?.topic_generation || 0) >= (historyGenerations.get(scope) ?? 0)) {
-          if (cached.topic_generation > 0 && pendingHistoryProfile?.scope !== scope) pendingHistoryProfile = { scope };
+          if (canRestoreProfile() && cached.topic_generation > 0 && pendingHistoryProfile?.scope !== scope) {
+            pendingHistoryProfile = { scope };
+          }
           batch(() => {
             show(cached);
             historyItemsScope.set(scope);
@@ -3368,7 +3375,8 @@ export function createChatController() {
       if (!viewActive || version !== historyLoadVersion) return true;
       const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
       if (change < 0) return true;
-      if (openingScope && change === 0 && data?.topic_generation > 0 && pendingHistoryProfile?.scope !== scope) {
+      if (change > 0) profileResetVersion = historyProfileResetVersion;
+      if (canRestoreProfile() && openingScope && change === 0 && data?.topic_generation > 0 && pendingHistoryProfile?.scope !== scope) {
         pendingHistoryProfile = { scope };
       }
       version = historyLoadVersion;
@@ -4048,7 +4056,11 @@ export function createChatController() {
       return cleared;
     }
     if (!direct && untracked(composerFilesPending)) return false;
-    if (pendingHistoryProfile?.scope === scope) {
+    const profilePending = pendingHistoryProfile?.scope === scope;
+    // The runtime handles this command without a model when it has no attached files.
+    const resetWhileProfilePending = profilePending && (direct || untracked(composerFiles).length === 0) &&
+      /^\/models(?:@\S*)?\s+reset$/iu.test(task);
+    if (profilePending && !resetWhileProfilePending) {
       if (!(await waitForHistoryProfile(scope)) || untracked(sending) ||
           (!direct && draftText !== untracked(taskInput))) return false;
     }
@@ -4066,7 +4078,7 @@ export function createChatController() {
     const usesTopics = untracked(consoleTopicsEnabled);
     let accepted = false;
     let acceptedTopicID = "";
-    const llmProfile = String(untracked(composerLLMProfile) || "").trim();
+    const llmProfile = resetWhileProfilePending ? "" : String(untracked(composerLLMProfile) || "").trim();
     const pendingWorkspace = String(untracked(pendingWorkspaceDir) || "").trim();
     const { requestBody, submittedFiles, fileReferences } = buildComposerSubmission({
       task,
@@ -4175,6 +4187,12 @@ export function createChatController() {
       if (needsHistory) {
         replaceHistoryItems([emptyHistoryItem()]);
       } else {
+        if (resetWhileProfilePending) {
+          // Retire this generation's saved choice only after the reset was accepted. A catalog
+          // or history response already in flight must not restore the pre-reset choice.
+          if (pendingHistoryProfile?.scope === scope) pendingHistoryProfile = null;
+          historyProfileResetVersion += 1;
+        }
         if (!steerTargetTaskID) applyComposerTopicLLMProfile(llmProfile);
         patchHistoryItem(userHistoryID, { taskId: taskID, files: normalizeHistoryFileReferences(fileReferences), endpointRef, topicID: submittedTopicID });
         const existing = untracked(chatHistoryItems).find((item) => item.id === agentHistoryID) || null;
