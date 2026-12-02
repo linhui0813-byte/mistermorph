@@ -724,6 +724,7 @@ test("/models reset can run before initial Solo history and a late read cannot u
   await send(app, "/models reset");
   await app.waitUntil(() => r.sends.length === 1);
   expect(r.sends[0].json).toMatchObject({ task: "/models reset", topic_id: "_solo" });
+  expect(r.sends[0].json.topic_generation).toBe(undefined);
   expect(r.sends[0].json.llm_profile).toBe(undefined);
   await app.host.send("morph.fixture.release-response", "GET /llm/profiles");
   await app.host.send("morph.fixture.release-response", historyRead("_solo"));
@@ -734,6 +735,91 @@ test("/models reset can run before initial Solo history and a late read cannot u
   expect(r.sends[1].json).toMatchObject({ task: "Use Default after the early reset", topic_id: "_solo", topic_generation: 1 });
   expect(r.sends[1].json.llm_profile).toBe(undefined);
 });
+
+for (const generation of [0, 1]) {
+  test(`/models reset sends observed generation ${generation} while reopened history is held`, async () => {
+    const r = runtime();
+    const clear = r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse;
+    if (generation > 0) clear();
+    const submit = r.api["POST /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+    const resets: ApiRequest[] = [];
+    const { app } = await openConsole({ location: CHAT, clearTopicSockets: true, api: {
+      ...r.api,
+      "POST /proxy:/tasks": (request) => {
+        if (request.json.task !== "/models reset") return submit(request);
+        resets.push(request);
+        // A peer clears after the composer made its request, before the runtime admits it.
+        clear();
+        const expected = request.json.topic_generation;
+        return expected !== undefined && expected !== r.generation()
+          ? { status: 400, body: { error: "The conversation has been cleared" } }
+          : submit(request);
+      },
+    } });
+    await app.waitFor(generation === 0 ? "Previous reply" : EMPTY);
+    await app.waitFor("label:LLM profile: chosen");
+    await app.host.send("morph.pop", { location: "/e/default/chat/elsewhere" });
+    await app.waitFor("Other topic reply");
+    await app.host.send("morph.fixture.hold-response", historyRead("studio"));
+    await app.host.send("morph.pop", { location: CHAT });
+    await responseHeld(app, historyRead("studio"));
+
+    await send(app, "/models reset");
+    await app.waitUntil(() => resets.length === 1);
+    expect(resets[0].json).toMatchObject({ topic_id: "studio", topic_generation: generation });
+    await app.waitFor("The conversation has been cleared");
+    expect(r.sends).toHaveLength(0);
+  });
+}
+
+for (const cleared of [false, true]) {
+  test(`a normal draft waits for a failed reset validation and ${cleared ? "uses the newer generation after a missed clear" : "uses Default after retry"}`, async () => {
+    const r = runtime();
+    const clear = r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse;
+    clear();
+    const history = r.api["GET /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+    let validationReads = 0;
+    let failReads = false;
+    const { app } = await openConsole({ location: CHAT, clearTopicSockets: true, api: {
+      ...r.api,
+      "GET /proxy:/tasks": (request) => {
+        if (r.sends.length === 1 && request.uri?.includes("topic_id=studio")) {
+          validationReads += 1;
+          if (validationReads === 1 || failReads) {
+            return { status: 503, body: { error: "Topic history unavailable" } };
+          }
+        }
+        return history(request);
+      },
+    } });
+    await app.waitFor(EMPTY);
+    await app.waitFor("label:LLM profile: chosen");
+    if (!cleared) await selectProfile(app, "new-profile");
+    await send(app, "/models reset");
+    // The transcript reload succeeds but still reports the pre-reset profile. The reset is
+    // a command, so its recorded output does not count as a model turn in history.
+    await app.waitFor("Fresh reply");
+    expect(r.sends[0].json).toMatchObject({ task: "/models reset", topic_id: "studio", topic_generation: 1 });
+    const readsBeforeRetry = validationReads;
+    failReads = true;
+    const draft = "Keep this draft until history can confirm";
+    await send(app, draft);
+    await app.waitUntil(() => r.sends.length > 1 || validationReads > readsBeforeRetry);
+    expect(r.sends).toHaveLength(1);
+    await app.waitFor("Load failed");
+    expect(app.value(COMPOSER)).toBe(draft);
+
+    if (cleared) {
+      r.setSavedProfile("new-profile");
+      clear();
+    }
+    failReads = false;
+    await app.press(SEND);
+    await app.waitUntil(() => r.sends.length === 2);
+    expect(r.sends[1].json).toMatchObject({ task: draft, topic_id: "studio", topic_generation: cleared ? 2 : 1 });
+    expect(r.sends[1].json.llm_profile).toBe(cleared ? "new-profile" : undefined);
+  });
+}
 
 test("a late reset response cannot discard the saved profile of a newer generation", async () => {
   const r = runtime();
