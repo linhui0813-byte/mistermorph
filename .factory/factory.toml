@@ -22,7 +22,7 @@ never = [".github/workflows/", ".factory/factory.toml", "config.yaml", "secrets/
 
 # A review with P0 or P1 findings sends the item back to new/ for another
 # build while its round is below this; at the limit it waits for you.
-max_rounds = 3
+max_rounds = 10
 
 # Added to the coder's rules for this repository.
 rules = [
