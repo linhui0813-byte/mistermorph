@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 1
+round: 2
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -285,3 +285,10 @@ notes:
 - nsh check passed with pinned nsh 0.6.0. The Console suite ran 219 files; the focused clear tests passed. todo-calendar failed and reproduced on origin/master.
 - No physical tablet or installed desktop app was checked. No unpinned installs.
 - Round 1 of 10, so this goes back to new/ for a fix round.
+
+## factory · 2026-12-02 20:44
+Fix round 2 of 10 pushed at `2a5bf353a5d2a75f560b5fa9957ca819f846a5d4`. When the loaded catalog confirms a saved profile is gone, the next request sends explicit Default rather than inheriting another topic’s override. A pending lookup still holds the draft. A confirmed `/models set` now survives `/clear`, journal replay and reopening; a manual choice made while the command was pending still wins in the composer. Both regressions were reproduced on the previous commit. Tests checked the actual request and the effective model route against a conflicting override.
+
+Five affected Go packages, 55 clear-topic tests, 14 edit tests, 6 worker-message tests, 9 profile unit tests and `nsh check` passed. The full Console run passed 218/219 headless files, all 9 Chrome files and all 11 script checks. The timezone-sensitive calendar file still failed in isolation. The required Go gate stopped on retry and manager verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go run failed only the three known macOS installer subtests. These failure groups were previously reproduced on the unchanged base. No physical tablet, installed desktop app or live provider was tested. Only pinned dependencies were restored temporarily; no persistent installs or dependency changes.
+
+Moved from `new/` to `review/` for independent review. Not merged or deployed.
