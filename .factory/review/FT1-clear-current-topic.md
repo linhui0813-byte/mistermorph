@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 0
+round: 1
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -196,3 +196,12 @@ Owner approved sending FT1 back from `review/` to `new/` for round 8 on the same
 
 ## factory · 2026-12-02 15:02
 At the owner’s request, restarted FT1’s automatic round counter. The next build is round 1 on the same branch. The round-7 findings, acceptance criteria and three-round limit still apply.
+
+## factory · 2026-12-02 15:38
+Fix round 1 after the counter reset, pushed at `df8db09fc38449086e5c98a3c3533fc3aff976ef`. The Console checks buffered polls and stream frames against fresh topic history before showing them. A reopened Solo topic waits for its history and model selection before sending: a failed lookup keeps the draft, and an attachment-free `/models reset` can bypass the wait. The server resolves the model choice across history pages and ignores rejected steers. A confirmed missing model still falls back to Default.
+
+Both timing regressions reproduced on the previous commit. All 38 `/clear` tests, 9 profile tests, the Console type check and five affected Go packages passed. Tests checked the model and generation on the actual outgoing request, and that the first model turn excluded pre-clear context. No physical tablet or installed desktop app was checked. Only pinned tools were restored in the temporary environment; no persistent installs or dependency changes.
+
+The configured Go gate still fails after retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run failed three macOS installer subtests. The Console passed 218/219 headless test files, all 9 Chrome files and 11 script checks; the timezone-sensitive calendar test failed again in isolation. All three failure groups reproduced on unchanged base `d4039c1d`.
+
+Moved from `new/` to `review/` for independent review of this commit. Not merged or deployed.
