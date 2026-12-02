@@ -246,3 +246,20 @@ Fix round 3 pushed at `c2abfb2e79e951b936b3700c4d4715d3ebc377a6`. A confirmed `/
 Five affected Go packages, 64 focused Console tests, 9 profile tests and `nsh check` passed. The full Console run passed 218/219 headless files, all 9 Chrome files and all 11 script checks; the timezone-sensitive calendar file still failed on retry. The configured Go gate stopped again at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate full Go tests failed only the three known macOS installer subtests. These failures had previously been reproduced on unchanged base `d4039c1d`. No physical tablet, installed desktop app or live model was tested. Only pinned tools were restored temporarily; no persistent installs or dependency manifest changes.
 
 Moved from `new/` to `review/` for independent review. Not merged or deployed.
+
+## factory · review · 2026-12-02 18:04
+head: c2abfb2e79e951b936b3700c4d4715d3ebc377a6
+verdict: fix
+fix:
+- [P1] internal/daemonruntime/console_store_clear.go:83: A confirmed `/models reset` is journaled as an empty profile. After replay, another topic's `/models set` makes this topic's first post-clear turn use that other topic's named model. Carry an explicit Default through submission and resolve it against the configured automatic route.
+- [P1] web/console-nsh/pages/chat/chatController.ts:3459: Selecting the current empty topic again after `/clear` skips profile restoration, so the next POST omits `llm_profile` and drops the saved model. Restore the saved profile for an empty page and keep any manual composer choice.
+notes:
+- [P2] web/console-nsh/pages/chat/chatController.ts:4331: An accepted send blanks the visible transcript when its generation check returns HTTP 503, even when no clear occurred. Keep the visible transcript, hold the unverified reply, and replace it once the server confirms a newer generation.
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:47: Clearing a work thread paused for approval leaves its linked Solo card stuck on Waiting. Retire approvals from the cleared generation, including ones registered during clear, and update the card.
+- [P2] web/console-nsh/pages/chat/chatController.ts:4860: An open ordinary topic downloads up to 100 task records every five seconds to detect a missed clear, even with a healthy notification socket. Poll the topic generation and reload the transcript when it changes.
+- The two previous P1s are fixed in their original cases: a confirmed reset keeps Default through clear and replay, and a reopened topic hides cached messages and slash-command output when history is held or fails. The cross-topic model override above is new.
+- The worker-fallback P2 is fixed. A stale "Send to main agent" submits with the worker's original generation and does not call clear.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, reproduced on origin/master. A separate go test run failed only the three known macOS installer subtests, also on origin/master.
+- nsh check passed with pinned nsh 0.6.0. The Console suite ran 219 files; the focused clear tests passed. todo-calendar failed and reproduced on origin/master. solo-overviews failed once and passed in isolation.
+- No physical tablet or installed desktop app was checked. The v0.6.0 installer script first put unpinned nsh 0.8.0 in a throwaway HOME; the reported passes used pinned 0.6.0. Nothing persistent was installed.
+- Round 3 of 3, so this stays in review/ for the owner.
