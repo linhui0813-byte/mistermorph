@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 3
+round: 0
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -263,3 +263,6 @@ notes:
 - nsh check passed with pinned nsh 0.6.0. The Console suite ran 219 files; the focused clear tests passed. todo-calendar failed and reproduced on origin/master. solo-overviews failed once and passed in isolation.
 - No physical tablet or installed desktop app was checked. The v0.6.0 installer script first put unpinned nsh 0.8.0 in a throwaway HOME; the reported passes used pinned 0.6.0. Nothing persistent was installed.
 - Round 3 of 3, so this stays in review/ for the owner.
+
+## factory · 2026-12-02 19:10
+At the owner’s request, moved back to `new/` and reset the completed-round counter so the next fix build starts at round 1 of 10. Keep the existing branch and review history, and address the two P1 findings in the latest review.
