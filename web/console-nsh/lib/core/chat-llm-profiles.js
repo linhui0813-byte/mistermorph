@@ -1,5 +1,8 @@
 const EVALUATE_ONLY_PROVIDERS = new Set(["typesafe"]);
 
+// The Console protocol reserves "default" for the configured automatic route.
+export const DEFAULT_CHAT_LLM_PROFILE = "default";
+
 function text(value) {
   return String(value || "").trim();
 }
@@ -36,7 +39,7 @@ export function normalizeChatLLMProfiles(rawItems) {
   return profiles.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Keep command handling in step with usesConsoleModelProfile in the daemon.
+// Keep command handling in step with consoleTaskLLMProfile in the daemon.
 function usesModelProfile(task) {
   const [word = "", ...args] = text(task?.task).toLowerCase().split(/\s+/u);
   const command = word.split("@")[0];
@@ -92,8 +95,8 @@ export function historyChatLLMProfile(history) {
 
 export function resolveAvailableChatLLMProfile(rawProfile, profiles) {
   const profile = text(rawProfile);
-  if (!profile) {
-    return "";
+  if (!profile || profile === DEFAULT_CHAT_LLM_PROFILE) {
+    return profile;
   }
   return Array.isArray(profiles) && profiles.some((item) => text(item?.name) === profile) ? profile : "";
 }

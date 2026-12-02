@@ -8,6 +8,7 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/chatcommands"
 	"github.com/quailyquaily/mistermorph/internal/chathistory"
 	"github.com/quailyquaily/mistermorph/internal/llmselect"
+	"github.com/quailyquaily/mistermorph/internal/llmutil"
 	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
@@ -53,51 +54,69 @@ func (s *ConsoleFileStore) ClearTopic(id string) (TopicInfo, error) {
 }
 
 func (s *ConsoleFileStore) currentTopicLLMProfileLocked(topic TopicInfo) string {
+	// Older clear events could save a confirmed reset as an empty profile. Recover
+	// that choice from the last model selection in the archived history.
+	var priorProfile string
+	var priorGeneration uint64
+	var foundPrior bool
 	for _, taskID := range s.orderedIDsByTopic[topic.ID] {
 		task := s.items[taskID]
-		if task.TopicGeneration != topic.Generation || soloRecordID(task.ID) || !usesConsoleModelProfile(task) {
+		if task.TopicGeneration > topic.Generation || soloRecordID(task.ID) {
 			continue
 		}
-		return task.LLMProfile
+		current := task.TopicGeneration == topic.Generation
+		if !current && (topic.LastLLMProfile != "" || (foundPrior && task.TopicGeneration <= priorGeneration)) {
+			continue
+		}
+		profile, selected := consoleTaskLLMProfile(task)
+		if !selected {
+			continue
+		}
+		if current {
+			return profile
+		}
+		priorProfile, priorGeneration, foundPrior = profile, task.TopicGeneration, true
+	}
+	if priorProfile == llmutil.RouteProfileDefault {
+		return priorProfile
 	}
 	return topic.LastLLMProfile
 }
 
 // Commands that reach the model follow the same profile rules as a regular turn. Keep
 // this in step with lastUsedChatLLMProfile in the Console, including for old task records.
-func usesConsoleModelProfile(task TaskInfo) bool {
+func consoleTaskLLMProfile(task TaskInfo) (string, bool) {
 	if task.SteerTargetTaskID != "" || task.SteerRejected {
-		return false
+		return "", false
 	}
 	if result, ok := task.Result.(map[string]any); ok && result["steer_reply_status"] == string(runtimecontrol.SteerNotQueued) {
-		return false
+		return "", false
 	}
 	word, _ := chatcommands.ParseCommand(task.Task)
 	switch chatcommands.NormalizeCommand(word) {
 	case "/reset", "/clear":
-		return false
+		return "", false
 	case "/models":
 		if len(task.FileReferences) > 0 {
-			return true
+			return task.LLMProfile, true
 		}
-		// A successful synthetic reset is journaled with an empty profile (explicit Default).
-		// Check its recorded result since failed synthetic commands also finish with TaskDone.
+		// Check the journaled result since failed synthetic commands also finish with TaskDone.
 		if task.Status != TaskDone || task.StartedAt != nil || task.Error != "" {
-			return false
+			return "", false
 		}
 		command, handled, err := llmselect.ParseCommand(task.Task)
 		firstLine, _, _ := strings.Cut(chathistory.TaskResultOutput(task.Result), "\n")
-		return handled && err == nil && command.Action == llmselect.CommandReset && firstLine == llmselect.ResetTextHeading
+		return llmutil.RouteProfileDefault, handled && err == nil && command.Action == llmselect.CommandReset && firstLine == llmselect.ResetTextHeading
 	case "/help", "/skills", "/workspace", "/stop":
 		// File attachments bypass the synthetic command handlers.
-		return len(task.FileReferences) > 0
+		return task.LLMProfile, len(task.FileReferences) > 0
 	case "/ctx":
-		return len(task.FileReferences) > 0 || chatcommands.IsContextCompactCommand(task.Task)
+		return task.LLMProfile, len(task.FileReferences) > 0 || chatcommands.IsContextCompactCommand(task.Task)
 	case "/init":
 		// With an existing guide, /init just reads it.
 		firstLine, _, _ := strings.Cut(chathistory.TaskResultOutput(task.Result), "\n")
-		return firstLine != "--- AGENTS.md ---"
+		return task.LLMProfile, firstLine != "--- AGENTS.md ---"
 	default:
-		return true
+		return task.LLMProfile, true
 	}
 }

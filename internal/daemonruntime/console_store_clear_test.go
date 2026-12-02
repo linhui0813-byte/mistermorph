@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quailyquaily/mistermorph/internal/llmselect"
+	"github.com/quailyquaily/mistermorph/internal/llmutil"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
 
@@ -96,6 +98,72 @@ func TestClearTopicKeepsRetainedTasksAndSurvivesReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertEmpty(reloaded, generation)
+	}
+}
+
+func TestClearedTopicRecoversLegacyResetProfile(t *testing.T) {
+	for _, inheritedTurn := range []bool{false, true} {
+		name := "confirmed reset"
+		if inheritedTurn {
+			name = "later inherited turn"
+		}
+		t.Run(name, func(t *testing.T) {
+			journal, err := taskdomain.NewJournal(filepath.Join(t.TempDir(), "journal"), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer journal.Close()
+			open := func() *ConsoleFileStore {
+				t.Helper()
+				store, err := NewConsoleFileStore(ConsoleFileStoreOptions{RootDir: t.TempDir(), Persist: true, Journal: journal})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return store
+			}
+			store := open()
+			topic, err := store.CreateNamedTopic("Studio")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			reset := TaskInfo{
+				ID: "reset", TopicID: topic.ID, Task: "/models reset", Status: TaskDone, CreatedAt: now,
+				Result: map[string]any{"final": map[string]any{"output": llmselect.ResetTextHeading}},
+			}
+			if err := store.Upsert(reset); err != nil {
+				t.Fatal(err)
+			}
+			if inheritedTurn {
+				turn := TaskInfo{ID: "turn", TopicID: topic.ID, Task: "Inherit the model", Status: TaskDone, CreatedAt: now.Add(time.Second)}
+				if err := store.Upsert(turn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Simulate two clear events from before the journal stored explicit Default.
+			unlock, err := store.lockShared()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for topic.Generation < 2 && err == nil {
+				topic.Generation++
+				_, err = store.appendTopicEventLocked(taskdomain.JournalTypeTopicCleared, topic, now, TaskTrigger{})
+			}
+			unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			replayed := open()
+			var profile string
+			items, tp := replayed.listTopicTasks(TaskListOptions{TopicID: topic.ID}, &profile)
+			want := llmutil.RouteProfileDefault
+			if inheritedTurn {
+				want = ""
+			}
+			if len(items) != 0 || tp.Generation != 2 || profile != want {
+				t.Fatalf("generation = %d, tasks = %d, profile = %q, want %q", tp.Generation, len(items), profile, want)
+			}
+		})
 	}
 }
 

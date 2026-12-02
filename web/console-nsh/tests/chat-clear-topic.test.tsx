@@ -473,7 +473,7 @@ for (const reconnect of [false, true]) {
     await app.waitFor("label:LLM profile: chosen");
     await socketReady(app, NOTIFICATIONS);
     if (reconnect) await app.host.send("morph.fixture.socket-disconnect", {});
-    r.setSavedProfile(reconnect ? "" : "new-profile");
+    r.setSavedProfile(reconnect ? "default" : "new-profile");
     (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
     if (reconnect) await app.clock!.runFor(3100);
     else await clearFrame(app, r.generation());
@@ -481,7 +481,7 @@ for (const reconnect of [false, true]) {
     await send(app, "Use the restored profile");
     await app.waitFor("Fresh reply");
     expect(r.sends[0].json.topic_generation).toBe(1);
-    expect(r.sends[0].json.llm_profile).toBe(reconnect ? undefined : "new-profile");
+    expect(r.sends[0].json.llm_profile).toBe(reconnect ? "default" : "new-profile");
   });
 }
 
@@ -509,9 +509,33 @@ for (const profile of ["new-profile", "Default"]) {
     await peer.waitFor("Fresh reply");
     expect(r.sends.length).toBe(2);
     expect(r.sends[0].json.topic_generation).toBe(1);
-    expect(r.sends[0].json.llm_profile).toBe(profile === "Default" ? undefined : profile);
+    expect(r.sends[0].json.llm_profile).toBe(profile === "Default" ? "default" : profile);
     expect(r.sends[1].json.topic_generation).toBe(1);
     expect(r.sends[1].json.llm_profile).toBe("chosen");
+  });
+}
+
+for (const manual of ["", "new-profile", "Default"]) {
+  test(`reselecting an empty cleared topic posts the ${manual || "saved profile"}`, async () => {
+    const r = runtime();
+    const { app, calls } = await openConsole({ location: CHAT, api: r.api });
+    await app.waitFor("Previous reply");
+    await app.waitFor("label:LLM profile: chosen");
+    if (manual) await selectProfile(app, manual);
+    await send(app, "/clear");
+    await app.waitFor(EMPTY);
+
+    const reads = () => calls.filter((call) => call.uri === historyRead("studio").slice(4)).length;
+    const before = reads();
+    await app.press("id:chat-topic-studio");
+    await app.waitUntil(() => reads() > before);
+    await app.waitFor(EMPTY);
+    await send(app, "First turn after selecting the cleared topic again");
+    await app.waitFor("Fresh reply");
+    expect(r.sends).toHaveLength(1);
+    expect(r.sends[0].json).toMatchObject({
+      topic_id: "studio", topic_generation: 1, llm_profile: manual === "Default" ? "default" : manual || "chosen",
+    });
   });
 }
 
@@ -748,8 +772,7 @@ test("/models reset sends while profile resolution is pending and a late catalog
   await app.waitFor("label:LLM profile: Default");
   await send(app, "Use Default after reset");
   await app.waitUntil(() => r.sends.length === 2);
-  expect(r.sends[1].json).toMatchObject({ task: "Use Default after reset", topic_id: "studio", topic_generation: 1 });
-  expect(r.sends[1].json.llm_profile).toBe(undefined);
+  expect(r.sends[1].json).toMatchObject({ task: "Use Default after reset", topic_id: "studio", topic_generation: 1, llm_profile: "default" });
 });
 
 for (const failed of [false, true]) {
@@ -764,7 +787,7 @@ for (const failed of [false, true]) {
         r.sends.push(request);
         const reset = turn("reset", request.json.task, output, 3, { topic_generation: 0, llm_profile: undefined });
         r.add(reset);
-        if (!failed) r.setSavedProfile("");
+        if (!failed) r.setSavedProfile("default");
         return { body: { ...reset, model_profile_reset: !failed } };
       },
       "GET /proxy:/tasks/reset": { body: turn("reset", "/models reset", output, 3, { topic_generation: 0, llm_profile: undefined }) },
@@ -780,7 +803,7 @@ for (const failed of [false, true]) {
     await app.waitFor("Fresh reply");
     expect(r.sends).toHaveLength(2);
     expect(r.sends[1].json).toMatchObject({ task: "First message after reset and clear", topic_id: "studio", topic_generation: 1 });
-    expect(r.sends[1].json.llm_profile).toBe(failed ? "chosen" : undefined);
+    expect(r.sends[1].json.llm_profile).toBe(failed ? "chosen" : "default");
   });
 }
 
@@ -805,8 +828,7 @@ test("/models reset can run before initial Solo history and a late read cannot u
 
   await send(app, "Use Default after the early reset");
   await app.waitUntil(() => r.sends.length === 2);
-  expect(r.sends[1].json).toMatchObject({ task: "Use Default after the early reset", topic_id: "_solo", topic_generation: 1 });
-  expect(r.sends[1].json.llm_profile).toBe(undefined);
+  expect(r.sends[1].json).toMatchObject({ task: "Use Default after the early reset", topic_id: "_solo", topic_generation: 1, llm_profile: "default" });
 });
 
 for (const generation of [0, 1]) {
@@ -890,7 +912,7 @@ for (const cleared of [false, true]) {
     await app.press(SEND);
     await app.waitUntil(() => r.sends.length === 2);
     expect(r.sends[1].json).toMatchObject({ task: draft, topic_id: "studio", topic_generation: cleared ? 2 : 1 });
-    expect(r.sends[1].json.llm_profile).toBe(cleared ? "new-profile" : undefined);
+    expect(r.sends[1].json.llm_profile).toBe(cleared ? "new-profile" : "default");
   });
 }
 

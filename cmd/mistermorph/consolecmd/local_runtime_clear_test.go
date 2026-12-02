@@ -35,11 +35,20 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 	previous := selection.Get()
 	t.Cleanup(func() { selection.SetProfile(previous.ManualProfile) })
 	generation := f.rt.generation
-	generation.llmValues = llmutil.RuntimeValues{Provider: "openai", Model: "default-model"}
+	generation.llmValues = llmutil.RuntimeValues{
+		Provider: "openai",
+		Model:    "base-model",
+		Profiles: map[string]llmutil.ProfileConfig{
+			"automatic": {Model: "automatic-model"},
+			"chosen":    {Model: "chosen-model"},
+			"other":     {Model: "other-model"},
+		},
+	}
+	generation.commonDeps.ResolveLLMRoute = func(purpose string) (llmutil.ResolvedRoute, error) {
+		return llmselect.ResolveMainRoute(generation.llmValues, selection.Get())
+	}
 	generation.commonDeps.ResolveLLMRouteWithProfile = func(purpose, profile string) (llmutil.ResolvedRoute, error) {
-		route, err := generation.commonDeps.ResolveLLMRoute(purpose)
-		route.ClientConfig.Model = profile + "-model"
-		return route, err
+		return llmutil.ResolveRouteWithProfileOverride(generation.llmValues, purpose, profile)
 	}
 	register := func() *http.ServeMux {
 		mux := http.NewServeMux()
@@ -49,6 +58,12 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 		return mux
 	}
 	mux := register()
+	replay := func() {
+		// Use the same journal with a fresh projection so the test reads the events.
+		f.stateRoot = t.TempDir()
+		f.rt.store = f.openStore(t)
+		mux = register()
+	}
 	request := func(method, path, body string, out any) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -62,7 +77,9 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 	}
 	post := func(body daemonruntime.SubmitTaskRequest) daemonruntime.SubmitTaskResponse {
 		t.Helper()
-		body.TopicID = f.topicID
+		if body.TopicID == "" {
+			body.TopicID = f.topicID
+		}
 		raw, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal(err)
@@ -80,15 +97,15 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 		job.Generation.release()
 		return job
 	}
-	profile := func(wantGeneration uint64, wantProfile string) string {
+	profile := func(wantGeneration uint64) string {
 		t.Helper()
 		var history struct {
 			Generation uint64  `json:"topic_generation"`
 			Current    *string `json:"current_llm_profile"`
 		}
 		request(http.MethodGet, "/tasks?limit=1&topic_id="+f.topicID, "", &history)
-		if history.Generation != wantGeneration || history.Current == nil || *history.Current != wantProfile {
-			t.Fatalf("history = %+v, want generation %d and profile %q", history, wantGeneration, wantProfile)
+		if history.Generation != wantGeneration || history.Current == nil {
+			t.Fatalf("history = %+v, want a profile for generation %d", history, wantGeneration)
 		}
 		return *history.Current
 	}
@@ -98,35 +115,53 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 	if job := take(named.ID); job.Model != "chosen-model" {
 		t.Fatalf("named turn used %q", job.Model)
 	}
-	profile(0, "chosen")
+	if got := profile(0); got != "chosen" {
+		t.Fatalf("current profile = %q, want chosen", got)
+	}
 	selection.SetProfile("chosen")
 	generation.llmValues.Routes.PurposeRoutes.MainLoop.Profile = "missing"
 	failed := post(daemonruntime.SubmitTaskRequest{Task: "/models reset", TopicGeneration: &zero})
 	if failed.ModelProfileReset == nil || *failed.ModelProfileReset || selection.Get().ManualProfile != "chosen" {
 		t.Fatalf("failed reset changed the model selection: %+v, selection = %+v", failed, selection.Get())
 	}
-	profile(0, "chosen")
-	generation.llmValues.Routes.PurposeRoutes.MainLoop.Profile = ""
+	if got := profile(0); got != "chosen" {
+		t.Fatalf("current profile = %q, want chosen", got)
+	}
+	generation.llmValues.Routes.PurposeRoutes.MainLoop.Profile = "automatic"
 	reset := post(daemonruntime.SubmitTaskRequest{Task: "/MoDeLs@Console RESET", TopicGeneration: &zero})
 	if reset.Status != daemonruntime.TaskDone || reset.ModelProfileReset == nil || !*reset.ModelProfileReset {
 		t.Fatalf("reset = %+v", reset)
 	}
 	post(daemonruntime.SubmitTaskRequest{Task: "/models list", TopicGeneration: &zero})
-	f.rt.store = f.openStore(t)
-	mux = register()
-	profile(0, "")
+	replay()
+	resetProfile := profile(0)
 	var cleared daemonruntime.TopicInfo
 	request(http.MethodPost, "/topics/"+f.topicID+"/clear", "", &cleared)
-	if cleared.Generation != 1 || cleared.LastLLMProfile != "" {
+	if cleared.Generation != 1 || cleared.LastLLMProfile != resetProfile {
 		t.Fatalf("clear = %+v", cleared)
 	}
-	f.rt.store = f.openStore(t)
-	mux = register()
+	replay()
+	other, err := f.rt.store.CreateNamedTopic("Another topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(daemonruntime.SubmitTaskRequest{TopicID: other.ID, Task: "/models set other"})
 	next := post(daemonruntime.SubmitTaskRequest{
-		Task: "First turn after clear", TopicGeneration: &cleared.Generation, LLMProfile: profile(1, ""),
+		Task: "First turn after clear", TopicGeneration: &cleared.Generation, LLMProfile: profile(1),
 	})
-	if job := take(next.ID); job.TopicGeneration != 1 || job.Model != "main-model" {
-		t.Fatalf("first turn admitted in generation %d using %q", job.TopicGeneration, job.Model)
+	job := take(next.ID)
+	if job.TopicGeneration != 1 || job.Model != "automatic-model" {
+		t.Fatalf("first turn admitted in generation %d using %q, want generation 1 and automatic-model", job.TopicGeneration, job.Model)
+	}
+	if job.Route == nil || job.Route.Profile != "automatic" || job.Route.ClientConfig.Model != "automatic-model" {
+		t.Fatal("first turn did not carry the configured automatic route")
+	}
+	unselected := post(daemonruntime.SubmitTaskRequest{TopicID: other.ID, Task: "Use the inherited selection"})
+	if job := take(unselected.ID); job.Model != "other-model" {
+		t.Fatalf("unselected turn used %q, want other-model", job.Model)
+	}
+	if resetProfile != llmutil.RouteProfileDefault {
+		t.Fatalf("reset profile = %q, want explicit Default", resetProfile)
 	}
 }
 

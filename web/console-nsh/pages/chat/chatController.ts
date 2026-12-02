@@ -14,6 +14,7 @@ import { buildComposerSubmission, composerFileDraftKey } from "../../lib/core/ch
 import { chatDraft, clearChatDraft, rememberChatDraft } from "../../lib/core/chat-draft-memory.js";
 import { normalizeComposerCommandItems, normalizeComposerSkillItems } from "../../lib/core/chat-composer-suggestions.js";
 import {
+  DEFAULT_CHAT_LLM_PROFILE,
   historyChatLLMProfile,
   normalizeChatLLMProfileMetadata,
   normalizeChatLLMProfiles,
@@ -677,7 +678,7 @@ export function createChatController() {
         id: "chat-llm-profile-default-route",
         title: t("chat_llm_profile_default"),
         subtitle: defaults.modelName,
-        value: "",
+        value: DEFAULT_CHAT_LLM_PROFILE,
         image: vendor.icon || undefined,
         icon: vendor.icon ? undefined : "PhCpu",
       },
@@ -3316,7 +3317,7 @@ export function createChatController() {
     const choice = composerProfileSelection?.scope === scope ? composerProfileSelection.value : saved;
     // Cached profiles can populate the picker while loading, but only a successful catalog
     // decides whether a named choice is available or should fall back to Default.
-    if (choice && !composerLLMProfilesReady) return;
+    if (choice && choice !== DEFAULT_CHAT_LLM_PROFILE && !composerLLMProfilesReady) return;
     pendingHistoryProfile = null;
     applyComposerTopicLLMProfile(saved);
   }
@@ -3350,9 +3351,9 @@ export function createChatController() {
     historyProfileResetVersion += 1;
     // Ignore pre-reset history/catalog results. A manual choice made after submission still wins.
     if (composerProfileSelection === reset.selection || composerProfileSelection?.scope !== scope) {
-      composerProfileSelection = { scope, value: "", resetGeneration: reset.generation };
+      composerProfileSelection = { scope, value: DEFAULT_CHAT_LLM_PROFILE, resetGeneration: reset.generation };
     }
-    applyComposerTopicLLMProfile("");
+    applyComposerTopicLLMProfile(DEFAULT_CHAT_LLM_PROFILE);
   }
 
   async function waitForModelReset(endpointRef: string, topicID: string, scope: string) {
@@ -3455,8 +3456,7 @@ export function createChatController() {
       const show = (data: any, authoritative = false) => {
         const tasks = Array.isArray(data?.items) ? data.items : [];
         historyNextCursor.set(String(data?.next_cursor || "").trim());
-        if (canRestoreProfile() && untracked(consoleTopicsEnabled) && !(authoritative && reconcileHistoryProfile(scope, data)) &&
-            (tasks.length > 0 || !data?.topic_generation || openingScope)) {
+        if (authoritative && canRestoreProfile() && usesTopics && !reconcileHistoryProfile(scope, data)) {
           applyComposerTopicLLMProfile(historyChatLLMProfile(data));
         }
         const current = untracked(chatHistoryItems);
@@ -4050,6 +4050,7 @@ export function createChatController() {
   function selectTopic(topicID: string, options: { replace?: boolean; turn?: "push" | "pop" } = {}) {
     const id = normalizeTopicID(topicID);
     if (!id) return;
+    const reselecting = id === normalizeTopicID(untracked(selectedTopicID));
     cancelEntryFocus();
     let loading: Promise<unknown> | null = null;
     batch(() => {
@@ -4061,7 +4062,7 @@ export function createChatController() {
       pendingWorkspaceDir.set("");
       workspaceBrowserPendingMode.set(false);
       selectedTopicID.set(id);
-      applyComposerTopicLLMProfile("");
+      if (!reselecting) applyComposerTopicLLMProfile("");
       if (!options.turn) return;
       turnConversation(options.turn);
       // In the same change, so the conversation coming in never shows the other one's messages.

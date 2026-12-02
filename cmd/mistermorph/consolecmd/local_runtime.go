@@ -808,10 +808,7 @@ func resolveConsoleAdmittedRoute(generation *consoleLocalRuntimeGeneration, task
 		err   error
 	)
 	if requestedProfile != "" {
-		if generation.commonDeps.ResolveLLMRouteWithProfile == nil {
-			return llmutil.ResolvedRoute{}, "", fmt.Errorf("llm profile selection is unavailable")
-		}
-		route, err = generation.commonDeps.ResolveLLMRouteWithProfile(purpose, requestedProfile)
+		route, err = resolveConsoleProfileRoute(generation, purpose, requestedProfile)
 	} else if generation.commonDeps.ResolveLLMRoute != nil {
 		route, err = generation.commonDeps.ResolveLLMRoute(purpose)
 	} else {
@@ -836,6 +833,21 @@ func resolveConsoleAdmittedRoute(generation *consoleLocalRuntimeGeneration, task
 		model = requestedModel
 	}
 	return route, model, nil
+}
+
+func resolveConsoleProfileRoute(generation *consoleLocalRuntimeGeneration, purpose, profile string) (llmutil.ResolvedRoute, error) {
+	if generation == nil {
+		return llmutil.ResolvedRoute{}, fmt.Errorf("llm profile selection is unavailable")
+	}
+	if profile == llmutil.RouteProfileDefault {
+		// The Console's explicit Default uses the configured route, bypassing the
+		// process-wide /models set override while retaining weights and fallbacks.
+		return llmutil.ResolveRoute(generation.llmValues, purpose)
+	}
+	if generation.commonDeps.ResolveLLMRouteWithProfile == nil {
+		return llmutil.ResolvedRoute{}, fmt.Errorf("llm profile selection is unavailable")
+	}
+	return generation.commonDeps.ResolveLLMRouteWithProfile(purpose, profile)
 }
 
 func buildConsoleLocalRuntimeBundle(
@@ -3144,10 +3156,7 @@ func resolveConsoleTaskRoute(ctx context.Context, generation *consoleLocalRuntim
 		err   error
 	)
 	if profile = strings.TrimSpace(profile); profile != "" {
-		if generation == nil || generation.commonDeps.ResolveLLMRouteWithProfile == nil {
-			return llmutil.ResolvedRoute{}, fmt.Errorf("llm profile selection is unavailable")
-		}
-		route, err = generation.commonDeps.ResolveLLMRouteWithProfile(routePurpose, profile)
+		route, err = resolveConsoleProfileRoute(generation, routePurpose, profile)
 	} else {
 		if taskRuntime == nil {
 			return llmutil.ResolvedRoute{}, fmt.Errorf("console task runtime is not initialized")
