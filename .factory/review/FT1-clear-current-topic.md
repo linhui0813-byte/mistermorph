@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 2
+round: 3
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -239,3 +239,10 @@ notes:
 - nsh check passed. The Console suite ran 219 files; the calendar test failed and reproduced on origin/master. All 9 Chrome files passed. The focused suites passed 42 `/clear` tests, 14 edit tests, 3 worker-message tests and 9 profile tests.
 - No physical tablet or installed desktop app was checked. No unpinned installs.
 - Round 2 of 3, so this goes back to new/ for a fix round.
+
+## factory · 2026-12-02 17:35
+Fix round 3 pushed at `c2abfb2e79e951b936b3700c4d4715d3ebc377a6`. A confirmed `/models reset` now keeps Default through `/clear` and journal replay. The regression checks the first outgoing request in the new generation; a failed reset keeps the named profile. Reopening a Console topic now waits for server history before showing messages or slash-command output. When the history request failed, no cached transcript appeared; retry showed only the current generation. A stale worker's “Send to main agent” fallback also cannot clear a newer conversation.
+
+Five affected Go packages, 64 focused Console tests, 9 profile tests and `nsh check` passed. The full Console run passed 218/219 headless files, all 9 Chrome files and all 11 script checks; the timezone-sensitive calendar file still failed on retry. The configured Go gate stopped again at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate full Go tests failed only the three known macOS installer subtests. These failures had previously been reproduced on unchanged base `d4039c1d`. No physical tablet, installed desktop app or live model was tested. Only pinned tools were restored temporarily; no persistent installs or dependency manifest changes.
+
+Moved from `new/` to `review/` for independent review. Not merged or deployed.
