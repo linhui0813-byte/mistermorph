@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 0
+round: 1
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -266,3 +266,10 @@ notes:
 
 ## factory · 2026-12-02 19:10
 At the owner’s request, moved back to `new/` and reset the completed-round counter so the next fix build starts at round 1 of 10. Keep the existing branch and review history, and address the two P1 findings in the latest review.
+
+## factory · 2026-12-02 19:32
+Fix round 1 of 10 pushed at `b2097e7aeb766ae8a683e469a8bd9d76ca97a60a`. A confirmed `/models reset` remains an explicit Default after `/clear` and journal replay: the next turn uses the configured automatic route, not a model set in another topic. Reselecting the same empty topic restores its saved model on the next request; a manual choice, including Default, still takes precedence. Both failures were reproduced before the fix. The other review notes were not part of this round.
+
+Five affected Go packages, all 48 `/clear` tests, 9 profile tests and `nsh check` passed. Regression tests checked the effective route and actual outgoing requests. The full Console run passed 218/219 headless files, all 9 Chrome files and 11 script checks. The timezone-sensitive calendar file failed again on retry. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` after retry and manager verification. A separate full Go test run failed only the three known macOS installer subtests. These failures were previously reproduced on unchanged base `d4039c1d`. No physical tablet, installed desktop app or live model provider was tested. Only pinned tools were restored temporarily; no persistent installs or dependency changes.
+
+Moved from `new/` to `review/` for independent review. Not merged or deployed.
