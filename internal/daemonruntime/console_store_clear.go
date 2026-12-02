@@ -38,7 +38,7 @@ func (s *ConsoleFileStore) ClearTopic(id string) (TopicInfo, error) {
 	if !ok || topicDeleted(topic) {
 		return TopicInfo{}, ErrTopicNotFound
 	}
-	// The Console restores the topic's profile from its latest model turn or reset. Keep
+	// The Console restores the topic's profile from its latest model turn or selection command. Keep
 	// that choice available even while the next generation has no turns.
 	topic.LastLLMProfile = s.currentTopicLLMProfileLocked(topic)
 	topic.Generation++
@@ -83,8 +83,8 @@ func (s *ConsoleFileStore) currentTopicLLMProfileLocked(topic TopicInfo) string 
 	return topic.LastLLMProfile
 }
 
-// Commands that reach the model follow the same profile rules as a regular turn. Keep
-// this in step with lastUsedChatLLMProfile in the Console, including for old task records.
+// Commands that reach the model follow the same profile rules as a regular turn.
+// Confirmed /models selections also apply before the next turn.
 func consoleTaskLLMProfile(task TaskInfo) (string, bool) {
 	if task.SteerTargetTaskID != "" || task.SteerRejected {
 		return "", false
@@ -105,8 +105,20 @@ func consoleTaskLLMProfile(task TaskInfo) (string, bool) {
 			return "", false
 		}
 		command, handled, err := llmselect.ParseCommand(task.Task)
+		if !handled || err != nil {
+			return "", false
+		}
 		firstLine, _, _ := strings.Cut(chathistory.TaskResultOutput(task.Result), "\n")
-		return llmutil.RouteProfileDefault, handled && err == nil && command.Action == llmselect.CommandReset && firstLine == llmselect.ResetTextHeading
+		switch command.Action {
+		case llmselect.CommandReset:
+			return llmutil.RouteProfileDefault, firstLine == llmselect.ResetTextHeading
+		case llmselect.CommandSet:
+			// Older completed tasks only recorded the rendered command result.
+			legacySuccess := task.LLMProfile == "" && strings.HasPrefix(firstLine, llmselect.SetTextPrefix+command.ProfileName+" | inference_provider=")
+			return command.ProfileName, task.LLMProfile == command.ProfileName || legacySuccess
+		default:
+			return "", false
+		}
 	case "/help", "/skills", "/workspace", "/stop":
 		// File attachments bypass the synthetic command handlers.
 		return task.LLMProfile, len(task.FileReferences) > 0

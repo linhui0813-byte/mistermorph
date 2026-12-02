@@ -101,6 +101,38 @@ func TestClearTopicKeepsRetainedTasksAndSurvivesReplay(t *testing.T) {
 	}
 }
 
+func TestConsoleTaskModelSetSelection(t *testing.T) {
+	successOutput := llmselect.RenderSetText(llmselect.ProfileInfo{Name: "Named"})
+	for _, tt := range []struct {
+		name    string
+		output  string
+		profile string
+		started bool
+		want    bool
+	}{
+		{name: "journaled selection", profile: "Named", want: true},
+		{name: "legacy success", output: successOutput, want: true},
+		{name: "legacy failure", output: "error: unknown profile"},
+		{name: "case mismatch", output: llmselect.RenderSetText(llmselect.ProfileInfo{Name: "named"})},
+		{name: "model output", output: successOutput, started: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			task := TaskInfo{
+				Task: "/MoDeLs@Console SET Named", Status: TaskDone, LLMProfile: tt.profile,
+				Result: map[string]any{"final": map[string]any{"output": tt.output}},
+			}
+			if tt.started {
+				now := time.Now()
+				task.StartedAt = &now
+			}
+			profile, selected := consoleTaskLLMProfile(task)
+			if selected != tt.want || (selected && profile != "Named") {
+				t.Fatalf("selection = (%q, %v), want selected = %v", profile, selected, tt.want)
+			}
+		})
+	}
+}
+
 func TestClearedTopicRecoversLegacyResetProfile(t *testing.T) {
 	for _, inheritedTurn := range []bool{false, true} {
 		name := "confirmed reset"

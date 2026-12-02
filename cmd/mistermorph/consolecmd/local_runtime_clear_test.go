@@ -30,6 +30,15 @@ import (
 )
 
 func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
+	testConsoleModelSelectionSurvivesClearAndReplay(t, false)
+}
+
+func TestConsoleConfirmedModelSetSurvivesClearAndReplay(t *testing.T) {
+	testConsoleModelSelectionSurvivesClearAndReplay(t, true)
+}
+
+func testConsoleModelSelectionSurvivesClearAndReplay(t *testing.T, setAfterReset bool) {
+	t.Helper()
 	f := newEditRuntimeFixture(t)
 	selection := llmselect.ProcessStore()
 	previous := selection.Get()
@@ -42,6 +51,7 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 			"automatic": {Model: "automatic-model"},
 			"chosen":    {Model: "chosen-model"},
 			"other":     {Model: "other-model"},
+			"Named":     {Model: "named-model"},
 		},
 	}
 	generation.commonDeps.ResolveLLMRoute = func(purpose string) (llmutil.ResolvedRoute, error) {
@@ -132,12 +142,26 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 	if reset.Status != daemonruntime.TaskDone || reset.ModelProfileReset == nil || !*reset.ModelProfileReset {
 		t.Fatalf("reset = %+v", reset)
 	}
-	post(daemonruntime.SubmitTaskRequest{Task: "/models list", TopicGeneration: &zero})
+	wantProfile, wantRoute, wantModel := llmutil.RouteProfileDefault, "automatic", "automatic-model"
+	if setAfterReset {
+		set := post(daemonruntime.SubmitTaskRequest{Task: "/MoDeLs@Console SET Named", TopicGeneration: &zero})
+		if set.Status != daemonruntime.TaskDone || set.TopicID != f.topicID || set.TopicGeneration != zero ||
+			set.ModelProfileSet != "Named" || selection.Get().ManualProfile != "Named" {
+			t.Fatalf("set = %+v, selection = %+v", set, selection.Get())
+		}
+		wantProfile, wantRoute, wantModel = "Named", "Named", "named-model"
+	}
+	for _, command := range []string{"/models set missing", "/models set Named extra", "/models list"} {
+		response := post(daemonruntime.SubmitTaskRequest{Task: command, TopicGeneration: &zero})
+		if response.ModelProfileSet != "" {
+			t.Fatalf("%s reported a named selection: %+v", command, response)
+		}
+	}
 	replay()
-	resetProfile := profile(0)
+	savedProfile := profile(0)
 	var cleared daemonruntime.TopicInfo
 	request(http.MethodPost, "/topics/"+f.topicID+"/clear", "", &cleared)
-	if cleared.Generation != 1 || cleared.LastLLMProfile != resetProfile {
+	if cleared.Generation != 1 || cleared.LastLLMProfile != savedProfile {
 		t.Fatalf("clear = %+v", cleared)
 	}
 	replay()
@@ -150,18 +174,18 @@ func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
 		Task: "First turn after clear", TopicGeneration: &cleared.Generation, LLMProfile: profile(1),
 	})
 	job := take(next.ID)
-	if job.TopicGeneration != 1 || job.Model != "automatic-model" {
-		t.Fatalf("first turn admitted in generation %d using %q, want generation 1 and automatic-model", job.TopicGeneration, job.Model)
+	if job.TopicGeneration != 1 || job.Model != wantModel {
+		t.Fatalf("first turn admitted in generation %d using %q, want generation 1 and %s", job.TopicGeneration, job.Model, wantModel)
 	}
-	if job.Route == nil || job.Route.Profile != "automatic" || job.Route.ClientConfig.Model != "automatic-model" {
-		t.Fatal("first turn did not carry the configured automatic route")
+	if job.Route == nil || job.Route.Profile != wantRoute || job.Route.ClientConfig.Model != wantModel {
+		t.Fatalf("first turn route = %+v, want %q", job.Route, wantRoute)
 	}
 	unselected := post(daemonruntime.SubmitTaskRequest{TopicID: other.ID, Task: "Use the inherited selection"})
 	if job := take(unselected.ID); job.Model != "other-model" {
 		t.Fatalf("unselected turn used %q, want other-model", job.Model)
 	}
-	if resetProfile != llmutil.RouteProfileDefault {
-		t.Fatalf("reset profile = %q, want explicit Default", resetProfile)
+	if savedProfile != wantProfile {
+		t.Fatalf("saved profile = %q, want %q", savedProfile, wantProfile)
 	}
 }
 
@@ -265,10 +289,12 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 		t.Fatalf("clear = %+v, err = %v, old lease = %v", topic, err, lease.Context.Err())
 	}
 	zero := uint64(0)
-	if _, err := rt.submitTask(ctx, daemonruntime.SubmitTaskRequest{
-		Task: "/models reset", TopicID: old.TopicID, TopicGeneration: &zero,
-	}); err == nil || !strings.Contains(err.Error(), "cleared") {
-		t.Fatalf("stale command admission = %v", err)
+	for _, command := range []string{"/models reset", "/models set Named"} {
+		if _, err := rt.submitTask(ctx, daemonruntime.SubmitTaskRequest{
+			Task: command, TopicID: old.TopicID, TopicGeneration: &zero,
+		}); err == nil || !strings.Contains(err.Error(), "cleared") {
+			t.Fatalf("stale %s admission = %v", command, err)
+		}
 	}
 	if err := rt.store.Update(old.TaskID, func(info *daemonruntime.TaskInfo) {
 		info.Status = daemonruntime.TaskDone

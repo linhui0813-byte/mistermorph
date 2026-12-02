@@ -2403,13 +2403,22 @@ func (r *consoleLocalRuntime) handleConsoleRuntimeCommand(generation *consoleLoc
 	if normalizedCmd == "/workspace" {
 		workspaceDir = ""
 	}
-	resp, submitErr := r.submitSyntheticTask(generation, task, output, "", timeout, topicID, strings.TrimSpace(req.TopicTitle), workspaceDir, trigger)
-	if normalizedCmd == "/models" && submitErr == nil {
+	var setProfile string
+	var resetSucceeded *bool
+	if normalizedCmd == "/models" {
 		command, _, parseErr := llmselect.ParseCommand(task)
 		if parseErr == nil && command.Action == llmselect.CommandReset {
 			succeeded := err == nil
-			resp.ModelProfileReset = &succeeded
+			resetSucceeded = &succeeded
 		}
+		if parseErr == nil && err == nil && command.Action == llmselect.CommandSet {
+			setProfile = command.ProfileName
+		}
+	}
+	resp, submitErr := r.submitSyntheticTask(generation, task, output, setProfile, timeout, topicID, strings.TrimSpace(req.TopicTitle), workspaceDir, trigger)
+	if submitErr == nil {
+		resp.ModelProfileReset = resetSucceeded
+		resp.ModelProfileSet = setProfile
 	}
 	return resp, true, submitErr
 }
@@ -2474,18 +2483,17 @@ func nonEmptyStrings(items []string) []string {
 	return out
 }
 
-func (r *consoleLocalRuntime) submitSyntheticTask(generation *consoleLocalRuntimeGeneration, task string, output string, steerTargetTaskID string, timeout time.Duration, topicID string, topicTitle string, workspaceDir string, trigger daemonruntime.TaskTrigger) (daemonruntime.SubmitTaskResponse, error) {
+func (r *consoleLocalRuntime) submitSyntheticTask(generation *consoleLocalRuntimeGeneration, task string, output string, setProfile string, timeout time.Duration, topicID string, topicTitle string, workspaceDir string, trigger daemonruntime.TaskTrigger) (daemonruntime.SubmitTaskResponse, error) {
 	job, _, err := r.acceptTask(generation, task, "", "", timeout, topicID, topicTitle, workspaceDir, nil, trigger)
 	if err != nil {
 		return daemonruntime.SubmitTaskResponse{}, err
 	}
-	steerTargetTaskID = strings.TrimSpace(steerTargetTaskID)
 	finishedAt := time.Now().UTC()
 	if err := r.taskStateUpdater().Update(job.TaskID, func(info *daemonruntime.TaskInfo) {
 		info.Status = daemonruntime.TaskDone
 		info.Error = ""
 		info.FinishedAt = &finishedAt
-		info.SteerTargetTaskID = steerTargetTaskID
+		info.LLMProfile = setProfile
 		info.Result = map[string]any{
 			"final": map[string]any{
 				"output": strings.TrimSpace(output),
@@ -2495,11 +2503,10 @@ func (r *consoleLocalRuntime) submitSyntheticTask(generation *consoleLocalRuntim
 		return daemonruntime.SubmitTaskResponse{}, err
 	}
 	return daemonruntime.SubmitTaskResponse{
-		ID:                job.TaskID,
-		Status:            daemonruntime.TaskDone,
-		TopicID:           job.TopicID,
-		TopicGeneration:   job.TopicGeneration,
-		SteerTargetTaskID: steerTargetTaskID,
+		ID:              job.TaskID,
+		Status:          daemonruntime.TaskDone,
+		TopicID:         job.TopicID,
+		TopicGeneration: job.TopicGeneration,
 	}, nil
 }
 

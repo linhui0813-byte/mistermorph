@@ -93,10 +93,10 @@ export function historyChatLLMProfile(history) {
   return lastUsedChatLLMProfile(history?.items, history?.last_llm_profile);
 }
 
-export function resolveAvailableChatLLMProfile(rawProfile, profiles) {
+export function resolveAvailableChatLLMProfile(rawProfile, profiles, catalogReady = Array.isArray(profiles)) {
   const profile = text(rawProfile);
-  if (!profile || profile === DEFAULT_CHAT_LLM_PROFILE) {
+  if (!profile || profile === DEFAULT_CHAT_LLM_PROFILE || (Array.isArray(profiles) && profiles.some((item) => text(item?.name) === profile))) {
     return profile;
   }
-  return Array.isArray(profiles) && profiles.some((item) => text(item?.name) === profile) ? profile : "";
+  return catalogReady ? DEFAULT_CHAT_LLM_PROFILE : undefined;
 }

@@ -79,7 +79,12 @@ test("resolveAvailableChatLLMProfile falls back only when a named profile is una
   ]);
 
   assert.equal(resolveAvailableChatLLMProfile(" quality ", profiles), "quality");
-  assert.equal(resolveAvailableChatLLMProfile("deleted", profiles), "");
+  assert.equal(resolveAvailableChatLLMProfile("deleted", profiles), "default");
+  assert.equal(resolveAvailableChatLLMProfile("deleted", []), "default");
+  assert.equal(resolveAvailableChatLLMProfile("deleted", profiles, false), undefined);
+  assert.equal(resolveAvailableChatLLMProfile("deleted", undefined), undefined);
+  assert.equal(resolveAvailableChatLLMProfile("default", undefined), "default");
+  assert.equal(resolveAvailableChatLLMProfile("", undefined), "");
   assert.equal(resolveAvailableChatLLMProfile("", profiles), "");
 });
 

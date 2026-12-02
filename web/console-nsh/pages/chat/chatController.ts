@@ -594,7 +594,7 @@ export function createChatController() {
   const composerLLMProfiles = signal<any[]>([]);
   const composerTopicLLMProfile = signal("");
   const composerLLMProfile = signal("");
-  type ComposerProfileSelection = { scope: string; value: string; resetGeneration?: number };
+  type ComposerProfileSelection = { scope: string; value: string; commandGeneration?: number };
   let composerProfileSelection: ComposerProfileSelection | null = null;
   let composerLLMProfilesReady = false;
   let composerLLMProfilesError = "";
@@ -1606,7 +1606,7 @@ export function createChatController() {
     const profile = composerProfileSelection?.scope === historyScope()
       ? composerProfileSelection.value
       : untracked(composerTopicLLMProfile);
-    composerLLMProfile.set(resolveAvailableChatLLMProfile(profile, untracked(composerLLMProfiles)));
+    composerLLMProfile.set(resolveAvailableChatLLMProfile(profile, untracked(composerLLMProfiles), composerLLMProfilesReady) ?? "");
   }
 
   function applyComposerTopicLLMProfile(raw: string) {
@@ -3194,9 +3194,9 @@ export function createChatController() {
   // A newly opened topic waits for authoritative history before restoring its profile.
   let historyProfileScope = "";
   let pendingHistoryProfile: { scope: string; value?: string } | null = null;
-  let historyProfileResetVersion = 0;
-  type PendingModelReset = { generation: number; legacy: boolean; selection: ComposerProfileSelection | null };
-  const pendingModelResets = new Map<string, PendingModelReset>();
+  let historyProfileCommandVersion = 0;
+  type PendingModelSelection = { generation: number; legacy: boolean; profile: string; selection: ComposerProfileSelection | null };
+  const pendingModelSelections = new Map<string, PendingModelSelection>();
 
   type TaskHistoryUpdate = { generation: number; apply: () => void; resolve: () => void; reject: (error: unknown) => void };
   let taskHistoryBatch: { poll: number; updates: TaskHistoryUpdate[] } | null = null;
@@ -3260,15 +3260,15 @@ export function createChatController() {
     const previous = historyGenerations.get(scope) ?? 0;
     if (value < previous) return -1;
     historyGenerations.set(scope, value);
-    const reset = pendingModelResets.get(scope);
-    if (reset && reset.generation < value) pendingModelResets.delete(scope);
+    const choice = pendingModelSelections.get(scope);
+    if (choice && choice.generation < value) pendingModelSelections.delete(scope);
     if (scope === historyScope()) generationAwareHistoryScope.set(scope);
     if (value === previous) return 0;
     invalidateResource(resourceKey("chat", "history", endpointRef, `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(topicID)}`));
     if (scope === historyScope()) {
       historyProfileScope = scope;
       pendingHistoryProfile = { scope };
-      if (composerProfileSelection?.scope === scope && composerProfileSelection.resetGeneration !== undefined) {
+      if (composerProfileSelection?.scope === scope && composerProfileSelection.commandGeneration !== undefined) {
         composerProfileSelection = null;
       }
       historyLoadVersion += 1;
@@ -3336,43 +3336,43 @@ export function createChatController() {
     return false;
   }
 
-  function modelResetHistoryGeneration(reset: PendingModelReset, history: any) {
+  function modelSelectionHistoryGeneration(choice: PendingModelSelection, history: any) {
     if (!Array.isArray(history?.items)) return undefined;
     const generation = history.topic_generation;
     if (Number.isSafeInteger(generation) && generation >= 0) return generation;
-    return reset.legacy && generation === undefined ? 0 : undefined;
+    return choice.legacy && generation === undefined ? 0 : undefined;
   }
 
-  function confirmModelReset(scope: string, reset: PendingModelReset) {
-    if (scope !== historyScope() || reset !== pendingModelResets.get(scope) ||
-        (historyGenerations.get(scope) ?? 0) !== reset.generation) return;
-    pendingModelResets.delete(scope);
-    if (pendingHistoryProfile?.scope === scope) pendingHistoryProfile = null;
-    historyProfileResetVersion += 1;
-    // Ignore pre-reset history/catalog results. A manual choice made after submission still wins.
-    if (composerProfileSelection === reset.selection || composerProfileSelection?.scope !== scope) {
-      composerProfileSelection = { scope, value: DEFAULT_CHAT_LLM_PROFILE, resetGeneration: reset.generation };
+  function confirmModelSelection(scope: string, choice: PendingModelSelection) {
+    if (scope !== historyScope() || choice !== pendingModelSelections.get(scope) ||
+        (historyGenerations.get(scope) ?? 0) !== choice.generation) return;
+    pendingModelSelections.delete(scope);
+    historyProfileCommandVersion += 1;
+    // Ignore history reads started before this confirmation. A later manual choice still wins.
+    if (composerProfileSelection === choice.selection || composerProfileSelection?.scope !== scope) {
+      composerProfileSelection = { scope, value: choice.profile, commandGeneration: choice.generation };
     }
-    applyComposerTopicLLMProfile(DEFAULT_CHAT_LLM_PROFILE);
+    pendingHistoryProfile = { scope, value: choice.profile };
+    resolvePendingHistoryProfile(scope);
   }
 
-  async function waitForModelReset(endpointRef: string, topicID: string, scope: string) {
-    const reset = pendingModelResets.get(scope);
-    if (!reset) return true;
+  async function waitForModelSelection(endpointRef: string, topicID: string, scope: string) {
+    const choice = pendingModelSelections.get(scope);
+    if (!choice) return true;
     // Start a fresh read. A shared history request may have started before the command was admitted.
     const history = await readTopicHistory(endpointRef, topicID).catch(() => null);
     if (!viewActive || scope !== historyScope()) return false;
-    if (pendingModelResets.get(scope) === reset) {
-      const generation = modelResetHistoryGeneration(reset, history);
+    if (pendingModelSelections.get(scope) === choice) {
+      const generation = modelSelectionHistoryGeneration(choice, history);
       const change = observeHistoryGeneration(endpointRef, topicID, history?.topic_generation);
-      if (generation === reset.generation && change >= 0) confirmModelReset(scope, reset);
+      if (generation === choice.generation && change >= 0) confirmModelSelection(scope, choice);
       // A clear makes the saved profile authoritative again.
-      if (change > 0 && pendingModelResets.get(scope) !== reset) {
+      if (change > 0 && pendingModelSelections.get(scope) !== choice) {
         reconcileHistoryProfile(scope, history);
         void refreshHistory({ reconnect: true });
       }
     }
-    if (!pendingModelResets.has(scope)) return true;
+    if (!pendingModelSelections.has(scope)) return true;
     err.set(t("msg_load_failed"));
     return false;
   }
@@ -3416,8 +3416,8 @@ export function createChatController() {
     requireInitialHistoryProfile(scope);
     const openingScope = untracked(historyItemsScope) !== scope;
     const usesTopics = untracked(consoleTopicsEnabled);
-    let profileResetVersion = historyProfileResetVersion;
-    const canRestoreProfile = () => profileResetVersion === historyProfileResetVersion;
+    let profileCommandVersion = historyProfileCommandVersion;
+    const canRestoreProfile = () => profileCommandVersion === historyProfileCommandVersion;
     clearPollTimers();
     clearStreamSockets();
     if (!options.keepError) err.set("");
@@ -3496,7 +3496,7 @@ export function createChatController() {
       }
       const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
       if (change < 0) return true;
-      if (change > 0) profileResetVersion = historyProfileResetVersion;
+      if (change > 0) profileCommandVersion = historyProfileCommandVersion;
       version = historyLoadVersion;
       keepHistoryAnswer(key, data);
       show(data, true);
@@ -3545,7 +3545,7 @@ export function createChatController() {
     if (!path) return;
     const scope = historyScope();
     const version = historyLoadVersion;
-    const profileResetVersion = historyProfileResetVersion;
+    const profileCommandVersion = historyProfileCommandVersion;
     const key = resourceKey("chat", "history", endpointRef, path);
     const sends = historySends;
     let data: any;
@@ -3560,7 +3560,7 @@ export function createChatController() {
     if (!viewActive || version !== historyLoadVersion || scope !== historyScope()) return;
     const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
     if (change < 0) return;
-    const reconciledProfile = (change > 0 || profileResetVersion === historyProfileResetVersion) && reconcileHistoryProfile(scope, data);
+    const reconciledProfile = (change > 0 || profileCommandVersion === historyProfileCommandVersion) && reconcileHistoryProfile(scope, data);
     if (reconciledProfile) historyLoadError.set(null);
     // An authoritative clear takes precedence over a concurrent send or pagination. An ordinary
     // refresh must still leave an optimistic send and the older page it was merging alone.
@@ -4182,18 +4182,21 @@ export function createChatController() {
     const topicID = usesTopics && !untracked(creatingTopic) ? normalizeTopicID(untracked(selectedTopicID)) : "";
     requireInitialHistoryProfile(scope);
     // The runtime handles this command without a model when it has no attached files.
-    const modelReset = usesTopics && (direct || untracked(composerFiles).length === 0) &&
-      /^\/models(?:@\S*)?\s+reset$/iu.test(task);
+    const modelCommand = usesTopics && (direct || untracked(composerFiles).length === 0);
+    const modelReset = modelCommand && /^\/models(?:@\S*)?\s+reset$/iu.test(task);
+    const setProfile = modelCommand ? /^\/models(?:@\S*)?\s+set\s+(\S+)$/iu.exec(task)?.[1] : undefined;
+    const changesModelSelection = modelReset || Boolean(setProfile);
     const draftIsCurrent = () => !untracked(sending) && (direct || draftText === untracked(taskInput));
     if (!modelReset) {
-      if (pendingModelResets.has(scope) &&
-          (!(await waitForModelReset(endpointRef, topicID, scope)) || !draftIsCurrent())) return false;
+      if (pendingModelSelections.has(scope) &&
+          (!(await waitForModelSelection(endpointRef, topicID, scope)) || !draftIsCurrent())) return false;
       if (pendingHistoryProfile?.scope === scope &&
           (!(await waitForHistoryProfile(scope)) || !draftIsCurrent())) return false;
-      if (pendingModelResets.has(scope)) return false;
+      if (pendingModelSelections.has(scope)) return false;
     }
     let taskScope = scope;
-    let generation = options.expectedTopicGeneration ?? historyGenerations.get(scope);
+    const requestedGeneration = options.expectedTopicGeneration ?? historyGenerations.get(scope);
+    let generation = requestedGeneration;
     const resetWithoutGeneration = modelReset && generation === undefined;
     const sameGeneration = () => (historyGenerations.get(taskScope) ?? 0) === (generation ?? 0);
     if (options.expectedTopicGeneration !== undefined && !sameGeneration()) return false;
@@ -4206,8 +4209,8 @@ export function createChatController() {
     const submittedScope = untracked(composerDraftScope);
     let accepted = false;
     let acceptedTopicID = "";
-    const resetSelection = modelReset ? composerProfileSelection : null;
-    const llmProfile = modelReset ? "" : String(untracked(composerLLMProfile) || "").trim();
+    const selectionAtSubmit = changesModelSelection ? composerProfileSelection : null;
+    const llmProfile = changesModelSelection ? "" : String(untracked(composerLLMProfile) || "").trim();
     const pendingWorkspace = String(untracked(pendingWorkspaceDir) || "").trim();
     const { requestBody, submittedFiles, fileReferences } = buildComposerSubmission({
       task,
@@ -4284,14 +4287,21 @@ export function createChatController() {
       accepted = true;
       acceptedTopicID = submittedTopicID;
       if (ownClaim !== sendingClaim) return true;
-      let reset: PendingModelReset | undefined;
-      if (modelReset && submitted?.model_profile_reset !== false && generation !== undefined && (historyGenerations.get(taskScope) ?? 0) <= generation) {
-        reset = {
+      const confirmedReset = modelReset && submitted?.model_profile_reset !== false;
+      const confirmedSet = setProfile && submitted?.model_profile_set === setProfile && status === "done" &&
+        Number.isSafeInteger(submitted?.topic_generation) && submitted.topic_generation >= 0;
+      const confirmedProfile = confirmedReset ? DEFAULT_CHAT_LLM_PROFILE : confirmedSet ? setProfile : undefined;
+      let modelSelection: PendingModelSelection | undefined;
+      if (confirmedProfile && (!topicID || topicID === submittedTopicID) && generation !== undefined &&
+          (requestedGeneration === undefined || requestedGeneration === generation) &&
+          (historyGenerations.get(taskScope) ?? 0) <= generation) {
+        modelSelection = {
           generation,
           legacy: resetWithoutGeneration && submitted?.topic_generation === undefined,
-          selection: resetSelection,
+          profile: confirmedProfile,
+          selection: selectionAtSubmit,
         };
-        pendingModelResets.set(taskScope, reset);
+        pendingModelSelections.set(taskScope, modelSelection);
       }
       if (!direct) {
         clearChatDraft(submittedScope.endpointRef, submittedScope.topicID);
@@ -4307,22 +4317,22 @@ export function createChatController() {
       if (!stillHere()) return true;
       let currentHistory: any;
       let needsHistory = usesTopics && !sameGeneration();
-      if (usesTopics && (reset || (!needsHistory &&
+      if (usesTopics && (modelSelection || (!needsHistory &&
           (submitted?.topic_generation !== undefined || historyGenerations.has(taskScope))))) {
         // A send response describes admission, so its generation can be obsolete on arrival.
         // This read starts after that response, even for a topic the send just created.
         try {
           currentHistory = await readTopicHistory(endpointRef, submittedTopicID, resetWithoutGeneration ? 1 : CHAT_HISTORY_LIMIT);
-          const currentGeneration = reset ? modelResetHistoryGeneration(reset, currentHistory) : currentHistory?.topic_generation;
+          const currentGeneration = modelSelection ? modelSelectionHistoryGeneration(modelSelection, currentHistory) : currentHistory?.topic_generation;
           needsHistory = currentGeneration !== generation;
-          if (reset && !needsHistory && stillHere()) observeHistoryGeneration(endpointRef, submittedTopicID, currentHistory?.topic_generation);
+          if (modelSelection && !needsHistory && stillHere()) observeHistoryGeneration(endpointRef, submittedTopicID, currentHistory?.topic_generation);
         } catch {
           needsHistory = true;
         }
       }
       if (!stillHere()) return true;
       needsHistory ||= usesTopics && !sameGeneration();
-      const resetConfirmed = needsHistory ? undefined : reset;
+      const selectionConfirmed = needsHistory ? undefined : modelSelection;
       needsHistory ||= resetWithoutGeneration && !untracked(chatHistoryItems).some((item) => item.id === agentHistoryID);
       release();
       if (!options.keyboardDismissed && !direct) focusComposerOnDesktop();
@@ -4331,7 +4341,7 @@ export function createChatController() {
       if (needsHistory) {
         replaceHistoryItems([emptyHistoryItem()]);
       } else {
-        if (!modelReset && !steerTargetTaskID && submitted?.steer_rejected !== true) applyComposerTopicLLMProfile(llmProfile);
+        if (!changesModelSelection && !steerTargetTaskID && submitted?.steer_rejected !== true) applyComposerTopicLLMProfile(llmProfile);
         patchHistoryItem(userHistoryID, { taskId: taskID, files: normalizeHistoryFileReferences(fileReferences), endpointRef, topicID: submittedTopicID });
         const existing = untracked(chatHistoryItems).find((item) => item.id === agentHistoryID) || null;
         // A steered message's own task holds the reply to it, written while the steered task runs.
@@ -4358,7 +4368,7 @@ export function createChatController() {
           selectedTopicID.set(topicID);
           // The thread on screen is this topic's: its first exchange.
           if (!needsHistory) historyItemsScope.set(historyScope());
-          if (resetConfirmed) confirmModelReset(taskScope, resetConfirmed);
+          if (selectionConfirmed) confirmModelSelection(taskScope, selectionConfirmed);
         });
         if (needsHistory) {
           // Reopen against a fresh page, including when the validation read was unavailable.
@@ -4622,11 +4632,11 @@ export function createChatController() {
     // The edit still belongs to the conversation on screen (the user may leave while it is sent).
     const current = () => viewActive && untracked(messageEdit) === edit && historyScope() === scope;
     const editIsCurrent = () => current() && !untracked(sending) && text === String(untracked(taskInput) || "").trim();
-    if (pendingModelResets.has(scope) &&
-        (!(await waitForModelReset(endpointRef, edit.topicID, scope)) || !editIsCurrent())) return;
+    if (pendingModelSelections.has(scope) &&
+        (!(await waitForModelSelection(endpointRef, edit.topicID, scope)) || !editIsCurrent())) return;
     if (pendingHistoryProfile?.scope === scope &&
         (!(await waitForHistoryProfile(scope)) || !editIsCurrent())) return;
-    if (pendingModelResets.has(scope)) return;
+    if (pendingModelSelections.has(scope)) return;
     const llmProfile = String(untracked(composerLLMProfile) || "").trim();
     let release = () => {};
     batch(() => {

@@ -69,8 +69,8 @@ async function send(app: App, text: string) {
   await app.press(SEND);
 }
 
-async function selectProfile(app: App, profile: string) {
-  await app.press("label:LLM profile: chosen");
+async function selectProfile(app: App, profile: string, current = "chosen") {
+  await app.press(`label:LLM profile: ${current}`);
   await app.press(`text:${profile}`);
   await app.waitFor(`label:LLM profile: ${profile}`);
 }
@@ -748,9 +748,20 @@ for (const items of [[], [{ name: "new-profile", model: "new-model" }]]) {
     await app.waitFor("Fresh reply");
     expect(r.sends).toHaveLength(1);
     expect(r.sends[0].json).toMatchObject({ task: "Use Default for the missing profile", topic_id: "studio", topic_generation: 1 });
-    expect(r.sends[0].json.llm_profile).toBe(undefined);
+    expect(r.sends[0].json.llm_profile).toBe("default");
   });
 }
+
+test("an empty saved selection leaves the task profile unspecified", async () => {
+  const r = runtime();
+  r.setSavedProfile("");
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+  const { app } = await openConsole({ location: CHAT, api: r.api });
+  await app.waitFor(EMPTY);
+  await send(app, "Inherit the runtime selection");
+  await app.waitFor("Fresh reply");
+  expect(r.sends[0].json.llm_profile).toBe(undefined);
+});
 
 test("/models reset sends while profile resolution is pending and a late catalog cannot restore the saved profile", async () => {
   const r = runtime();
@@ -804,6 +815,133 @@ for (const failed of [false, true]) {
     expect(r.sends).toHaveLength(2);
     expect(r.sends[1].json).toMatchObject({ task: "First message after reset and clear", topic_id: "studio", topic_generation: 1 });
     expect(r.sends[1].json.llm_profile).toBe(failed ? "chosen" : "default");
+  });
+}
+
+function runtimeWithModelSet() {
+  const r = runtime();
+  r.setSavedProfile("default");
+  const history = r.api["GET /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+  const submit = r.api["POST /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+  r.api["GET /proxy:/tasks"] = (request) => {
+    const page = history(request);
+    const body = page.body as { last_llm_profile?: string };
+    return { ...page, body: { ...body, current_llm_profile: body.last_llm_profile } };
+  };
+  r.api["GET /proxy:/llm/profiles"] = { body: { items: [
+    { name: "Named", model: "named-model" }, { name: "new-profile", model: "new-model" },
+  ] } };
+  let setResult: ReturnType<typeof turn> | undefined;
+  r.api["GET /proxy:/tasks/set"] = () => ({ body: setResult });
+  r.api["POST /proxy:/tasks"] = (request) => {
+    const command = String(request.json.task);
+    if (!/^\/models(?:@\S*)?\s+set\s/i.test(command)) return submit(request);
+    const succeeded = command.endsWith(" Named");
+    const output = succeeded ? "Named selection confirmed" : "error: unknown profile";
+    const result = turn("set", command, output, 3, {
+      topic_generation: r.generation(), llm_profile: succeeded ? "Named" : undefined,
+    });
+    r.sends.push(request);
+    r.add(result);
+    setResult = result;
+    if (succeeded) r.setSavedProfile("Named");
+    return { body: { ...result, model_profile_set: succeeded ? "Named" : undefined } };
+  };
+  return r;
+}
+
+for (const afterClear of [false, true]) {
+  test(`a confirmed /models set supersedes reset ${afterClear ? "after clear and reopen" : "in the open composer"}`, async () => {
+    const r = runtimeWithModelSet();
+    const { app } = await openConsole({ location: CHAT, api: r.api });
+    await app.waitFor("label:LLM profile: Default");
+    if (!afterClear) await selectProfile(app, "new-profile", "Default");
+    await send(app, "/MoDeLs@Console SET Named");
+    await app.waitFor("Named selection confirmed");
+    expect(r.sends[0].json).toMatchObject({ topic_id: "studio", topic_generation: 0 });
+    let sender = app;
+    if (afterClear) {
+      await send(app, "/clear");
+      await app.waitFor(EMPTY);
+      sender = (await openConsole({ location: CHAT, api: r.api })).app;
+      await sender.waitFor(EMPTY);
+    }
+    await send(sender, "Use the confirmed named profile");
+    await sender.waitFor("Fresh reply");
+    expect(r.sends[1].json).toMatchObject({
+      topic_id: "studio", topic_generation: afterClear ? 1 : 0, llm_profile: "Named",
+    });
+  });
+}
+
+test("a manual pick made before /models set is confirmed wins over the late confirmation", async () => {
+  const r = runtimeWithModelSet();
+  const history = r.api["GET /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+  const read = historyRead("studio");
+  let refused = false;
+  const { app } = await openConsole({ location: CHAT, clearTopicSockets: true, api: {
+    ...r.api,
+    "GET /proxy:/tasks": (request) => {
+      if (r.sends.length === 1 && request.uri === read.slice(4)) {
+        if (!refused) {
+          refused = true;
+          return { status: 503, body: { error: "Topic history unavailable" } };
+        }
+        const page = history(request);
+        return { ...page, body: { ...(page.body as object), current_llm_profile: "default" } };
+      }
+      return history(request);
+    },
+  } });
+  await app.waitFor("label:LLM profile: Default");
+  await send(app, "/models set Named");
+  await app.waitFor("Named selection confirmed");
+  expect(refused).toBe(true);
+  await selectProfile(app, "new-profile", "Default");
+
+  await app.host.send("morph.fixture.hold-response", read);
+  await send(app, "Keep the newer manual choice");
+  await responseHeld(app, read);
+  expect(r.sends).toHaveLength(1);
+  await app.host.send("morph.fixture.release-response", read);
+  await app.waitFor("Fresh reply");
+  expect(r.sends[1].json).toMatchObject({ topic_id: "studio", topic_generation: 0, llm_profile: "new-profile" });
+});
+
+test("a failed /models set leaves Default selected", async () => {
+  const r = runtimeWithModelSet();
+  const { app } = await openConsole({ location: CHAT, api: r.api });
+  await app.waitFor("label:LLM profile: Default");
+  await send(app, "/models set Missing");
+  await app.waitFor("text:error: unknown profile");
+  await send(app, "Keep the previous selection");
+  await app.waitFor("Fresh reply");
+  expect(r.sends[1].json).toMatchObject({ topic_id: "studio", topic_generation: 0, llm_profile: "default" });
+});
+
+for (const notified of [true, false]) {
+  test(`a held /models set stays archived ${notified ? "after a clear notification" : "when that notification is missed"}`, async () => {
+    const r = runtimeWithModelSet();
+    const { app } = await openConsole({ location: CHAT, api: r.api, clearTopicSockets: true });
+    await app.waitFor("label:LLM profile: Default");
+    await socketReady(app, NOTIFICATIONS);
+    const post = "POST /tasks";
+    await app.host.send("morph.fixture.hold-response", post);
+    await send(app, "/models set Named");
+    await responseHeld(app, post);
+    r.setSavedProfile("new-profile");
+    (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+    if (notified) {
+      await clearFrame(app, r.generation());
+      await app.waitFor(EMPTY);
+    }
+    await app.host.send("morph.fixture.release-response", post);
+    await app.waitFor(EMPTY);
+    await app.waitFor("label:LLM profile: new-profile");
+    expect(app.shows("Named selection confirmed")).toBe(false);
+    await send(app, "Use the newer generation's profile");
+    await app.waitFor("Fresh reply");
+    expect(r.sends[1].json).toMatchObject({ topic_id: "studio", topic_generation: 1, llm_profile: "new-profile" });
   });
 }
 

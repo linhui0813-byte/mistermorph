@@ -50,6 +50,8 @@ type SubmitTaskResponse struct {
 	SteerRejected     bool       `json:"steer_rejected,omitempty"`
 	// ModelProfileReset reports the outcome of an attachment-free /models reset command.
 	ModelProfileReset *bool `json:"model_profile_reset,omitempty"`
+	// ModelProfileSet is the confirmed choice of an attachment-free /models set command.
+	ModelProfileSet string `json:"model_profile_set,omitempty"`
 	// For a message sent to a child (SubmitTaskRequest.SteerTargetChildID): ID is the running
 	// task's, SteerTargetChildID the child's worker ID, SteerTargetChildTaskID its subtask ID, and
 	// SteerStatus "queued" (the live stream reports it applied).

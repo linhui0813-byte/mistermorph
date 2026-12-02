@@ -133,8 +133,10 @@ func RenderProfilesText(profiles []ProfileInfo) string {
 	return strings.Join(lines, "\n")
 }
 
+const SetTextPrefix = "Primary LLM profile set to "
+
 func RenderSetText(profile ProfileInfo) string {
-	return "Primary LLM profile set to " + formatProfile(profile)
+	return SetTextPrefix + formatProfile(profile)
 }
 
 const ResetTextHeading = "LLM profile selection reset."
