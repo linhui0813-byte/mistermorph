@@ -165,3 +165,20 @@ Round 7 pushed at `7200505362ac10bb975fdf5d08e63dc7d291816d`. If the loaded cata
 All four new regression tests failed on the previous head and passed on this commit. They check the actual outgoing requests. All 30 focused clear-topic tests, 9 profile unit tests, the Console type check, 9 Chrome files, and 11 script checks passed. The full headless Console run passed 218/219 files; the calendar file failed on retry and on unchanged base. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate full Go tests failed three macOS installer subtests; those and the vet warning reproduced on base. No physical tablet or installed desktop app was checked. Pinned Console tools were restored temporarily; no persistent installs or manifest changes.
 
 Moved from `new/` to `review/` for independent review; not merged or deployed.
+
+## factory · review · 2026-12-02 14:06
+head: 7200505362ac10bb975fdf5d08e63dc7d291816d
+verdict: fix
+fix:
+- [P1] web/console-nsh/pages/chat/chatController.ts:3193: A poll response or stream frame stamped before a missed clear still matches the client's old generation and can display archived reply text. Validate the generation against authoritative topic history before applying the buffered update.
+- [P1] web/console-nsh/pages/chat/chatController.ts:4059: A reopened cleared Solo topic can POST with Default before its initial history and catalog arrive, because the profile gate starts only after history reveals the clear. Hold the first model send until the existing topic's authoritative history and saved choice are resolved, keep the draft on lookup failure, and allow `/models reset` through.
+notes:
+- [P2] internal/daemonruntime/console_store_clear.go:46: A rejected steer has an empty target and profile, so clear can save that empty profile over the topic's named one. Skip rejected steers when restoring the profile.
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:47: Clear stops the old run but leaves a pending approval, so a linked Solo card can stay Waiting. Retire archived approvals and update the card.
+- [P2] web/console-nsh/pages/chat/chatController.ts:3236: Profile restoration only inspects the first history page, so a newer model choice behind that page is missed. Resolve the latest choice across the current generation.
+- [P2] web/console-nsh/pages/chat/chatController.ts:4188: A failed validation read after a normal accepted send empties the transcript even though no clear happened. Keep the confirmed history and retry the check.
+- The round-6 missing-profile fallback and `/models reset` passed their outgoing-request tests. The two P1s were reproduced with a held poll, a buffered stream, and a reopened Solo topic.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, reproduced on origin/master. A separate go test run failed only the three known macOS installer subtests, also on origin/master.
+- nsh check passed. The Console suite ran 219 files; the focused clear tests passed. todo-calendar failed and reproduced on origin/master.
+- No physical tablet or installed desktop app was checked. No unpinned installs.
+- Round 7 of 3, so this stays in review/ for the owner.
