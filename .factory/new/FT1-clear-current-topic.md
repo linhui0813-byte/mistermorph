@@ -273,3 +273,15 @@ Fix round 1 of 10 pushed at `b2097e7aeb766ae8a683e469a8bd9d76ca97a60a`. A confir
 Five affected Go packages, all 48 `/clear` tests, 9 profile tests and `nsh check` passed. Regression tests checked the effective route and actual outgoing requests. The full Console run passed 218/219 headless files, all 9 Chrome files and 11 script checks. The timezone-sensitive calendar file failed again on retry. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` after retry and manager verification. A separate full Go test run failed only the three known macOS installer subtests. These failures were previously reproduced on unchanged base `d4039c1d`. No physical tablet, installed desktop app or live model provider was tested. Only pinned tools were restored temporarily; no persistent installs or dependency changes.
 
 Moved from `new/` to `review/` for independent review. Not merged or deployed.
+## factory · review · 2026-12-02 19:58
+head: b2097e7aeb766ae8a683e469a8bd9d76ca97a60a
+verdict: fix
+fix:
+- [P1] web/console-nsh/lib/core/chat-llm-profiles.js:101: A saved profile missing from a loaded catalog resolves to an empty name, so the next POST omits llm_profile and follows another topic's model override. Return explicit Default after that lookup confirms the profile is gone, and keep waiting while the catalog is still loading.
+- [P1] internal/daemonruntime/console_store_clear.go:109: A successful same-topic `/models set` is skipped when restoring the profile, so an earlier reset wins after `/clear` and journal replay. Record the confirmed named choice and use it for the topic and composer, keeping a newer manual selection.
+notes:
+- The two previous P1s are fixed on this head. A confirmed reset stays explicit Default through clear and replay, and reselecting an empty topic restores the saved profile, including a manual Default, on the outgoing request.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, reproduced on origin/master. A separate go test run failed only the three known macOS installer subtests, also on origin/master.
+- nsh check passed with pinned nsh 0.6.0. The Console suite ran 219 files; the focused clear tests passed. todo-calendar failed and reproduced on origin/master.
+- No physical tablet or installed desktop app was checked. No unpinned installs.
+- Round 1 of 10, so this goes back to new/ for a fix round.
