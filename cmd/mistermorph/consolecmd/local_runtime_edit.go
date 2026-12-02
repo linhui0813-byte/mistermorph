@@ -109,11 +109,12 @@ func (r *consoleLocalRuntime) replaceTaskWithGeneration(ctx context.Context, gen
 		return daemonruntime.ReplaceTaskResponse{}, err
 	}
 	return daemonruntime.ReplaceTaskResponse{
-		ID:             resp.ID,
-		Status:         resp.Status,
-		TopicID:        resp.TopicID,
-		ReplacedTaskID: targetID,
-		RemovedTaskIDs: removed,
+		ID:              resp.ID,
+		Status:          resp.Status,
+		TopicID:         resp.TopicID,
+		TopicGeneration: resp.TopicGeneration,
+		ReplacedTaskID:  targetID,
+		RemovedTaskIDs:  removed,
 	}, nil
 }
 

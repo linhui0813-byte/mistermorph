@@ -136,20 +136,29 @@ func (r *consoleLocalRuntime) finishSteerTask(taskID string, reply runtimecontro
 	})
 }
 
-// steerConsoleChild sends task to the child childID of the task running in topicID: the child
-// takes it in at its next step. A message it cannot take is refused (SteerRejectedError) and
-// nothing is sent, so the person keeps it and may send it to the parent instead.
-func (r *consoleLocalRuntime) steerConsoleChild(task string, topicID string, childID string, hasFiles bool, generation uint64) (daemonruntime.SubmitTaskResponse, error) {
-	if hasFiles {
+// steerConsoleChild checks the topic generation under topicAdmissionMu, the same lock used by clear.
+func (r *consoleLocalRuntime) steerConsoleChild(req daemonruntime.SubmitTaskRequest) (daemonruntime.SubmitTaskResponse, error) {
+	topicID := strings.TrimSpace(req.TopicID)
+	parentID := strings.TrimSpace(req.SteerTargetTaskID)
+	childID := strings.TrimSpace(req.SteerTargetChildID)
+	task := strings.TrimSpace(req.Task)
+	if topicID == "" || parentID == "" || childID == "" || req.TopicGeneration == nil {
+		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("a subagent message requires its topic, generation, parent task and worker ID")
+	}
+	if len(req.FileReferences) > 0 {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("a message for a subagent cannot carry files")
 	}
 	if len(jobrefs.ExtractIDs(task)) > 0 {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest(consoleSteerJobReferenceRefusal)
 	}
 	result := runtimecontrol.ChildSteerResult{Reason: runtimecontrol.SteerRejectedNoRun}
-	if r != nil && r.runControl != nil {
+	topic, ok := r.store.GetTopic(topicID)
+	generation := *req.TopicGeneration
+	if !ok || topic == nil || topic.DeletedAt != nil || generation != topic.Generation {
+		result.Reason = runtimecontrol.SteerRejectedStaleRun
+	} else if r.runControl != nil {
 		runKey := daemonruntime.ConsoleRunKey(buildConsoleConversationKey(topicID), generation)
-		result = r.runControl.SteerChild("console", runKey, childID, task)
+		result = r.runControl.SteerChildForTask("console", runKey, topicID, parentID, childID, task)
 	}
 	if !result.Queued {
 		return daemonruntime.SubmitTaskResponse{}, &daemonruntime.SteerRejectedError{

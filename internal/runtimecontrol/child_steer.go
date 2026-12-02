@@ -14,6 +14,8 @@ import (
 const (
 	// SteerRejectedNoRun: the conversation has no task running.
 	SteerRejectedNoRun = "no_active_run"
+	// SteerRejectedStaleRun: the worker's topic generation or parent task is no longer current.
+	SteerRejectedStaleRun = "stale_run"
 	// SteerRejectedChildNotFound: the running task has no child with that ID.
 	SteerRejectedChildNotFound = "child_not_found"
 	// SteerRejectedChildFinished: the child has already returned to the agent that started it.
@@ -333,6 +335,16 @@ func (h *ChildSteering) Messages() []ChildMessage {
 // SteerChild queues input for the child childID (its worker ID or subtask ID, at any depth) of the
 // task running in the conversation; the child takes it in at its next step.
 func (c *RunControl) SteerChild(runtime string, conversationKey string, childID string, input string) ChildSteerResult {
+	return c.steerChild(runtime, conversationKey, "", "", childID, input)
+}
+
+// SteerChildForTask resolves the parent and its child registry together. A worker ID on a
+// replacement run in the same conversation must never receive the old run's input.
+func (c *RunControl) SteerChildForTask(runtime, conversationKey, topicID, taskID, childID, input string) ChildSteerResult {
+	return c.steerChild(runtime, conversationKey, topicID, taskID, childID, input)
+}
+
+func (c *RunControl) steerChild(runtime, conversationKey, topicID, expectedTaskID, childID, input string) ChildSteerResult {
 	key, err := keyFrom(runtime, conversationKey)
 	if c == nil || err != nil {
 		return ChildSteerResult{Reason: SteerRejectedNoRun}
@@ -344,6 +356,10 @@ func (c *RunControl) SteerChild(runtime string, conversationKey string, childID 
 		return ChildSteerResult{Reason: SteerRejectedNoRun}
 	}
 	taskID := strings.TrimSpace(entry.TaskID)
+	if expectedTaskID != "" && (taskID != expectedTaskID || entry.TopicID != topicID) {
+		c.mu.Unlock()
+		return ChildSteerResult{Reason: SteerRejectedStaleRun}
+	}
 	if entry.stopRequested {
 		c.mu.Unlock()
 		return ChildSteerResult{Found: true, TaskID: taskID, Reason: SteerRejectedStopping}
@@ -365,6 +381,8 @@ func ChildSteerRejectedText(result ChildSteerResult) string {
 	switch result.Reason {
 	case SteerRejectedNoRun:
 		return "No task is running, so there is no subagent to send this to. Send it as a new message instead."
+	case SteerRejectedStaleRun:
+		return "This worker's run is no longer current. Open the current worker to send a message."
 	case SteerRejectedChildNotFound:
 		return "The running task has no subagent with that ID. Use /agents to see its subagents."
 	case SteerRejectedChildFinished:

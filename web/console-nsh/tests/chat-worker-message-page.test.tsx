@@ -24,14 +24,15 @@ const RUNNING = {
   },
 };
 
-async function openRunning(answer: (request: ApiRequest) => { status?: number; body: unknown }) {
+async function openRunning(answer: (request: ApiRequest) => { status?: number; body: unknown }, generation = 0) {
   const posts: any[] = [];
+  const task = { ...RUNNING, topic_generation: generation };
   const { app } = await openConsole({
     location: CHAT,
     api: {
       "GET /proxy:/topics": TOPICS,
-      "GET /proxy:/tasks": (request: ApiRequest) => ({ body: { items: request.uri?.includes("topic_id=topic-1") ? [RUNNING] : [] } }),
-      "GET /proxy:/tasks/t1": { body: RUNNING },
+      "GET /proxy:/tasks": (request: ApiRequest) => ({ body: { items: request.uri?.includes("topic_id=topic-1") ? [task] : [], topic_generation: generation } }),
+      "GET /proxy:/tasks/t1": { body: task },
       "GET /proxy:/topic/topic-1/metadata": NO_WORKSPACE,
       "POST /proxy:/tasks": (request: ApiRequest) => {
         posts.push(request.json);
@@ -48,14 +49,30 @@ async function openRunning(answer: (request: ApiRequest) => { status?: number; b
 test("the worker panel's field sends to that worker, and the message shows queued in its record", async () => {
   const { app, posts } = await openRunning((request) => ({
     body: { id: "t1", status: "running", topic_id: "topic-1", steer_target_task_id: "t1", steer_target_child_id: request.json?.steer_target_child_id, steer_status: "queued" },
-  }));
+  }), 1);
   await app.type("id:chat-worker-message-input", "use metric units");
   await app.press("id:chat-worker-message-send");
   await app.waitUntil(() => posts.length === 1);
-  expect(posts[0]).toMatchObject({ task: "use metric units", topic_id: "topic-1", steer_target_child_id: "worker-1" });
+  expect(posts[0]).toMatchObject({ task: "use metric units", topic_id: "topic-1", topic_generation: 1, steer_target_task_id: "t1", steer_target_child_id: "worker-1" });
   await app.waitUntil(() => app.count("id:chat-worker-message-status.queued") === 1);
   // Not a message of the conversation.
   expect(app.count("id:chat-item-user")).toBe(1);
+});
+
+test("a worker message keeps its old generation and parent when a clear was missed", async () => {
+  const { app, posts } = await openRunning((request) =>
+    request.json?.topic_generation === 0 && request.json?.steer_target_task_id === "t1"
+      ? { status: 409, body: { code: "stale_run", error: "This worker's run is no longer current." } }
+      : { body: { id: "replacement", steer_status: "queued" } },
+  );
+  await app.type("id:chat-worker-message-input", "this belongs to the old run");
+  await app.press("id:chat-worker-message-send");
+  await app.waitFor("id:chat-worker-message-error");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ topic_id: "topic-1", topic_generation: 0, steer_target_task_id: "t1", steer_target_child_id: "worker-1" });
+  expect(app.value("id:chat-worker-message-input")).toBe("this belongs to the old run");
+  expect(app.shows("id:chat-worker-message-to-parent")).toBe(false);
+  expect(app.shows("id:chat-worker-message-status.queued")).toBe(false);
 });
 
 test("a worker the runtime reports finished keeps the draft; the main agent gets it only when asked", async () => {

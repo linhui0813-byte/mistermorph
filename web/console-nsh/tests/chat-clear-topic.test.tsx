@@ -445,3 +445,88 @@ test("a peer that reopens a cleared Solo topic with a thread card sends with the
   expect(r.sends[0].json.topic_generation).toBe(1);
   expect(r.sends[0].json.llm_profile).toBe("chosen");
 });
+
+for (const failure of [false, true]) {
+  test(`a peer holds the first send while its model catalog ${failure ? "fails and is retried" : "is loading"}`, async () => {
+    const r = runtime();
+    (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+    const catalog = r.api["GET /proxy:/llm/profiles"] as StubResponse;
+    let catalogRequests = 0;
+    const { app } = await openConsole({ location: "/e/default/settings/general", clearTopicSockets: true, api: {
+      ...r.api,
+      "GET /proxy:/llm/profiles": () => ++catalogRequests === 1 && failure
+        ? { status: 503, body: { error: "Model catalog unavailable" } }
+        : catalog,
+    } });
+    await app.host.send("morph.fixture.hold-response", "GET /llm/profiles");
+    await app.host.send("morph.pop", { location: CHAT });
+    await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === "GET /llm/profiles"));
+    await app.waitFor(EMPTY);
+    expect(catalogRequests).toBe(1);
+    await send(app, "Use the saved model");
+    await app.wait(100);
+    expect(r.sends).toHaveLength(0);
+    expect(app.value(COMPOSER)).toBe("Use the saved model");
+    await app.host.send("morph.fixture.release-response", "GET /llm/profiles");
+    if (failure) {
+      await app.waitFor("Model catalog unavailable");
+      expect(r.sends).toHaveLength(0);
+      expect(app.value(COMPOSER)).toBe("Use the saved model");
+      await app.press(SEND);
+    }
+    await app.waitFor("Fresh reply");
+    expect(catalogRequests).toBe(failure ? 2 : 1);
+    expect(r.sends).toHaveLength(1);
+    expect(r.sends[0].json).toMatchObject({ task: "Use the saved model", topic_id: "studio", topic_generation: 1, llm_profile: "chosen" });
+  });
+}
+
+for (const failure of [false, true]) {
+  test(`a held edit stays archived after a missed clear${failure ? " and a failed validation read" : ""}`, async () => {
+    const r = runtime();
+    const history = r.api["GET /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+    const edit = { ...turn("held-edit", "Pre-clear edit text", "Archived edit reply", 4), topic_generation: 0 };
+    const path = "/tasks/old-reply/replace";
+    let failHistory = failure;
+    let checkedAfterClear = 0;
+    const { app, calls } = await openConsole({ location: CHAT, clearTopicSockets: true, api: {
+      ...r.api,
+      "GET /proxy:/tasks": (request) => {
+        if (r.generation() > 0 && request.uri?.includes("topic_id=studio")) {
+          checkedAfterClear += 1;
+          if (failHistory) {
+            failHistory = false;
+            return { status: 503, body: { error: "History temporarily unavailable" } };
+          }
+        }
+        return history(request);
+      },
+      [`POST /proxy:${path}`]: () => {
+        r.add(edit);
+        return { body: { id: edit.id, status: "queued", topic_id: "studio", topic_generation: edit.topic_generation } };
+      },
+      "GET /proxy:/tasks/held-edit": { body: edit },
+    } });
+    await app.waitFor("Previous reply");
+    await socketReady(app, NOTIFICATIONS);
+    await app.host.send("morph.fixture.hold-response", `POST ${path}`);
+    await app.press("id:chat-edit");
+    await app.waitFor("id:chat-composer-edit-quote");
+    await app.clear(COMPOSER);
+    await send(app, edit.task);
+    await app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === `POST ${path}`));
+    (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+    await app.host.send("morph.fixture.release-response", `POST ${path}`);
+    await app.waitFor(EMPTY, { timeout: 2000 });
+    expect(checkedAfterClear).toBeGreaterThanOrEqual(failure ? 2 : 1);
+    expect(calls.filter((call) => call.method === "POST" && call.uri === path)).toHaveLength(1);
+    expect(calls.some((call) => call.uri === "/tasks/held-edit")).toBe(false);
+    expect(app.host.posts().some((item) => item.name === "morph.fixture.socket-open" && String(item.data).includes("task_id=held-edit"))).toBe(false);
+    expect(app.shows(edit.task)).toBe(false);
+    expect(app.shows("Archived edit reply")).toBe(false);
+    expect(app.shows("Previous reply")).toBe(false);
+    await send(app, "New after the held edit");
+    await app.waitFor("Fresh reply");
+    expect(r.sends[0].json).toMatchObject({ topic_id: "studio", topic_generation: 1, llm_profile: "chosen" });
+  });
+}

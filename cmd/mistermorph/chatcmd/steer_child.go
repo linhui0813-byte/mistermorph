@@ -9,6 +9,7 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/chathistory"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
 	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
+	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
 
 // chatSteerCommand sends a message to one subagent of the running task: /steer <child-id> <text>.
@@ -122,14 +123,31 @@ func (m *chatModel) steerChild(args string) tea.Cmd {
 		m.notice = err.Error()
 		return nil
 	}
-	if m.id == "" {
+	generation := m.topic.Generation
+	var parentID string
+	for _, task := range m.tasks {
+		if task.TopicID != m.id || task.TopicGeneration != generation || task.SteerTargetTaskID != "" ||
+			(task.Status != taskdomain.TaskRunning && task.Status != taskdomain.TaskPending) {
+			continue
+		}
+		if parentID != "" {
+			m.notice = "More than one task is active in this topic."
+			return nil
+		}
+		parentID = task.ID
+	}
+	if m.id == "" || parentID == "" {
 		m.notice = runtimecontrol.ChildSteerRejectedText(runtimecontrol.ChildSteerResult{Reason: runtimecontrol.SteerRejectedNoRun})
 		return nil
 	}
 	ctx, c, g, topicID := m.viewCtx, m.client, m.gen, m.id
+	request := daemonruntime.SubmitTaskRequest{
+		Task: text, TopicID: topicID, TopicGeneration: &generation,
+		SteerTargetTaskID: parentID, SteerTargetChildID: id, Trigger: chatTaskTrigger(),
+	}
 	return func() tea.Msg {
 		var resp daemonruntime.SubmitTaskResponse
-		err := c.request(ctx, "POST", "/tasks", daemonruntime.SubmitTaskRequest{Task: text, TopicID: topicID, SteerTargetChildID: id, Trigger: chatTaskTrigger()}, &resp)
+		err := c.request(ctx, "POST", "/tasks", request, &resp)
 		if err != nil {
 			return remoteStatus{gen: g, command: chatSteerCommand, err: err}
 		}

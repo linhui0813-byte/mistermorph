@@ -265,7 +265,7 @@ function DetailPanel(props: { c: ChatController; phone?: boolean; class?: string
           onClose={() => c.closeActivityDetail()}
           onProcessesEnded={(byStop) => c.closeEndedProcesses(detail(), byStop)}
           onWorkerMessage={(workerID, text) => c.sendWorkerMessage(item(), workerID, text)}
-          onSendToParent={(text) => c.sendToMainAgent(text)}
+          onSendToParent={(text) => c.sendToMainAgent(item(), text)}
         />
       )}
     </If>

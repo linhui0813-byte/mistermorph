@@ -34,8 +34,9 @@ type SubmitTaskRequest struct {
 	// SteerTargetChildID sends Task to a child the topic's running task started with spawn (its
 	// worker ID, such as "worker-2", or its subtask ID), at any depth, instead of to the task: the
 	// child takes it in at its next step. A child that cannot take it is refused with a
-	// SteerRejectedError, and nothing is sent.
+	// SteerRejectedError. These two fields, TopicID and TopicGeneration identify the original run.
 	SteerTargetChildID string `json:"steer_target_child_id,omitempty"`
+	SteerTargetTaskID  string `json:"steer_target_task_id,omitempty"`
 }
 
 type FileReference = taskdomain.FileReference
@@ -56,7 +57,7 @@ type SubmitTaskResponse struct {
 }
 
 // SteerRejectedError refuses a message sent to a child of a running task: Code says why
-// (no_active_run, child_not_found, child_finished, child_unsupported, stopping, full, empty). The
+// (stale_run, no_active_run, child_not_found, child_finished, child_unsupported, stopping, full, empty). The
 // routes answer it with 409 and {"error", "code", "task_id", "child_id", "child_name"}.
 type SteerRejectedError struct {
 	Code      string `json:"code"`
@@ -90,11 +91,12 @@ type ReplaceTaskRequest struct {
 // dropped: the edited message's own (ReplacedTaskID) and every later one (RemovedTaskIDs, newest
 // first, the edited one included).
 type ReplaceTaskResponse struct {
-	ID             string     `json:"id"`
-	Status         TaskStatus `json:"status"`
-	TopicID        string     `json:"topic_id"`
-	ReplacedTaskID string     `json:"replaced_task_id"`
-	RemovedTaskIDs []string   `json:"removed_task_ids"`
+	ID              string     `json:"id"`
+	Status          TaskStatus `json:"status"`
+	TopicID         string     `json:"topic_id"`
+	TopicGeneration uint64     `json:"topic_generation"`
+	ReplacedTaskID  string     `json:"replaced_task_id"`
+	RemovedTaskIDs  []string   `json:"removed_task_ids"`
 }
 
 type CreateTopicRequest struct {

@@ -609,7 +609,9 @@ function taskHistoryItems(task, t, options = {}) {
       // The task a steered message went into: this reply is part of that task's run.
       steeredInto: String(task?.steer_target_task_id || "").trim(),
       attachments: Array.isArray(task?.attachments) ? task.attachments : [],
+      endpointRef: String(options.endpointRef || "").trim(),
       topicID: normalizeTopicID(task?.topic_id),
+      topicGeneration: task?.topic_generation ?? 0,
       text: taskAgentText(task, t, {
         agentName: options.agentName,
         pendingSeed: taskID,

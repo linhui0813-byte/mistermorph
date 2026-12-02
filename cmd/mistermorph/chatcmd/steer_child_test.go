@@ -133,9 +133,55 @@ func TestRemoteClientReadsAChildSteerRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = c.request(context.Background(), "POST", "/tasks", daemonruntime.SubmitTaskRequest{Task: "hi", TopicID: "t", SteerTargetChildID: "sub_1"}, nil)
+	zero := uint64(0)
+	err = c.request(context.Background(), "POST", "/tasks", daemonruntime.SubmitTaskRequest{
+		Task: "hi", TopicID: "t", TopicGeneration: &zero, SteerTargetTaskID: "parent", SteerTargetChildID: "sub_1",
+	}, nil)
 	var rejected *daemonruntime.SteerRejectedError
 	if !errors.As(err, &rejected) || rejected.Code != "child_finished" || !strings.Contains(err.Error(), "already finished") {
 		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestSharedChildSteerCapturesItsCurrentParent(t *testing.T) {
+	request := make(chan daemonruntime.SubmitTaskRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input daemonruntime.SubmitTaskRequest
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+		}
+		request <- input
+		_ = json.NewEncoder(w).Encode(daemonruntime.SubmitTaskResponse{ID: "current", SteerTargetChildID: "worker-1"})
+	}))
+	defer srv.Close()
+	c, err := newRemoteClient(srv.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newSharedChatModel(context.Background(), c)
+	defer m.cancel()
+	m.id = "topic"
+	m.topic.Generation = 1
+	m.tasks = map[string]daemonruntime.TaskInfo{
+		"archived": {ID: "archived", TopicID: m.id, Status: daemonruntime.TaskRunning},
+		"current":  {ID: "current", TopicID: m.id, TopicGeneration: 1, Status: daemonruntime.TaskRunning},
+		"followup": {ID: "followup", TopicID: m.id, TopicGeneration: 1, Status: daemonruntime.TaskRunning, SteerTargetTaskID: "current"},
+	}
+	send := m.steerChild("worker-1 Use metric units")
+	if send == nil {
+		t.Fatalf("no request: %s", m.notice)
+	}
+	m.topic.Generation = 2
+	if status := send().(remoteStatus); status.err != nil {
+		t.Fatal(status.err)
+	}
+	select {
+	case got := <-request:
+		if got.TopicID != "topic" || got.TopicGeneration == nil || *got.TopicGeneration != 1 ||
+			got.SteerTargetTaskID != "current" || got.SteerTargetChildID != "worker-1" || got.Task != "Use metric units" {
+			t.Fatalf("worker request = %+v", got)
+		}
+	default:
+		t.Fatal("no worker request")
 	}
 }

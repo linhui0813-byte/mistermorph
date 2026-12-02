@@ -48,7 +48,7 @@ function topicRuntime(options: { running?: boolean; refuse?: () => { status: num
   const api: Record<string, any> = {
     "GET /proxy:/topics": TOPICS,
     "GET /proxy:/tasks": (request: ApiRequest) => {
-      if (request.uri?.includes("topic_id=topic-1")) return { body: { items: [...tasks].reverse() } };
+      if (request.uri?.includes("topic_id=topic-1")) return { body: { items: [...tasks].reverse(), topic_generation: 0 } };
       if (request.uri?.includes("topic_id=topic-2")) return { body: { items: [{ ...done("o1", 1, "Do owls sleep?", "By day."), topic_id: "topic-2" }] } };
       return { body: { items: [] } };
     },
@@ -66,7 +66,7 @@ function topicRuntime(options: { running?: boolean; refuse?: () => { status: num
       // The edited message's files go with the edit.
       const files = tasks[index].file_references ? { file_references: tasks[index].file_references } : {};
       tasks = [...tasks.slice(0, index), done(id, 20 + seq, String(request.json.task), "Mostly mice, berries and beetles.", files)];
-      return { body: { id, status: "queued", topic_id: "topic-1", replaced_task_id: target, removed_task_ids: removed } };
+      return { body: { id, status: "queued", topic_id: "topic-1", topic_generation: 0, replaced_task_id: target, removed_task_ids: removed } };
     };
   }
   return { api, edits, tasks: () => tasks };
@@ -107,7 +107,7 @@ test("each sent message has Edit beside Copy, which opens the quote bar with Can
 
 test("sending an edit of the latest message replaces it and runs it again", async () => {
   const runtime = topicRuntime();
-  const { app } = await openTopic(runtime);
+  const { app, calls } = await openTopic(runtime);
   await app.type("id:chat-composer-input", "unsent thought");
   await app.press("id:chat-edit >> nth=2");
   await app.waitUntil(() => app.value("id:chat-composer-input") === "Name a famous fox");
@@ -122,6 +122,12 @@ test("sending an edit of the latest message replaces it and runs it again", asyn
       json: { task: "Name a fox from a cartoon", topic_id: "topic-1", trigger: { source: "ui", event: "chat_edit", ref: "web/console/chat" } },
     },
   ]);
+  const replacement = calls.findIndex((call) => call.method === "POST" && call.uri === "/tasks/t3/replace");
+  const validation = calls.findIndex((call, index) => index > replacement && call.method === "GET" && call.uri?.includes("topic_id=topic-1") === true);
+  const poll = calls.findIndex((call) => call.uri === "/tasks/n1");
+  expect(replacement).toBeGreaterThanOrEqual(0);
+  expect(validation).toBeGreaterThan(replacement);
+  expect(poll).toBeGreaterThan(validation);
   // The old message and its reply are gone; the earlier turns stay.
   expect(app.shows("text:Name a famous fox")).toBe(false);
   expect(app.shows("text:Reynard, of the old fables.")).toBe(false);

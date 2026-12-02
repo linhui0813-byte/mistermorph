@@ -415,3 +415,31 @@ func TestConsoleEditMessageRoute(t *testing.T) {
 		t.Fatalf("second edit of t2: status = %d (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestConsoleEditReturnsItsAdmissionGenerationAfterClear(t *testing.T) {
+	f := newEditRuntimeFixture(t)
+	topic, err := f.rt.clearTopic(f.topicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Upsert(daemonruntime.TaskInfo{
+		ID: "current", Task: "What does a fox eat?", TopicID: f.topicID, TopicGeneration: topic.Generation,
+		Status: daemonruntime.TaskDone, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.rt.beforeConsoleInboundPublish = func() {
+		if _, err := f.rt.clearTopic(f.topicID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, job, err := f.replace(t, "current", "What does an arctic fox eat?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current := f.rt.topicGeneration(f.topicID); current != topic.Generation+1 ||
+		resp.TopicGeneration != topic.Generation || job.TopicGeneration != topic.Generation {
+		t.Fatalf("current generation = %d, response generation = %d, job generation = %d, admission generation = %d",
+			current, resp.TopicGeneration, job.TopicGeneration, topic.Generation)
+	}
+}

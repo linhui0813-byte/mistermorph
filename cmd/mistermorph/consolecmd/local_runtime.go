@@ -1672,6 +1672,10 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 			generation.release()
 		}
 	}()
+	if strings.TrimSpace(req.SteerTargetChildID) != "" || strings.TrimSpace(req.SteerTargetTaskID) != "" {
+		// A message for a child goes to it as written: never a command, a new task or the parent.
+		return r.steerConsoleChild(req)
+	}
 	if topicID := strings.TrimSpace(req.TopicID); daemonruntime.IsAgentLinkTopicID(topicID) {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest("an Agent Link agent's topic only holds what that agent sends")
 	} else if daemonruntime.IsCronTopicID(topicID) {
@@ -1704,10 +1708,6 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 		Ref:    "web/console",
 	})
 	task := strings.TrimSpace(req.Task)
-	if childID := strings.TrimSpace(req.SteerTargetChildID); childID != "" {
-		// A message for a child goes to it as written: never a command, a new task or the parent.
-		return r.steerConsoleChild(task, strings.TrimSpace(req.TopicID), childID, len(req.FileReferences) > 0, topicGeneration)
-	}
 	command, _ := chatcommands.ParseCommand(task)
 	command = chatcommands.NormalizeCommand(command)
 	contextCompactionOnly := chatcommands.IsContextCompactCommand(task)

@@ -91,18 +91,19 @@ was applied.
 ### API
 
 `POST /tasks` (through `/proxy`) with `steer_target_child_id` names the subagent: its worker ID
-(`worker-2`, as the roster records it) or its subtask ID (`sub_…`). `task` is the message, sent as
-written (a leading `/` is not a command); `topic_id` is the topic whose task runs. Attached files and
-job references are refused with `400`.
+(`worker-2`, as the roster records it) or its subtask ID (`sub_…`). `task` is the message, including
+any leading `/`. The request also requires the worker's originating
+`topic_id`, `topic_generation` (including zero), and parent `steer_target_task_id`. Attached files
+and job references are refused with `400`.
 
-- Queued: `200` with `{"id","status":"running","topic_id","steer_target_task_id","steer_target_child_id","steer_target_child_task_id","steer_target_child_name","steer_status":"queued"}`; `id` and `steer_target_task_id` are the running task's. No task is added to the topic.
+- Queued: `200` with `{"id","status":"running","topic_id","topic_generation","steer_target_task_id","steer_target_child_id","steer_target_child_task_id","steer_target_child_name","steer_status":"queued"}`. `id` and `steer_target_task_id` identify the running task. No task is added to the topic.
 - Refused: `409` with `{"error","code","task_id","child_id","child_name"}`. Nothing was sent. `code`
-  is `no_active_run` (the topic has no running task), `child_not_found`, `child_finished` (the
+  is `stale_run` (the topic was cleared or the parent run changed), `no_active_run` (the topic has no running task), `child_not_found`, `child_finished` (the
   worker has already returned), `child_unsupported` (a coder or another external program),
   `stopping` (the task is being stopped), `full` (too many messages wait for the worker) or `empty`.
   The Console offers the main agent for `child_finished`, `no_active_run` and `child_not_found`.
 
-Without `steer_target_child_id`, `POST /tasks` steers the task as before.
+For an ordinary `POST /tasks` submission, omit both `steer_target_child_id` and `steer_target_task_id`.
 
 ### Live events
 

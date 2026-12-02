@@ -1,9 +1,12 @@
 package consolecmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,12 @@ import (
 
 func TestConsoleSteersAMessageToARunningChild(t *testing.T) {
 	f := newConsoleSteerFixture(t)
+	submit := func(text, childID string) (daemonruntime.SubmitTaskResponse, error) {
+		zero := uint64(0)
+		return f.rt.submitTask(context.Background(), daemonruntime.SubmitTaskRequest{
+			Task: text, TopicID: f.topicID, TopicGeneration: &zero, SteerTargetTaskID: "task_active", SteerTargetChildID: childID,
+		})
+	}
 	var events []agent.Event
 	sink := agent.EventSinkFunc(func(_ context.Context, event agent.Event) { events = append(events, event) })
 	child := f.lease.Children.OpenChild(context.Background(), agent.ChildSteerTarget{
@@ -28,7 +37,7 @@ func TestConsoleSteersAMessageToARunningChild(t *testing.T) {
 	defer coder.Finish()
 
 	// A slash is text for the child, not a command; nothing goes to the parent or the topic.
-	resp, err := f.rt.submitTask(context.Background(), daemonruntime.SubmitTaskRequest{Task: "/reset your plan: use metric units", TopicID: f.topicID, SteerTargetChildID: "worker-2"})
+	resp, err := submit("/reset your plan: use metric units", "worker-2")
 	if err != nil {
 		t.Fatalf("submitTask() error = %v", err)
 	}
@@ -55,7 +64,7 @@ func TestConsoleSteersAMessageToARunningChild(t *testing.T) {
 		{"worker-3", runtimecontrol.SteerRejectedChildUnsupported},
 		{"worker-9", runtimecontrol.SteerRejectedChildNotFound},
 	} {
-		_, err := f.rt.submitTask(context.Background(), daemonruntime.SubmitTaskRequest{Task: "hello", TopicID: f.topicID, SteerTargetChildID: tc.child})
+		_, err := submit("hello", tc.child)
 		var rejected *daemonruntime.SteerRejectedError
 		if !errors.As(err, &rejected) || rejected.Code != tc.code || rejected.TaskID != "task_active" || rejected.ChildID != tc.child {
 			t.Fatalf("%s: error = %#v, want %s", tc.child, err, tc.code)
@@ -63,19 +72,103 @@ func TestConsoleSteersAMessageToARunningChild(t *testing.T) {
 	}
 
 	child.Finish()
-	_, err = f.rt.submitTask(context.Background(), daemonruntime.SubmitTaskRequest{Task: "one more thing", TopicID: f.topicID, SteerTargetChildID: "worker-2"})
+	_, err = submit("one more thing", "worker-2")
 	var rejected *daemonruntime.SteerRejectedError
 	if !errors.As(err, &rejected) || rejected.Code != runtimecontrol.SteerRejectedChildFinished || rejected.ChildName != "Curie" || !strings.Contains(rejected.Message, "main agent") {
 		t.Fatalf("finished child: error = %#v", err)
 	}
-	if _, err := f.rt.submitTask(context.Background(), daemonruntime.SubmitTaskRequest{Task: "see [x](job:abc123)", TopicID: f.topicID, SteerTargetChildID: "worker-2"}); err == nil {
+	if _, err := submit("see [x](job:abc123)", "worker-2"); err == nil {
 		t.Fatal("a job reference was sent to a child")
 	}
 
 	f.lease.Finish()
-	_, err = f.rt.submitTask(context.Background(), daemonruntime.SubmitTaskRequest{Task: "hello", TopicID: f.topicID, SteerTargetChildID: "worker-2"})
+	_, err = submit("hello", "worker-2")
 	if !errors.As(err, &rejected) || rejected.Code != runtimecontrol.SteerRejectedNoRun {
 		t.Fatalf("no run: error = %#v", err)
+	}
+}
+
+func TestConsoleChildSteerRouteRejectsRecycledWorker(t *testing.T) {
+	f := newConsoleSteerFixture(t)
+	ctx := context.Background()
+	openWorker := func(parent *runtimecontrol.RunLease, subtaskID string) agent.ChildSteerLease {
+		return parent.Children.OpenChild(ctx, agent.ChildSteerTarget{
+			TaskID: subtaskID, Kind: agent.ChildKindSubagent, Worker: &agent.WorkerMetadata{ID: "worker-1"},
+		})
+	}
+	old := openWorker(f.lease, "old-worker")
+	defer old.Finish()
+	topic, err := f.rt.clearTopic(f.topicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := f.control.StartLease(ctx, time.Minute, runtimecontrol.ActiveRun{
+		Runtime: "console", TopicID: f.topicID, TaskID: "fresh",
+		ConversationKey: daemonruntime.ConsoleRunKey(buildConsoleConversationKey(f.topicID), topic.Generation),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Finish()
+	child := openWorker(fresh, "fresh-worker")
+	defer child.Finish()
+
+	mux := http.NewServeMux()
+	daemonruntime.RegisterRoutes(mux, f.rt.routesOptions("tok"))
+	post := func(input daemonruntime.SubmitTaskRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body))
+		request.Header.Set("Authorization", "Bearer tok")
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return response
+	}
+	zero := uint64(0)
+	for _, tc := range []struct {
+		name, parent, child string
+		generation          *uint64
+		status              int
+	}{
+		{"pre-clear", "task_active", "worker-1", &zero, http.StatusConflict},
+		{"wrong parent in current generation", "task_active", "worker-1", &topic.Generation, http.StatusConflict},
+		{"missing generation", "fresh", "worker-1", nil, http.StatusBadRequest},
+		{"missing parent", "", "worker-1", &topic.Generation, http.StatusBadRequest},
+		{"missing worker", "fresh", "", &topic.Generation, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := post(daemonruntime.SubmitTaskRequest{
+				Task: "do not deliver", TopicID: f.topicID, TopicGeneration: tc.generation,
+				SteerTargetTaskID: tc.parent, SteerTargetChildID: tc.child,
+			})
+			if response.Code != tc.status {
+				t.Fatalf("status = %d (%s), want %d", response.Code, response.Body.String(), tc.status)
+			}
+			if tc.status == http.StatusConflict {
+				var rejected daemonruntime.SteerRejectedError
+				if err := json.Unmarshal(response.Body.Bytes(), &rejected); err != nil || rejected.Code != runtimecontrol.SteerRejectedStaleRun {
+					t.Fatalf("rejection = %+v, decode error = %v", rejected, err)
+				}
+			}
+		})
+	}
+	response := post(daemonruntime.SubmitTaskRequest{
+		Task: "use metric units", TopicID: f.topicID, TopicGeneration: &topic.Generation,
+		SteerTargetTaskID: "fresh", SteerTargetChildID: "worker-1",
+	})
+	var submitted daemonruntime.SubmitTaskResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil || response.Code != http.StatusOK ||
+		submitted.ID != "fresh" || submitted.TopicGeneration != topic.Generation || submitted.SteerTargetChildTaskID != "fresh-worker" {
+		t.Fatalf("submit = %d (%s), decode error = %v", response.Code, response.Body.String(), err)
+	}
+	if got := child.Source().Drain(); len(got) != 1 || got[0] != "use metric units" {
+		t.Fatalf("fresh worker queue = %q", got)
+	}
+	if len(old.Source().Drain()) != 0 || len(fresh.SteerQueue.Drain()) != 0 || len(f.store.List(daemonruntime.TaskListOptions{TopicID: f.topicID})) != 0 {
+		t.Fatal("a worker message leaked to the old worker, the parent, or the transcript")
 	}
 }
 

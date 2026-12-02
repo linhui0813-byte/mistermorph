@@ -593,6 +593,9 @@ export function createChatController() {
   const composerTopicLLMProfile = signal("");
   const composerLLMProfile = signal("");
   let composerProfileSelection: { scope: string; value: string } | null = null;
+  let composerLLMProfilesReady = false;
+  let composerLLMProfilesError = "";
+  let composerLLMProfilesRequest: Promise<void> | null = null;
   const composerSkills = signal<any[]>([]);
   const composerSkillsLoading = signal(false);
   const composerSkillsError = signal("");
@@ -1608,6 +1611,15 @@ export function createChatController() {
     syncComposerLLMProfile();
   }
 
+  function requestComposerLLMProfiles() {
+    if (composerLLMProfilesRequest) return composerLLMProfilesRequest;
+    const request = loadComposerLLMProfiles().finally(() => {
+      if (composerLLMProfilesRequest === request) composerLLMProfilesRequest = null;
+    });
+    composerLLMProfilesRequest = request;
+    return request;
+  }
+
   async function loadComposerLLMProfiles() {
     const seq = ++composerLLMProfilesLoadSeq;
     const endpointRef = String(untracked(submitEndpointRef) || endpointState.selectedRef || "").trim();
@@ -1634,10 +1646,14 @@ export function createChatController() {
       const data = await runtimeApiFetchForEndpoint(endpointRef, "/llm/profiles");
       writeResource(key, data, { eager: true });
       if (seq !== composerLLMProfilesLoadSeq) return;
+      composerLLMProfilesReady = true;
+      composerLLMProfilesError = "";
       apply(data);
+      resolvePendingHistoryProfile(historyScope());
     } catch (error) {
-      if (cached !== undefined && transientRequestError(error)) return;
       if (seq === composerLLMProfilesLoadSeq) {
+        composerLLMProfilesError = errorMessage(error, t("msg_load_failed"));
+        if (cached !== undefined && transientRequestError(error)) return;
         batch(() => {
           composerDefaultLLMProfile.set(null);
           composerLLMProfiles.set([]);
@@ -2767,6 +2783,7 @@ export function createChatController() {
       files: normalizeHistoryFileReferences(partial?.files),
       endpointRef: String(partial?.endpointRef || "").trim(),
       topicID: normalizeTopicID(partial?.topicID),
+      topicGeneration: partial?.topicGeneration,
       plan: normalizePlan(partial?.plan),
       insights: normalizeInsights(partial?.insights),
       questions: normalizeQuestions(partial?.questions),
@@ -2793,13 +2810,14 @@ export function createChatController() {
 
   // A steered message's reply shows in replyHistoryID, below the message; the steered task's own
   // reply moves below it. When this device has no bubble for the task yet, one is added there.
-  function placeSteeredAgentAfterReply(replyHistoryID: string, targetTaskID: string) {
+  function placeSteeredAgentAfterReply(replyHistoryID: string, targetTaskID: string, origin: { endpointRef: string; topicID: string; topicGeneration?: number }) {
     const targetID = String(targetTaskID || "").trim();
     const items = untracked(chatHistoryItems);
     const target = items.find((item) => item.id !== replyHistoryID && String(item?.role || "") === "agent" && String(item?.taskId || "").trim() === targetID);
     if (!target) {
       const seed = newHistoryID();
       const historyID = pushHistoryItem({
+        ...origin,
         role: "agent",
         text: buildPollingHint(untracked(activeAgentName), t, seed),
         awaiting: true,
@@ -2928,7 +2946,9 @@ export function createChatController() {
         activity: taskActivity(detail) || normalizeActivity(existing?.activity),
         reasoning: taskReasoning(detail) || normalizeReasoning(existing?.reasoning),
         attachments: Array.isArray(detail?.attachments) ? detail.attachments : [],
-        topicID: normalizeTopicID(detail?.topic_id),
+        endpointRef,
+        topicID: normalizeTopicID(detail?.topic_id) || existing?.topicID,
+        topicGeneration: detail?.topic_generation ?? existing?.topicGeneration ?? 0,
         steeredInto: String(detail?.steer_target_task_id || existing?.steeredInto || "").trim(),
         approval: nextApproval,
         approvalBusy: false,
@@ -3159,7 +3179,7 @@ export function createChatController() {
   const topicHistoryScope = (ref: string, id: string) => `${ref}\u0000${id}`;
   let clearingScope = "";
   let submittingHistoryScope = "";
-  let pendingHistoryProfileScope = "";
+  let pendingHistoryProfile: { scope: string; value?: string } | null = null;
 
   function acceptTaskHistoryResponse(endpointRef: string, data: any) {
     if (!untracked(consoleTopicsEnabled) || data?.current_topic_generation === undefined) return true;
@@ -3183,7 +3203,7 @@ export function createChatController() {
     if (value === previous) return 0;
     invalidateResource(resourceKey("chat", "history", endpointRef, `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(topicID)}`));
     if (scope === historyScope()) {
-      pendingHistoryProfileScope = scope;
+      pendingHistoryProfile = { scope };
       historyLoadVersion += 1;
       clearPollTimers();
       clearStreamSockets();
@@ -3210,10 +3230,34 @@ export function createChatController() {
   }
 
   function reconcileHistoryProfile(scope: string, data: any) {
-    if (pendingHistoryProfileScope !== scope || data?.topic_generation !== historyGenerations.get(scope)) return false;
-    applyComposerTopicLLMProfile(lastUsedChatLLMProfile(data?.items, data?.last_llm_profile));
-    pendingHistoryProfileScope = "";
+    if (pendingHistoryProfile?.scope !== scope || data?.topic_generation !== historyGenerations.get(scope)) return false;
+    pendingHistoryProfile.value = lastUsedChatLLMProfile(data?.items, data?.last_llm_profile);
+    resolvePendingHistoryProfile(scope);
     return true;
+  }
+
+  function resolvePendingHistoryProfile(scope: string) {
+    if (pendingHistoryProfile?.scope !== scope || pendingHistoryProfile.value === undefined) return;
+    const saved = pendingHistoryProfile.value;
+    const choice = composerProfileSelection?.scope === scope ? composerProfileSelection.value : saved;
+    // Cached profiles can populate the picker while loading, but a named choice needs validation.
+    if (choice && (!composerLLMProfilesReady || !resolveAvailableChatLLMProfile(choice, untracked(composerLLMProfiles)))) return;
+    pendingHistoryProfile = null;
+    applyComposerTopicLLMProfile(saved);
+  }
+
+  async function waitForHistoryProfile(scope: string) {
+    if (pendingHistoryProfile?.value === undefined) await refreshHistory({ reconnect: true });
+    if (!viewActive || scope !== historyScope()) return false;
+    resolvePendingHistoryProfile(scope);
+    if (pendingHistoryProfile?.scope === scope && pendingHistoryProfile.value !== undefined) {
+      await requestComposerLLMProfiles();
+    }
+    if (!viewActive || scope !== historyScope()) return false;
+    if (pendingHistoryProfile?.scope !== scope) return true;
+    const choice = composerProfileSelection?.scope === scope ? composerProfileSelection.value : pendingHistoryProfile.value;
+    err.set(composerLLMProfilesError || (choice ? t("chat_composer_profile_unavailable", { profile: choice }) : t("msg_load_failed")));
+    return false;
   }
 
   function historyPath(cursor = "") {
@@ -3227,6 +3271,10 @@ export function createChatController() {
         : `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(topicID)}`;
     }
     return path;
+  }
+
+  function readTopicHistory(endpointRef: string, topicID: string) {
+    return runtimeApiFetchForEndpoint(endpointRef, `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(topicID)}`);
   }
 
   // Keeps a conversation's newest page as its last answer, without the runs still under way.
@@ -3281,10 +3329,10 @@ export function createChatController() {
       }
       const path = historyPath();
       const key = resourceKey("chat", "history", endpointRef, path);
-      const show = (data: any) => {
+      const show = (data: any, authoritative = false) => {
         const tasks = Array.isArray(data?.items) ? data.items : [];
         historyNextCursor.set(String(data?.next_cursor || "").trim());
-        if (untracked(consoleTopicsEnabled) && !reconcileHistoryProfile(scope, data) &&
+        if (untracked(consoleTopicsEnabled) && !(authoritative && reconcileHistoryProfile(scope, data)) &&
             (tasks.length > 0 || !data?.topic_generation || openingScope)) {
           applyComposerTopicLLMProfile(lastUsedChatLLMProfile(tasks, data?.last_llm_profile));
         }
@@ -3307,6 +3355,7 @@ export function createChatController() {
         if (!viewActive || version !== historyLoadVersion) return true;
         if (Array.isArray(cached?.items) && cached.items.length > 0 &&
             Number(cached?.topic_generation || 0) >= (historyGenerations.get(scope) ?? 0)) {
+          if (cached.topic_generation > 0 && pendingHistoryProfile?.scope !== scope) pendingHistoryProfile = { scope };
           batch(() => {
             show(cached);
             historyItemsScope.set(scope);
@@ -3319,9 +3368,12 @@ export function createChatController() {
       if (!viewActive || version !== historyLoadVersion) return true;
       const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
       if (change < 0) return true;
+      if (openingScope && change === 0 && data?.topic_generation > 0 && pendingHistoryProfile?.scope !== scope) {
+        pendingHistoryProfile = { scope };
+      }
       version = historyLoadVersion;
       keepHistoryAnswer(key, data);
-      show(data);
+      show(data, true);
       // The list follows its end while it is there: moved away from it meanwhile, the user stays.
       if (!shownFromLastTime) scrollHistoryToBottom({ force: true });
       void loadApprovalDetails(endpointRef, version);
@@ -3974,7 +4026,7 @@ export function createChatController() {
   // `text`: send this text instead of the composer's draft (a message a worker could not take, sent
   // to the main agent from its panel): the composer's draft and files stay as they are. Resolves
   // whether the runtime took the message.
-  async function submitTask(options: { keyboardDismissed?: boolean; text?: string } = {}): Promise<boolean> {
+  async function submitTask(options: { keyboardDismissed?: boolean; text?: string; expectedTopicGeneration?: number } = {}): Promise<boolean> {
     cancelEntryFocus();
     const direct = typeof options.text === "string";
     if (!direct && untracked(messageEdit)) {
@@ -3996,14 +4048,14 @@ export function createChatController() {
       return cleared;
     }
     if (!direct && untracked(composerFilesPending)) return false;
-    if (pendingHistoryProfileScope === scope) {
-      await refreshHistory({ reconnect: true });
-      if (pendingHistoryProfileScope === scope || scope !== historyScope() || untracked(sending) ||
+    if (pendingHistoryProfile?.scope === scope) {
+      if (!(await waitForHistoryProfile(scope)) || untracked(sending) ||
           (!direct && draftText !== untracked(taskInput))) return false;
     }
     let taskScope = scope;
-    let generation = historyGenerations.get(scope);
+    let generation = options.expectedTopicGeneration ?? historyGenerations.get(scope);
     const sameGeneration = () => (historyGenerations.get(taskScope) ?? 0) === (generation ?? 0);
+    if (options.expectedTopicGeneration !== undefined && !sameGeneration()) return false;
     // Images the model cannot take would fail the task (or not be shown): the draft stays to fix.
     const imageLimit = direct || untracked(messageEdit) ? "" : draftImageLimitMessage(untracked(composerFiles), (key, values) => t(key, values));
     if (imageLimit) {
@@ -4108,8 +4160,7 @@ export function createChatController() {
         // A send response describes admission, so its generation can be obsolete on arrival.
         // This read starts after that response, even for a topic the send just created.
         try {
-          currentHistory = await runtimeApiFetchForEndpoint(endpointRef,
-            `/tasks?limit=${CHAT_HISTORY_LIMIT}&topic_id=${encodeURIComponent(submittedTopicID)}`);
+          currentHistory = await readTopicHistory(endpointRef, submittedTopicID);
           needsHistory = currentHistory?.topic_generation !== generation;
         } catch {
           needsHistory = true;
@@ -4128,9 +4179,10 @@ export function createChatController() {
         patchHistoryItem(userHistoryID, { taskId: taskID, files: normalizeHistoryFileReferences(fileReferences), endpointRef, topicID: submittedTopicID });
         const existing = untracked(chatHistoryItems).find((item) => item.id === agentHistoryID) || null;
         // A steered message's own task holds the reply to it, written while the steered task runs.
-        patchHistoryItem(agentHistoryID, { taskId: taskID, status, steeredInto: steerTargetTaskID, pendingSeed: historyPendingSeed(existing, pendingSeed), rawJSON: "" });
+        const origin = { endpointRef, topicID: submittedTopicID, topicGeneration: generation };
+        patchHistoryItem(agentHistoryID, { ...origin, taskId: taskID, status, steeredInto: steerTargetTaskID, pendingSeed: historyPendingSeed(existing, pendingSeed), rawJSON: "" });
         if (steerTargetTaskID) {
-          const placement = placeSteeredAgentAfterReply(agentHistoryID, steerTargetTaskID);
+          const placement = placeSteeredAgentAfterReply(agentHistoryID, steerTargetTaskID, origin);
           targetHistoryID = placement.historyID;
           targetNeedsTracking = placement.needsTracking;
           if (targetNeedsTracking) void startTaskStream(steerTargetTaskID, targetHistoryID, endpointRef);
@@ -4219,20 +4271,33 @@ export function createChatController() {
     }
   }
 
-  // Sends a running subagent of the reply `item` (its task runs in the selected topic) a message
+  function workerMessageOrigin(item: HistoryItem | null) {
+    const endpointRef = String(item?.endpointRef || "").trim();
+    const topicID = normalizeTopicID(item?.topicID);
+    const parentID = String(item?.taskId || "").trim();
+    const generation = item?.topicGeneration ?? 0;
+    if (!endpointRef || !topicID || !parentID || endpointRef !== untracked(submitEndpointRef)) return null;
+    const scope = topicHistoryScope(endpointRef, topicID);
+    if (untracked(consoleTopicsEnabled) && (scope !== historyScope() || generation !== (historyGenerations.get(scope) ?? 0))) return null;
+    return { endpointRef, topicID, parentID, generation };
+  }
+
+  // Sends a running subagent of the reply `item` a message
   // from its panel (WorkerMessageComposer): the runtime queues it for that worker alone, which takes
   // it at its next step. A worker that cannot take it is refused with the runtime's `code`
   // (child_finished, child_unsupported, ...): nothing was sent, and the panel keeps the draft.
   async function sendWorkerMessage(item: HistoryItem | null, workerID: string, text: string): Promise<WorkerSendOutcome> {
     const task = String(text || "").trim();
-    const endpointRef = String(item?.endpointRef || untracked(submitEndpointRef) || "").trim();
     if (!task || !workerID) return { ok: false, code: "empty", message: "" };
-    if (!endpointRef) return { ok: false, code: "", message: untracked(submitBlockedMessage) || t("msg_select_endpoint") };
-    const topicID = untracked(consoleTopicsEnabled) ? normalizeTopicID(untracked(selectedTopicID)) : "";
+    const origin = workerMessageOrigin(item);
+    if (!origin) return { ok: false, code: "stale_run", message: t("chat_worker_run_stale") };
     try {
-      await runtimeApiFetchForEndpoint(endpointRef, "/tasks", {
+      await runtimeApiFetchForEndpoint(origin.endpointRef, "/tasks", {
         method: "POST",
-        body: { task, topic_id: topicID, steer_target_child_id: workerID, trigger: CONSOLE_CHAT_TRIGGER },
+        body: {
+          task, topic_id: origin.topicID, topic_generation: origin.generation,
+          steer_target_task_id: origin.parentID, steer_target_child_id: workerID, trigger: CONSOLE_CHAT_TRIGGER,
+        },
       });
       return { ok: true };
     } catch (error: any) {
@@ -4242,8 +4307,10 @@ export function createChatController() {
 
   // Sends text a worker could not take to the main agent, as a message in the conversation (when the
   // person chose to from the worker's panel; never on its own).
-  function sendToMainAgent(text: string): Promise<boolean> {
-    return submitTask({ text, keyboardDismissed: true });
+  function sendToMainAgent(item: HistoryItem | null, text: string): Promise<boolean> {
+    const origin = workerMessageOrigin(item);
+    if (!origin) return Promise.resolve(false);
+    return submitTask({ text, keyboardDismissed: true, expectedTopicGeneration: origin.generation });
   }
 
 
@@ -4393,12 +4460,16 @@ export function createChatController() {
       return;
     }
     const endpointRef = edit.endpointRef;
-    const llmProfile = String(untracked(composerLLMProfile) || "").trim();
+    const scope = topicHistoryScope(endpointRef, edit.topicID);
     // The edit still belongs to the conversation on screen (the user may leave while it is sent).
-    const current = () => viewActive && untracked(messageEdit) === edit && untracked(submitEndpointRef) === endpointRef;
+    const current = () => viewActive && untracked(messageEdit) === edit && historyScope() === scope;
+    if (pendingHistoryProfile?.scope === scope) {
+      if (!(await waitForHistoryProfile(scope)) || !current() || untracked(sending) || text !== String(untracked(taskInput) || "").trim()) return;
+    }
+    const llmProfile = String(untracked(composerLLMProfile) || "").trim();
     let release = () => {};
     batch(() => {
-      release = claimSending(historyScope());
+      release = claimSending(scope);
       err.set("");
     });
     historySends += 1;
@@ -4423,7 +4494,21 @@ export function createChatController() {
     const taskID = String(submitted.id).trim();
     try {
       if (!current()) return;
+      const generation = submitted.topic_generation ?? 0;
+      // Admission can predate a peer's clear. The check must start after the edit response arrives.
+      const history = await readTopicHistory(endpointRef, edit.topicID).catch(() => null);
+      if (!current()) return;
+      const currentGeneration = history?.topic_generation;
+      const change = observeHistoryGeneration(endpointRef, edit.topicID, currentGeneration);
       endMessageEdit();
+      const legacyHistory = currentGeneration === undefined && submitted.topic_generation === undefined;
+      if (!history || change !== 0 || (currentGeneration ?? (legacyHistory ? 0 : undefined)) !== generation ||
+          (historyGenerations.get(scope) ?? 0) !== generation) {
+        release();
+        reconcileHistoryProfile(scope, history);
+        await loadHistory({ preserveCurrent: true, keepError: true });
+        return;
+      }
       applyComposerTopicLLMProfile(llmProfile);
       // The conversation on screen: what came before the edited message, then the edit and its reply.
       const before = historyBeforeEdit(untracked(chatHistoryItems), edit);
@@ -4446,6 +4531,9 @@ export function createChatController() {
       const pendingSeed = newHistoryID();
       const agentHistoryID = pushHistoryItem({
         role: "agent",
+        endpointRef,
+        topicID: edit.topicID,
+        topicGeneration: generation,
         text: buildPollingHint(untracked(activeAgentName), t, pendingSeed),
         awaiting: true,
         status: normalizeTaskStatus(submitted?.status),
@@ -4644,6 +4732,9 @@ export function createChatController() {
       if (!first) {
         composerCommandsLoadSeq += 1;
         composerLLMProfilesLoadSeq += 1;
+        composerLLMProfilesRequest = null;
+        composerLLMProfilesReady = false;
+        composerLLMProfilesError = "";
         composerSkillsLoadSeq += 1;
         batch(() => {
           composerCommands.set([]);
@@ -4659,7 +4750,7 @@ export function createChatController() {
       }
       const topicID = routeTopicID();
       void refreshChatData({ preferredTopicID: topicID, preserveSelection: Boolean(topicID) }).finally(focusComposerOnDesktop);
-      void loadComposerLLMProfiles();
+      void requestComposerLLMProfiles();
     });
   });
 
@@ -5003,6 +5094,7 @@ export function createChatController() {
     setLLMProfile: (value: string) => {
       composerProfileSelection = { scope: historyScope(), value };
       syncComposerLLMProfile();
+      resolvePendingHistoryProfile(composerProfileSelection.scope);
     },
     ensureComposerCommandsLoaded,
     ensureComposerSkillsLoaded,
