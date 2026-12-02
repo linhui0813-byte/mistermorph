@@ -111,11 +111,11 @@ func ExecuteCommand(values llmutil.RuntimeValues, store *Store, cmd Command) (st
 		store.SetProfile(profile.Name)
 		return RenderSetText(profile), nil
 	case CommandReset:
-		store.Reset()
-		view, err := GetSelection(values, store.Get())
+		view, err := GetSelection(values, MainSelection{Mode: ModeAuto})
 		if err != nil {
 			return "", err
 		}
+		store.Reset()
 		return RenderResetText(view), nil
 	default:
 		return "", errors.New(UsageText())

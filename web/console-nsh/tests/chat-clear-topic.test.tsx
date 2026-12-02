@@ -145,6 +145,47 @@ test("a missed notification is reconciled on reconnect, and a re-open reads the 
   expect(reopened.shows("Previous reply")).toBe(false);
 });
 
+test("a topic reopened after a missed clear hides its cached transcript until history retry succeeds", async () => {
+  const r = runtime();
+  const history = r.api["GET /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+  let failHistory = false;
+  const { app } = await openConsole({ location: CHAT, clearTopicSockets: true, clock: true, api: {
+    ...r.api,
+    "GET /proxy:/tasks": (request) => failHistory && request.uri === historyRead("studio").slice(4)
+      ? { status: 503, body: { error: "Topic history unavailable" } }
+      : history(request),
+  } });
+  await app.waitFor("Previous command output");
+  await app.host.send("morph.pop", { location: "/e/default/chat/elsewhere" });
+  await app.waitFor("Other topic reply");
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+  r.add(turn("current", "Current question", "Current reply", 4, { topic_generation: 1 }));
+
+  const assertNoOldTranscript = () => {
+    for (const text of ["Previous question", "Previous reply", "/help", "Previous command output"]) {
+      expect(app.shows(`text:${text}`)).toBe(false);
+    }
+  };
+  failHistory = true;
+  await app.host.send("morph.fixture.hold-response", historyRead("studio"));
+  await app.host.send("morph.pop", { location: CHAT });
+  await responseHeld(app, historyRead("studio"));
+  assertNoOldTranscript();
+  expect(app.shows("Current reply")).toBe(false);
+  await app.host.send("morph.fixture.release-response", historyRead("studio"));
+  await app.waitFor("id:chat-load-error");
+  await app.waitFor("Topic history unavailable");
+  assertNoOldTranscript();
+
+  failHistory = false;
+  await app.clock!.runFor(2100);
+  await app.waitFor("Current reply");
+  assertNoOldTranscript();
+  expect(app.shows("id:chat-load-error")).toBe(false);
+  await app.host.send("morph.pop", { location: "/e/default/chat/elsewhere" });
+  await app.waitFor("Other topic reply");
+});
+
 test("late stream frames, polls and a command response cannot put older messages back", async () => {
   const r = runtime();
   const active = turn("running", "Running turn", "", 3, { status: "running", finished_at: undefined, result: undefined });
@@ -710,6 +751,38 @@ test("/models reset sends while profile resolution is pending and a late catalog
   expect(r.sends[1].json).toMatchObject({ task: "Use Default after reset", topic_id: "studio", topic_generation: 1 });
   expect(r.sends[1].json.llm_profile).toBe(undefined);
 });
+
+for (const failed of [false, true]) {
+  test(`the first message after /clear uses ${failed ? "the named profile after a failed reset" : "Default after a confirmed reset"}`, async () => {
+    const r = runtime();
+    const submit = r.api["POST /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+    const output = failed ? "error: Default model unavailable" : "LLM profile selection reset.\nCurrent LLM selection: auto";
+    const { app } = await openConsole({ location: CHAT, api: {
+      ...r.api,
+      "POST /proxy:/tasks": (request) => {
+        if (request.json.task !== "/models reset") return submit(request);
+        r.sends.push(request);
+        const reset = turn("reset", request.json.task, output, 3, { topic_generation: 0, llm_profile: undefined });
+        r.add(reset);
+        if (!failed) r.setSavedProfile("");
+        return { body: { ...reset, model_profile_reset: !failed } };
+      },
+      "GET /proxy:/tasks/reset": { body: turn("reset", "/models reset", output, 3, { topic_generation: 0, llm_profile: undefined }) },
+    } });
+    await app.waitFor("label:LLM profile: chosen");
+    await send(app, "/models reset");
+    await app.waitFor(`text:${output.replace("\n", " ")}`);
+    await app.waitFor(`label:LLM profile: ${failed ? "chosen" : "Default"}`);
+    expect(r.sends).toHaveLength(1);
+    await send(app, "/clear");
+    await app.waitFor(EMPTY);
+    await send(app, "First message after reset and clear");
+    await app.waitFor("Fresh reply");
+    expect(r.sends).toHaveLength(2);
+    expect(r.sends[1].json).toMatchObject({ task: "First message after reset and clear", topic_id: "studio", topic_generation: 1 });
+    expect(r.sends[1].json.llm_profile).toBe(failed ? "chosen" : undefined);
+  });
+}
 
 test("/models reset can run before initial Solo history and a late read cannot undo it", async () => {
   const r = runtime("_solo", "Solo");

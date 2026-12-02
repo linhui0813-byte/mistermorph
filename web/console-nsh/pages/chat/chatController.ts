@@ -3190,7 +3190,7 @@ export function createChatController() {
   let clearingScope = "";
   let submittingHistoryScope = "";
   let unversionedResetClaim = 0;
-  // A newly opened topic starts pending even when the cache has a history page to show.
+  // A newly opened topic waits for authoritative history before restoring its profile.
   let historyProfileScope = "";
   let pendingHistoryProfile: { scope: string; value?: string } | null = null;
   let historyProfileResetVersion = 0;
@@ -3414,6 +3414,7 @@ export function createChatController() {
     const scope = historyScope();
     requireInitialHistoryProfile(scope);
     const openingScope = untracked(historyItemsScope) !== scope;
+    const usesTopics = untracked(consoleTopicsEnabled);
     let profileResetVersion = historyProfileResetVersion;
     const canRestoreProfile = () => profileResetVersion === historyProfileResetVersion;
     clearPollTimers();
@@ -3436,9 +3437,12 @@ export function createChatController() {
       });
       return true;
     }
-    historyLoading.set(true);
+    batch(() => {
+      if (usesTopics && openingScope) historyItemsScope.set("");
+      historyLoading.set(true);
+    });
     try {
-      if (untracked(consoleTopicsEnabled) && (untracked(creatingTopic) || !normalizeTopicID(untracked(selectedTopicID)))) {
+      if (usesTopics && (untracked(creatingTopic) || !normalizeTopicID(untracked(selectedTopicID)))) {
         applyComposerTopicLLMProfile("");
         batch(() => {
           replaceHistoryItems([]);
@@ -3465,11 +3469,10 @@ export function createChatController() {
           historyLoadError.set(null);
         });
       };
-      // Another conversation is on screen (or none): this one as it was last time shows while the
-      // runtime answers. Its finished runs only (keepHistoryAnswer), so no reply is shown stopped
-      // half way; the answer brings the running ones.
+      // Only history without topics can show its last answer while the runtime responds.
+      // Topic history may have been cleared since the last visit.
       let shownFromLastTime = false;
-      if (!options.preserveCurrent && untracked(historyItemsScope) !== scope) {
+      if (!usesTopics && !options.preserveCurrent && openingScope) {
         const cached: any = peekResource(key) ?? (await readResource(key));
         if (!viewActive || version !== historyLoadVersion) return true;
         if (Array.isArray(cached?.items) && cached.items.length > 0 &&
@@ -3482,8 +3485,15 @@ export function createChatController() {
           shownFromLastTime = true;
         }
       }
-      const data = await requestHistory(key, endpointRef, path);
+      // A request left over from an earlier visit may predate a missed clear too.
+      const data = await requestHistory(key, endpointRef, path, usesTopics && openingScope);
       if (!viewActive || version !== historyLoadVersion) return true;
+      if (usesTopics) {
+        const generation = data?.topic_generation === undefined ? 0 : data.topic_generation;
+        if (!Array.isArray(data?.items) || !Number.isSafeInteger(generation) || generation < (historyGenerations.get(scope) ?? 0)) {
+          throw new Error(t("msg_load_failed"));
+        }
+      }
       const change = observeHistoryGeneration(endpointRef, normalizeTopicID(untracked(selectedTopicID)), data?.topic_generation);
       if (change < 0) return true;
       if (change > 0) profileResetVersion = historyProfileResetVersion;
@@ -3518,11 +3528,11 @@ export function createChatController() {
 
   // A topic's history from the runtime. Loads and refreshes asked for while one request is under
   // way share its answer (loadResource), so each request notes the sends made before it went out.
-  function requestHistory(key: string, endpointRef: string, path: string) {
+  function requestHistory(key: string, endpointRef: string, path: string, force = false) {
     return loadResource(key, () => {
       historyAskedAt.set(key, historySends);
       return runtimeApiFetchForEndpoint(endpointRef, path);
-    });
+    }, { force });
   }
 
   // Reloads the topic's latest tasks in place, for what another device added meanwhile. Nothing is
@@ -4108,7 +4118,7 @@ export function createChatController() {
 
   const usesClearCommand = (text: string) => text === "/clear" && untracked(consoleTopicsEnabled);
 
-  async function submitClear(endpointRef: string, scope: string, draftText: string, direct: boolean) {
+  async function submitClear(endpointRef: string, scope: string, draftText: string) {
     const topicID = untracked(consoleTopicsEnabled) && !untracked(creatingTopic) ? normalizeTopicID(untracked(selectedTopicID)) : "";
     if (!topicID) {
       err.set(t("chat_clear_requires_topic"));
@@ -4124,7 +4134,7 @@ export function createChatController() {
       }
       const change = observeHistoryGeneration(endpointRef, topicID, topic.generation);
       if (viewActive && scope === historyScope()) {
-        if (!direct && untracked(taskInput) === draftText) {
+        if (untracked(taskInput) === draftText) {
           taskInput.set("");
           clearChatDraft(endpointRef, topicID);
         }
@@ -4161,9 +4171,9 @@ export function createChatController() {
       return false;
     }
     const scope = historyScope();
-    if (usesClearCommand(task)) {
-      const cleared = await submitClear(endpointRef, scope, draftText, direct);
-      if (viewActive && scope === historyScope() && !options.keyboardDismissed && !direct) focusComposerOnDesktop();
+    if (!direct && usesClearCommand(task)) {
+      const cleared = await submitClear(endpointRef, scope, draftText);
+      if (viewActive && scope === historyScope() && !options.keyboardDismissed) focusComposerOnDesktop();
       return cleared;
     }
     if (!direct && untracked(composerFilesPending)) return false;
@@ -4274,7 +4284,7 @@ export function createChatController() {
       acceptedTopicID = submittedTopicID;
       if (ownClaim !== sendingClaim) return true;
       let reset: PendingModelReset | undefined;
-      if (modelReset && generation !== undefined && (historyGenerations.get(taskScope) ?? 0) <= generation) {
+      if (modelReset && submitted?.model_profile_reset !== false && generation !== undefined && (historyGenerations.get(taskScope) ?? 0) <= generation) {
         reset = {
           generation,
           legacy: resetWithoutGeneration && submitted?.topic_generation === undefined,

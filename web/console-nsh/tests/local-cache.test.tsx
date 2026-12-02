@@ -3,7 +3,7 @@
 // the app was closed, from its store on disk.
 import type { App } from "nsh/test";
 import { expect, test } from "nsh/test";
-import { openConsole, type ApiHandler, type ApiRequest } from "./harness";
+import { localEndpoint, openConsole, type ApiHandler, type ApiRequest } from "./harness";
 
 const NOW = new Date().toISOString();
 
@@ -118,7 +118,7 @@ test("the to-do list opens again with its items", async () => {
   expect(app.count("id:todo-item-task-1")).toBe(1);
 });
 
-test("a conversation opens again with its finished runs, and the run still under way comes with the answer", async () => {
+test("a topic shows its finished and running turns after its history loads again", async () => {
   const history = watched({ items: [doneTask("t1", "Where to go?", "Try Lisbon.", "topic-1")] });
   const { app } = await openConsole({
     platform: "android",
@@ -147,17 +147,25 @@ test("a conversation opens again with its finished runs, and the run still under
   await app.press("id:chat-topic-topic-1");
   await app.waitFor("text:And where to stay?");
   await app.waitFor("text:Try Lisbon.");
-  expect(history.last().texts).toContain("Try Lisbon.");
+  expect(history.last().texts).not.toContain("Try Lisbon.");
   expect(history.last().texts).not.toContain("And where to stay?");
+});
 
-  // The run still under way is not kept: the next opening shows the finished one alone, then asks.
-  await app.back();
-  await app.waitFor("id:chat-back", { state: "gone" });
-  await app.press("id:chat-topic-topic-2");
-  await app.waitFor("id:chat-back");
-  await app.back();
-  await app.waitFor("id:chat-back", { state: "gone" });
-  await app.press("id:chat-topic-topic-1");
+test("chat without topics still shows its cached finished turns while reloading", async () => {
+  const finished = doneTask("t1", "Where to go?", "Try Lisbon.", "");
+  const running = runningTask("t2", "And where to stay?", "");
+  const history = watched({ items: [running, finished] });
+  const { app } = await openConsole({
+    location: "/e/default/chat",
+    endpoints: [localEndpoint({ mode: "serve" })],
+    api: { "GET /proxy:/tasks": history.handler, "GET /proxy:/tasks/t2": { body: running } },
+  });
+  await app.waitFor("text:Try Lisbon.");
+  await app.waitFor("text:And where to stay?");
+  await app.host.send("morph.pop", { location: "/e/default/contacts" });
+  await gone(app, "text:Try Lisbon.");
+  history.watch(app);
+  await app.host.send("morph.pop", { location: "/e/default/chat" });
   await app.waitFor("text:And where to stay?");
   expect(history.last().texts).toContain("Try Lisbon.");
   expect(history.last().texts).not.toContain("And where to stay?");

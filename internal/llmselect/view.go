@@ -137,8 +137,10 @@ func RenderSetText(profile ProfileInfo) string {
 	return "Primary LLM profile set to " + formatProfile(profile)
 }
 
+const ResetTextHeading = "LLM profile selection reset."
+
 func RenderResetText(view SelectionView) string {
-	return "LLM profile selection reset.\n" + RenderSelectionText(view)
+	return ResetTextHeading + "\n" + RenderSelectionText(view)
 }
 
 func UsageText() string {

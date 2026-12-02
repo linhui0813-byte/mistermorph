@@ -27,7 +27,7 @@ const RUNNING = {
 async function openRunning(answer: (request: ApiRequest) => { status?: number; body: unknown }, generation = 0) {
   const posts: any[] = [];
   const task = { ...RUNNING, topic_generation: generation };
-  const { app } = await openConsole({
+  const { app, calls } = await openConsole({
     location: CHAT,
     api: {
       "GET /proxy:/topics": TOPICS,
@@ -43,7 +43,7 @@ async function openRunning(answer: (request: ApiRequest) => { status?: number; b
   await app.waitFor("label:Curie · Subagent · Running");
   await app.press("label:Curie · Subagent · Running");
   await app.waitFor("id:chat-worker-message-input");
-  return { app, posts };
+  return { app, posts, calls };
 }
 
 test("the worker panel's field sends to that worker, and the message shows queued in its record", async () => {
@@ -92,4 +92,18 @@ test("a worker the runtime reports finished keeps the draft; the main agent gets
   expect(posts[1].task).toBe("also add a title");
   expect(posts[1].steer_target_child_id).toBeUndefined();
   await app.waitUntil(() => app.count("id:chat-item-user") === 2);
+});
+
+test("a stale worker's /clear fallback uses task admission with the worker's generation", async () => {
+  const { app, posts, calls } = await openRunning((request) => request.json?.steer_target_child_id
+    ? { status: 409, body: { code: "child_finished", error: "The worker finished." } }
+    : { status: 400, body: { error: "The conversation has been cleared" } });
+  await app.type("id:chat-worker-message-input", "/clear");
+  await app.press("id:chat-worker-message-send");
+  await app.waitFor("id:chat-worker-message-to-parent");
+  await app.press("id:chat-worker-message-to-parent");
+  await app.waitUntil(() => posts.length >= 2 || calls.some((request) => request.uri?.endsWith("/clear")));
+  expect(calls.some((request) => request.uri?.endsWith("/clear"))).toBe(false);
+  expect(posts[1]).toMatchObject({ task: "/clear", topic_id: "topic-1", topic_generation: 0 });
+  expect(posts[1].steer_target_child_id).toBeUndefined();
 });

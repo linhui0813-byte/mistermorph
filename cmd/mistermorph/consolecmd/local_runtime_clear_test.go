@@ -19,6 +19,7 @@ import (
 	agentlinkruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/agentlink"
 	"github.com/quailyquaily/mistermorph/internal/contextcheckpoint"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
+	"github.com/quailyquaily/mistermorph/internal/llmselect"
 	"github.com/quailyquaily/mistermorph/internal/llmutil"
 	"github.com/quailyquaily/mistermorph/internal/memories"
 	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
@@ -27,6 +28,107 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/workspace"
 	"github.com/quailyquaily/mistermorph/llm"
 )
+
+func TestConsoleConfirmedModelResetSurvivesClearAndReplay(t *testing.T) {
+	f := newEditRuntimeFixture(t)
+	selection := llmselect.ProcessStore()
+	previous := selection.Get()
+	t.Cleanup(func() { selection.SetProfile(previous.ManualProfile) })
+	generation := f.rt.generation
+	generation.llmValues = llmutil.RuntimeValues{Provider: "openai", Model: "default-model"}
+	generation.commonDeps.ResolveLLMRouteWithProfile = func(purpose, profile string) (llmutil.ResolvedRoute, error) {
+		route, err := generation.commonDeps.ResolveLLMRoute(purpose)
+		route.ClientConfig.Model = profile + "-model"
+		return route, err
+	}
+	register := func() *http.ServeMux {
+		mux := http.NewServeMux()
+		daemonruntime.RegisterRoutes(mux, daemonruntime.RoutesOptions{Mode: "console", AuthToken: "token", TaskTopic: daemonruntime.TaskTopicRoutes{
+			TaskReader: f.rt.store, TopicReader: f.rt.store, Submit: f.rt.submitTask, ClearTopic: f.rt.clearTopic,
+		}})
+		return mux
+	}
+	mux := register()
+	request := func(method, path, body string, out any) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code >= 300 || json.Unmarshal(rec.Body.Bytes(), out) != nil {
+			t.Fatalf("%s %s = %d: %s", method, path, rec.Code, rec.Body)
+		}
+	}
+	post := func(body daemonruntime.SubmitTaskRequest) daemonruntime.SubmitTaskResponse {
+		t.Helper()
+		body.TopicID = f.topicID
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response daemonruntime.SubmitTaskResponse
+		request(http.MethodPost, "/tasks", string(raw), &response)
+		return response
+	}
+	take := func(id string) consoleLocalTaskJob {
+		t.Helper()
+		job, ok := f.rt.takePendingJob(id)
+		if !ok {
+			t.Fatalf("no model turn for %s", id)
+		}
+		job.Generation.release()
+		return job
+	}
+	profile := func(wantGeneration uint64, wantProfile string) string {
+		t.Helper()
+		var history struct {
+			Generation uint64  `json:"topic_generation"`
+			Current    *string `json:"current_llm_profile"`
+		}
+		request(http.MethodGet, "/tasks?limit=1&topic_id="+f.topicID, "", &history)
+		if history.Generation != wantGeneration || history.Current == nil || *history.Current != wantProfile {
+			t.Fatalf("history = %+v, want generation %d and profile %q", history, wantGeneration, wantProfile)
+		}
+		return *history.Current
+	}
+
+	zero := uint64(0)
+	named := post(daemonruntime.SubmitTaskRequest{Task: "Use a named model", TopicGeneration: &zero, LLMProfile: "chosen"})
+	if job := take(named.ID); job.Model != "chosen-model" {
+		t.Fatalf("named turn used %q", job.Model)
+	}
+	profile(0, "chosen")
+	selection.SetProfile("chosen")
+	generation.llmValues.Routes.PurposeRoutes.MainLoop.Profile = "missing"
+	failed := post(daemonruntime.SubmitTaskRequest{Task: "/models reset", TopicGeneration: &zero})
+	if failed.ModelProfileReset == nil || *failed.ModelProfileReset || selection.Get().ManualProfile != "chosen" {
+		t.Fatalf("failed reset changed the model selection: %+v, selection = %+v", failed, selection.Get())
+	}
+	profile(0, "chosen")
+	generation.llmValues.Routes.PurposeRoutes.MainLoop.Profile = ""
+	reset := post(daemonruntime.SubmitTaskRequest{Task: "/MoDeLs@Console RESET", TopicGeneration: &zero})
+	if reset.Status != daemonruntime.TaskDone || reset.ModelProfileReset == nil || !*reset.ModelProfileReset {
+		t.Fatalf("reset = %+v", reset)
+	}
+	post(daemonruntime.SubmitTaskRequest{Task: "/models list", TopicGeneration: &zero})
+	f.rt.store = f.openStore(t)
+	mux = register()
+	profile(0, "")
+	var cleared daemonruntime.TopicInfo
+	request(http.MethodPost, "/topics/"+f.topicID+"/clear", "", &cleared)
+	if cleared.Generation != 1 || cleared.LastLLMProfile != "" {
+		t.Fatalf("clear = %+v", cleared)
+	}
+	f.rt.store = f.openStore(t)
+	mux = register()
+	next := post(daemonruntime.SubmitTaskRequest{
+		Task: "First turn after clear", TopicGeneration: &cleared.Generation, LLMProfile: profile(1, ""),
+	})
+	if job := take(next.ID); job.TopicGeneration != 1 || job.Model != "main-model" {
+		t.Fatalf("first turn admitted in generation %d using %q", job.TopicGeneration, job.Model)
+	}
+}
 
 func TestDeleteClearedTopicRemovesAllGenerationSnapshots(t *testing.T) {
 	rt, old, _ := newConsoleProgressPersistenceRuntime(t, nil, "work", false)

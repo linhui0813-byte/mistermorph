@@ -2392,6 +2392,13 @@ func (r *consoleLocalRuntime) handleConsoleRuntimeCommand(generation *consoleLoc
 		workspaceDir = ""
 	}
 	resp, submitErr := r.submitSyntheticTask(generation, task, output, "", timeout, topicID, strings.TrimSpace(req.TopicTitle), workspaceDir, trigger)
+	if normalizedCmd == "/models" && submitErr == nil {
+		command, _, parseErr := llmselect.ParseCommand(task)
+		if parseErr == nil && command.Action == llmselect.CommandReset {
+			succeeded := err == nil
+			resp.ModelProfileReset = &succeeded
+		}
+	}
 	return resp, true, submitErr
 }
 

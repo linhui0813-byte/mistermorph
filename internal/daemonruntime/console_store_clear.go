@@ -7,6 +7,7 @@ import (
 
 	"github.com/quailyquaily/mistermorph/internal/chatcommands"
 	"github.com/quailyquaily/mistermorph/internal/chathistory"
+	"github.com/quailyquaily/mistermorph/internal/llmselect"
 	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
@@ -36,7 +37,7 @@ func (s *ConsoleFileStore) ClearTopic(id string) (TopicInfo, error) {
 	if !ok || topicDeleted(topic) {
 		return TopicInfo{}, ErrTopicNotFound
 	}
-	// The Console restores the topic's profile from its latest non-steered turn. Keep
+	// The Console restores the topic's profile from its latest model turn or reset. Keep
 	// that choice available even while the next generation has no turns.
 	topic.LastLLMProfile = s.currentTopicLLMProfileLocked(topic)
 	topic.Generation++
@@ -75,7 +76,19 @@ func usesConsoleModelProfile(task TaskInfo) bool {
 	switch chatcommands.NormalizeCommand(word) {
 	case "/reset", "/clear":
 		return false
-	case "/help", "/models", "/skills", "/workspace", "/stop":
+	case "/models":
+		if len(task.FileReferences) > 0 {
+			return true
+		}
+		// A successful synthetic reset is journaled with an empty profile (explicit Default).
+		// Check its recorded result since failed synthetic commands also finish with TaskDone.
+		if task.Status != TaskDone || task.StartedAt != nil || task.Error != "" {
+			return false
+		}
+		command, handled, err := llmselect.ParseCommand(task.Task)
+		firstLine, _, _ := strings.Cut(chathistory.TaskResultOutput(task.Result), "\n")
+		return handled && err == nil && command.Action == llmselect.CommandReset && firstLine == llmselect.ResetTextHeading
+	case "/help", "/skills", "/workspace", "/stop":
 		// File attachments bypass the synthetic command handlers.
 		return len(task.FileReferences) > 0
 	case "/ctx":
