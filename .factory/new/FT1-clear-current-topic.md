@@ -124,3 +124,9 @@ notes:
 - The configured Go gate still stops at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, reproduced on origin/master. The full go test did not run. The Console calendar failure also reproduced on origin/master.
 - No physical tablet or installed desktop app was checked.
 - Round 5 of 3, so this stays in review/ for the owner.
+
+## caesar · 2026-12-02 09:48
+OK, send it back to new/
+
+## factory · 2026-12-02 09:48
+Queued for round 6 on the existing branch. Address all three P1 findings from round 5, test the fixes, and return the new commit to review/.
