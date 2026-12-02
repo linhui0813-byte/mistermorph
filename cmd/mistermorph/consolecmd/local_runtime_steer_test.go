@@ -161,6 +161,32 @@ func TestConsoleSteerCommandInputGetsAReply(t *testing.T) {
 	}
 }
 
+func TestRejectedConsoleSteerKeepsTopicModel(t *testing.T) {
+	f := newConsoleSteerFixture(t)
+	if err := f.store.Update("task_active", func(task *daemonruntime.TaskInfo) {
+		task.LLMProfile = "chosen"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.lease.SteerQueue.Close()
+	resp := f.submit(t, "One more change")
+	if !resp.SteerRejected || resp.SteerTargetTaskID != "" {
+		t.Fatalf("rejected steer = %+v", resp)
+	}
+	f.rt.steerResponder().Wait()
+	task, _ := f.output(t, resp.ID)
+	if !task.SteerRejected {
+		t.Fatalf("rejected steer record = %+v", task)
+	}
+	if len(f.requests) != 0 {
+		t.Fatalf("rejected steer made %d model requests", len(f.requests))
+	}
+	cleared, err := f.rt.clearTopic(f.topicID)
+	if err != nil || cleared.LastLLMProfile != "chosen" {
+		t.Fatalf("cleared topic = %+v, err = %v", cleared, err)
+	}
+}
+
 func TestConsoleSuccessiveSteersEachGetTheirReplyInOrder(t *testing.T) {
 	f := newConsoleSteerFixture(t)
 	f.reply = func(req llm.Request) (llm.Result, error) {

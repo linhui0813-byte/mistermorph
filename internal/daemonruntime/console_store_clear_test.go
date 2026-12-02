@@ -208,6 +208,76 @@ func TestClearTopicSavesLatestModelProfile(t *testing.T) {
 	}
 }
 
+func TestTopicHistoryProfileLooksPastNonModelPages(t *testing.T) {
+	for _, profile := range []string{"new-model", ""} {
+		name := profile
+		if name == "" {
+			name = "explicit Default"
+		}
+		t.Run(name, func(t *testing.T) {
+			store, err := NewConsoleFileStore(ConsoleFileStoreOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			topic, err := store.CreateNamedTopic("Studio")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			add := func(task TaskInfo) {
+				t.Helper()
+				if err := store.AdmitTask(&task, TaskTrigger{}, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add(TaskInfo{ID: "old", TopicID: topic.ID, Task: "Old model turn", LLMProfile: "old-model", CreatedAt: now, Status: TaskDone})
+			if _, err := store.ClearTopic(topic.ID); err != nil {
+				t.Fatal(err)
+			}
+			add(TaskInfo{ID: "latest-model", TopicID: topic.ID, Task: "New model turn", LLMProfile: profile, CreatedAt: now.Add(time.Second), Status: TaskDone})
+			add(TaskInfo{ID: "old-rejection", TopicID: topic.ID, Task: "Rejected follow-up", CreatedAt: now.Add(2 * time.Second), Status: TaskDone,
+				Result: map[string]any{"steer_reply_status": "not_queued"}})
+
+			// Check the legacy rejection before adding a still-running, newly marked rejection.
+			mux := http.NewServeMux()
+			RegisterRoutes(mux, RoutesOptions{Mode: "console", AuthToken: "token", TaskTopic: TaskTopicRoutes{TaskReader: store, TopicReader: store}})
+			checkPage := func(wantID string) {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/tasks?limit=1&topic_id="+topic.ID, nil)
+				req.Header.Set("Authorization", "Bearer token")
+				mux.ServeHTTP(rec, req)
+				var page struct {
+					Items          []TaskInfo `json:"items"`
+					NextCursor     string     `json:"next_cursor"`
+					TopicGen       uint64     `json:"topic_generation"`
+					LastProfile    string     `json:"last_llm_profile"`
+					CurrentProfile *string    `json:"current_llm_profile"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != http.StatusOK ||
+					len(page.Items) != 1 || page.Items[0].ID != wantID || page.NextCursor == "" ||
+					page.TopicGen != 1 || page.LastProfile != "old-model" || page.CurrentProfile == nil || *page.CurrentProfile != profile {
+					t.Fatalf("history = %s, profile = %q, err = %v", rec.Body, profile, err)
+				}
+			}
+			checkPage("old-rejection")
+
+			var rejected TaskInfo
+			if err := json.Unmarshal([]byte(`{"steer_rejected":true}`), &rejected); err != nil {
+				t.Fatal(err)
+			}
+			rejected.ID, rejected.TopicID, rejected.Task = "new-rejection", topic.ID, "Another rejected follow-up"
+			rejected.CreatedAt, rejected.Status = now.Add(3*time.Second), TaskRunning
+			add(rejected)
+			checkPage("new-rejection")
+			cleared, err := store.ClearTopic(topic.ID)
+			if err != nil || cleared.LastLLMProfile != profile {
+				t.Fatalf("cleared history = %+v, profile = %q, err = %v", cleared, profile, err)
+			}
+		})
+	}
+}
+
 func TestClearTopicRoutesLateUpdatesToArchivedObserver(t *testing.T) {
 	var visible, archived []TaskStatus
 	store, err := NewConsoleFileStore(ConsoleFileStoreOptions{

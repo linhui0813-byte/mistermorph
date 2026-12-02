@@ -70,7 +70,8 @@ export function lastUsedChatLLMProfile(rawTasks, savedProfile = "") {
     const id = text(task?.id);
     // Match the daemon's soloRecordID: thread cards and summaries are not model turns.
     if (id.startsWith("solothread_") || id.startsWith("solosummary_") ||
-        text(task?.steer_target_task_id) || !usesModelProfile(task)) {
+        text(task?.steer_target_task_id) || task?.steer_rejected === true ||
+        task?.result?.steer_reply_status === "not_queued" || !usesModelProfile(task)) {
       continue;
     }
     const parsedCreatedAt = Date.parse(text(task?.created_at));
@@ -81,6 +82,12 @@ export function lastUsedChatLLMProfile(rawTasks, savedProfile = "") {
     }
   }
   return latestTask === null ? text(savedProfile) : text(latestTask.llm_profile);
+}
+
+export function historyChatLLMProfile(history) {
+  // The server's choice covers the entire current generation, including an explicit Default.
+  if (typeof history?.current_llm_profile === "string") return text(history.current_llm_profile);
+  return lastUsedChatLLMProfile(history?.items, history?.last_llm_profile);
 }
 
 export function resolveAvailableChatLLMProfile(rawProfile, profiles) {

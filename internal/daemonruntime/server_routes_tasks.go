@@ -75,8 +75,9 @@ func (routes *routeRegistration) registerTaskRoutes() {
 			}
 			var items []TaskInfo
 			var topic TopicInfo
+			var currentProfile string
 			if console, ok := reader.(*ConsoleFileStore); ok && listOpts.TopicID != "" {
-				items, topic = console.ListTopicTasks(listOpts)
+				items, topic = console.listTopicTasks(listOpts, &currentProfile)
 			} else {
 				items = reader.List(listOpts)
 			}
@@ -88,9 +89,10 @@ func (routes *routeRegistration) registerTaskRoutes() {
 			if topic.ID != "" {
 				_ = json.NewEncoder(w).Encode(struct {
 					pagination.Page[TaskInfo]
-					TopicGeneration uint64 `json:"topic_generation"`
-					LastLLMProfile  string `json:"last_llm_profile"`
-				}{page, topic.Generation, topic.LastLLMProfile})
+					TopicGeneration   uint64 `json:"topic_generation"`
+					LastLLMProfile    string `json:"last_llm_profile"`
+					CurrentLLMProfile string `json:"current_llm_profile"`
+				}{page, topic.Generation, topic.LastLLMProfile, currentProfile})
 			} else {
 				_ = json.NewEncoder(w).Encode(page)
 			}

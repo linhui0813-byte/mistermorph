@@ -691,6 +691,10 @@ func (s *ConsoleFileStore) List(opts TaskListOptions) []TaskInfo {
 
 // ListTopicTasks reads a transcript page and its generation under the same lock.
 func (s *ConsoleFileStore) ListTopicTasks(opts TaskListOptions) ([]TaskInfo, TopicInfo) {
+	return s.listTopicTasks(opts, nil)
+}
+
+func (s *ConsoleFileStore) listTopicTasks(opts TaskListOptions, currentProfile *string) ([]TaskInfo, TopicInfo) {
 	if s == nil {
 		return nil, TopicInfo{}
 	}
@@ -745,7 +749,11 @@ func (s *ConsoleFileStore) ListTopicTasks(opts TaskListOptions) ([]TaskInfo, Top
 			break
 		}
 	}
-	return out, s.topics[topicID]
+	topic := s.topics[topicID]
+	if currentProfile != nil && topic.ID != "" {
+		*currentProfile = s.currentTopicLLMProfileLocked(topic)
+	}
+	return out, topic
 }
 
 func (s *ConsoleFileStore) updateTaskOrderLocked(previous TaskInfo, existed bool, next TaskInfo) {

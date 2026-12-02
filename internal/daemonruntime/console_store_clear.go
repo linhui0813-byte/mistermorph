@@ -7,6 +7,7 @@ import (
 
 	"github.com/quailyquaily/mistermorph/internal/chatcommands"
 	"github.com/quailyquaily/mistermorph/internal/chathistory"
+	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
 
@@ -37,15 +38,7 @@ func (s *ConsoleFileStore) ClearTopic(id string) (TopicInfo, error) {
 	}
 	// The Console restores the topic's profile from its latest non-steered turn. Keep
 	// that choice available even while the next generation has no turns.
-	for _, taskID := range s.orderedIDsByTopic[id] {
-		task := s.items[taskID]
-		if task.TopicGeneration != topic.Generation || task.SteerTargetTaskID != "" ||
-			soloRecordID(task.ID) || !usesConsoleModelProfile(task) {
-			continue
-		}
-		topic.LastLLMProfile = task.LLMProfile
-		break
-	}
+	topic.LastLLMProfile = s.currentTopicLLMProfileLocked(topic)
 	topic.Generation++
 	now := time.Now().UTC()
 	cursor, err := s.appendTopicEventLocked(taskdomain.JournalTypeTopicCleared, topic, now, TaskTrigger{})
@@ -58,9 +51,26 @@ func (s *ConsoleFileStore) ClearTopic(id string) (TopicInfo, error) {
 	return topic, nil
 }
 
+func (s *ConsoleFileStore) currentTopicLLMProfileLocked(topic TopicInfo) string {
+	for _, taskID := range s.orderedIDsByTopic[topic.ID] {
+		task := s.items[taskID]
+		if task.TopicGeneration != topic.Generation || soloRecordID(task.ID) || !usesConsoleModelProfile(task) {
+			continue
+		}
+		return task.LLMProfile
+	}
+	return topic.LastLLMProfile
+}
+
 // Commands that reach the model follow the same profile rules as a regular turn. Keep
 // this in step with lastUsedChatLLMProfile in the Console, including for old task records.
 func usesConsoleModelProfile(task TaskInfo) bool {
+	if task.SteerTargetTaskID != "" || task.SteerRejected {
+		return false
+	}
+	if result, ok := task.Result.(map[string]any); ok && result["steer_reply_status"] == string(runtimecontrol.SteerNotQueued) {
+		return false
+	}
 	word, _ := chatcommands.ParseCommand(task.Task)
 	switch chatcommands.NormalizeCommand(word) {
 	case "/reset", "/clear":

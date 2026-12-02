@@ -7,6 +7,7 @@ const COMPOSER = "id:chat-composer-input";
 const SEND = "id:chat-composer-send";
 const EMPTY = "No tasks in this topic yet.";
 const NOTIFICATIONS = "/notifications/ws";
+const historyRead = (topicID: string) => `GET /tasks?limit=100&topic_id=${topicID}`;
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 20, 10, minute)).toISOString();
 
 function turn(id: string, task: string, output: string, minute: number, extra: Record<string, unknown> = {}) {
@@ -76,6 +77,10 @@ async function selectProfile(app: App, profile: string) {
 
 function socketReady(app: App, target: string) {
   return app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.socket-open" && String(item.data).includes(target)));
+}
+
+function responseHeld(app: App, key: string) {
+  return app.waitUntil(() => app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === key));
 }
 
 function socketFrame(app: App, target: string, frame: object) {
@@ -325,6 +330,101 @@ for (const transport of ["poll", "stream"]) {
   });
 }
 
+test("a poll buffered before a missed clear checks fresh history before showing its reply", async () => {
+  const r = runtime();
+  const active = turn("active", "Running turn", "", 3, { status: "running", finished_at: undefined, result: undefined });
+  r.add(active);
+  const poll = "GET /tasks/active";
+  const { app, calls } = await openConsole({ location: "/e/default/settings/general", clearTopicSockets: true, api: {
+    ...r.api,
+    "GET /proxy:/tasks/active": () => ({ body: {
+      ...turn("active", active.task, "Archived buffered poll", 4),
+      topic_generation: 0, current_topic_generation: 0,
+    } }),
+  } });
+  await app.host.send("morph.fixture.hold-response", poll);
+  await app.host.send("morph.pop", { location: CHAT });
+  await responseHeld(app, poll);
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+
+  const verification = "GET /tasks?limit=1&topic_id=studio";
+  await app.host.send("morph.fixture.hold-response", verification);
+  // Keep the normal post-poll refresh from hiding a reply the poll rendered prematurely.
+  await app.host.send("morph.fixture.hold-response", historyRead("studio"));
+  await app.host.send("morph.fixture.release-response", poll);
+  await app.waitUntil(() => app.shows("Archived buffered poll") ||
+    app.host.posts().some((item) => item.name === "morph.fixture.response-held" && item.data === verification));
+  expect(app.shows("Archived buffered poll")).toBe(false);
+  expect(calls.some((call) => call.uri === verification.slice(4))).toBe(true);
+  await app.host.send("morph.fixture.release-response", verification);
+  await app.waitFor(EMPTY);
+  await app.host.send("morph.fixture.release-response", historyRead("studio"));
+  expect(app.shows("Archived buffered poll")).toBe(false);
+  await send(app, "First turn after the missed clear");
+  await app.waitFor("Fresh reply");
+  expect(r.sends[0].json).toMatchObject({ topic_id: "studio", topic_generation: 1, llm_profile: "chosen" });
+});
+
+test("a buffered stream stamped before a missed clear checks fresh history before showing its reply", async () => {
+  const r = runtime();
+  r.add(turn("active", "Running turn", "", 3, { status: "running", finished_at: undefined, result: undefined }));
+  const { app } = await openConsole({ location: CHAT, clearTopicSockets: true, api: r.api });
+  const target = "task_id=active";
+  await socketReady(app, target);
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+  await socketFrame(app, target, {
+    topic_id: "studio", topic_generation: 0, current_topic_generation: 0, done: true, text: "Archived buffered stream",
+  });
+  await app.waitUntil(() => app.shows("Archived buffered stream") || app.shows(EMPTY));
+  expect(app.shows("Archived buffered stream")).toBe(false);
+  expect(app.shows(EMPTY)).toBe(true);
+});
+
+test("buffered stream frames are verified in order and a newer batch cannot borrow an older read", async () => {
+  const r = runtime();
+  const active = turn("active", "Running turn", "", 3, { status: "running", finished_at: undefined, result: undefined });
+  r.add(active);
+  const { app, calls } = await openConsole({ location: CHAT, clearTopicSockets: true, clock: true, api: {
+    ...r.api,
+    "GET /proxy:/tasks/active": () => ({ body: active }),
+  } });
+  const target = "task_id=active";
+  await socketReady(app, target);
+  const verification = "GET /tasks?limit=1&topic_id=studio";
+  const stamped = { topic_id: "studio", topic_generation: 0, current_topic_generation: 0 };
+  await app.host.send("morph.fixture.hold-response", verification);
+  await socketFrame(app, target, { ...stamped, text: "Live partial reply" });
+  await socketFrame(app, target, { ...stamped, text: "Live current reply" });
+  await app.clock!.runFor(200);
+  await responseHeld(app, verification);
+  expect(app.shows("Live partial reply")).toBe(false);
+  expect(app.shows("Live current reply")).toBe(false);
+  await app.host.send("morph.fixture.release-response", verification);
+  await app.waitFor("Live current reply");
+  expect(app.shows("Live partial reply")).toBe(false);
+  expect(calls.filter((call) => call.uri === verification.slice(4))).toHaveLength(1);
+
+  // Leave a successful read on the wire while the next frames arrive.
+  await app.host.send("morph.fixture.hold-response", verification);
+  await socketFrame(app, target, { ...stamped, text: "Live current reply" });
+  await app.clock!.runFor(200);
+  await app.waitUntil(() => app.host.posts().filter((item) =>
+    item.name === "morph.fixture.response-held" && item.data === verification).length === 2);
+
+  // The clear was missed and both frames were stamped before it.
+  (r.api["POST /proxy:/topics/studio/clear"] as () => StubResponse)();
+  await socketFrame(app, target, { ...stamped, text: "Archived buffered partial" });
+  await socketFrame(app, target, { ...stamped, done: true, text: "Archived buffered done" });
+  await app.host.send("morph.fixture.release-response", verification);
+  await app.clock!.runFor(200);
+  await app.waitUntil(() => calls.filter((call) => call.uri === verification.slice(4)).length === 3);
+  expect(app.shows("Archived buffered partial")).toBe(false);
+  expect(app.shows("Archived buffered done")).toBe(false);
+  await app.waitFor(EMPTY);
+  expect(app.shows("Archived buffered partial")).toBe(false);
+  expect(app.shows("Archived buffered done")).toBe(false);
+});
+
 for (const reconnect of [false, true]) {
   test(`an open peer sends with the saved ${reconnect ? "Default after reconnect" : "profile after a clear event"}`, async () => {
     const r = runtime();
@@ -481,6 +581,87 @@ for (const failure of [false, true]) {
   });
 }
 
+for (const failure of [false, true]) {
+  test(`reopened Solo waits for authoritative history that ${failure ? "fails and is retried" : "is held"} and its catalog`, async () => {
+    const r = runtime("_solo", "Solo");
+    (r.api["POST /proxy:/topics/_solo/clear"] as () => StubResponse)();
+    const history = r.api["GET /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+    let historyRequests = 0;
+    const { app } = await openConsole({ location: "/e/default/settings/general", clearTopicSockets: true, api: {
+      ...r.api,
+      "GET /proxy:/tasks": (request) => request.uri === historyRead("_solo").slice(4) && ++historyRequests === 1 && failure
+        ? { status: 503, body: { error: "Topic history unavailable" } }
+        : history(request),
+    } });
+    await app.host.send("morph.fixture.hold-response", historyRead("_solo"));
+    await app.host.send("morph.fixture.hold-response", "GET /llm/profiles");
+    await app.host.send("morph.pop", { location: "/e/default/chat/_solo" });
+    await responseHeld(app, historyRead("_solo"));
+    await responseHeld(app, "GET /llm/profiles");
+
+    await send(app, "First Solo message after reopening");
+    await app.wait(100);
+    expect(r.sends).toHaveLength(0);
+    expect(app.value(COMPOSER)).toBe("First Solo message after reopening");
+    expect(historyRequests).toBe(1);
+    await app.host.send("morph.fixture.release-response", historyRead("_solo"));
+    if (failure) {
+      await app.waitFor("Topic history unavailable");
+      expect(r.sends).toHaveLength(0);
+      expect(app.value(COMPOSER)).toBe("First Solo message after reopening");
+      await app.press(SEND);
+      await app.waitUntil(() => historyRequests === 2);
+    } else {
+      await app.waitFor(EMPTY);
+    }
+    expect(r.sends).toHaveLength(0);
+    await app.host.send("morph.fixture.release-response", "GET /llm/profiles");
+    await app.waitFor("Fresh reply");
+    expect(r.sends).toHaveLength(1);
+    expect(r.sends[0].json).toMatchObject({
+      task: "First Solo message after reopening", topic_id: "_solo", topic_generation: 1, llm_profile: "chosen",
+    });
+    expect(app.shows("Previous reply")).toBe(false);
+  });
+}
+
+test("the first Solo send uses the authoritative profile even when the latest model turn is on an older page", async () => {
+  const r = runtime("_solo", "Solo");
+  (r.api["POST /proxy:/topics/_solo/clear"] as () => StubResponse)();
+  r.add(turn("solothread_work", "Newer thread card", "Work card", 3, { topic_id: "_solo", topic_generation: 1 }));
+  const history = r.api["GET /proxy:/tasks"] as (request: ApiRequest) => StubResponse;
+  const { app } = await openConsole({ location: "/e/default/chat/_solo", api: {
+    ...r.api,
+    "GET /proxy:/tasks": (request) => {
+      const page = history(request);
+      return request.uri?.includes("topic_id=_solo")
+        ? { ...page, body: { ...(page.body as object), next_cursor: "older-model-turn", current_llm_profile: "new-profile" } }
+        : page;
+    },
+  } });
+  await app.waitFor("Newer thread card");
+  await send(app, "Use the model from older history");
+  await app.waitFor("Fresh reply");
+  expect(r.sends[0].json).toMatchObject({ topic_id: "_solo", topic_generation: 1, llm_profile: "new-profile" });
+});
+
+test("legacy Solo history preserves the last model after a rejected steer", async () => {
+  const r = runtime("_solo", "Solo");
+  (r.api["POST /proxy:/topics/_solo/clear"] as () => StubResponse)();
+  r.add(turn("latest-model", "Model turn", "Model reply", 1, {
+    topic_id: "_solo", topic_generation: 1, llm_profile: "new-profile",
+  }));
+  r.add(turn("rejected-steer", "Unaccepted follow-up", "The running task could not take this follow-up", 2, {
+    topic_id: "_solo", topic_generation: 1, llm_profile: undefined,
+    result: { final: { output: "The running task could not take this follow-up" }, steer_reply_status: "not_queued" },
+  }));
+  const { app } = await openConsole({ location: "/e/default/chat/_solo", api: r.api });
+  await app.waitFor("The running task could not take this follow-up");
+  await send(app, "Use the last real model");
+  await app.waitFor("Fresh reply");
+  expect(r.sends[0].json).toMatchObject({ topic_id: "_solo", topic_generation: 1, llm_profile: "new-profile" });
+});
+
 for (const items of [[], [{ name: "new-profile", model: "new-model" }]]) {
   test(`a cleared peer sends with Default when its saved profile is missing ${items.length ? "from a named catalog" : "from a Default-only catalog"}`, async () => {
     const r = runtime();
@@ -527,6 +708,30 @@ test("/models reset sends while profile resolution is pending and a late catalog
   await send(app, "Use Default after reset");
   await app.waitUntil(() => r.sends.length === 2);
   expect(r.sends[1].json).toMatchObject({ task: "Use Default after reset", topic_id: "studio", topic_generation: 1 });
+  expect(r.sends[1].json.llm_profile).toBe(undefined);
+});
+
+test("/models reset can run before initial Solo history and a late read cannot undo it", async () => {
+  const r = runtime("_solo", "Solo");
+  (r.api["POST /proxy:/topics/_solo/clear"] as () => StubResponse)();
+  const { app } = await openConsole({ location: "/e/default/settings/general", clearTopicSockets: true, api: r.api });
+  await app.host.send("morph.fixture.hold-response", historyRead("_solo"));
+  await app.host.send("morph.fixture.hold-response", "GET /llm/profiles");
+  await app.host.send("morph.pop", { location: "/e/default/chat/_solo" });
+  await responseHeld(app, historyRead("_solo"));
+  await responseHeld(app, "GET /llm/profiles");
+
+  await send(app, "/models reset");
+  await app.waitUntil(() => r.sends.length === 1);
+  expect(r.sends[0].json).toMatchObject({ task: "/models reset", topic_id: "_solo" });
+  expect(r.sends[0].json.llm_profile).toBe(undefined);
+  await app.host.send("morph.fixture.release-response", "GET /llm/profiles");
+  await app.host.send("morph.fixture.release-response", historyRead("_solo"));
+  await app.waitFor("Fresh reply");
+
+  await send(app, "Use Default after the early reset");
+  await app.waitUntil(() => r.sends.length === 2);
+  expect(r.sends[1].json).toMatchObject({ task: "Use Default after the early reset", topic_id: "_solo", topic_generation: 1 });
   expect(r.sends[1].json.llm_profile).toBe(undefined);
 });
 

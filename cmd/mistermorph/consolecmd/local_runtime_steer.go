@@ -107,6 +107,7 @@ func (r *consoleLocalRuntime) submitSteerTask(generation *consoleLocalRuntimeGen
 		TopicID:           job.TopicID,
 		TopicGeneration:   job.TopicGeneration,
 		SteerTargetTaskID: steerTargetTaskID,
+		SteerRejected:     !result.Queued,
 	}, nil
 }
 

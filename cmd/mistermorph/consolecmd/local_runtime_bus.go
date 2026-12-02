@@ -182,6 +182,8 @@ func (r *consoleLocalRuntime) admitTask(generation *consoleLocalRuntimeGeneratio
 	case admission.steer != nil:
 		if admission.steer.Queued {
 			info.SteerTargetTaskID = admission.steer.TaskID
+		} else {
+			info.SteerRejected = true
 		}
 		err = r.store.AdmitDerivedTask(&info, trigger, topicTitle, admission.steer.TaskID)
 	case admission.topicGeneration != nil:

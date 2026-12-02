@@ -78,6 +78,7 @@ type TaskInfo struct {
 	TopicGeneration   uint64            `json:"topic_generation,omitempty"`
 	TopicID           string            `json:"topic_id,omitempty"`
 	SteerTargetTaskID string            `json:"steer_target_task_id,omitempty"`
+	SteerRejected     bool              `json:"steer_rejected,omitempty"`
 	FileReferences    []FileReference   `json:"file_references,omitempty"`
 	Conversation      *TaskConversation `json:"conversation,omitempty"`
 	// UserReaction is the Console agent's single reaction to this task's originating message.
