@@ -139,3 +139,16 @@ All 26 focused `/clear` tests, 9 model-profile tests, the affected Go packages a
 The configured Go gate still stops on retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file is unchanged from base, where the warning was previously reproduced. A separate full Go test run failed only the three known macOS installer subtests. No physical tablet or installed desktop app was checked. Only pinned tools and dependencies were restored temporarily; no persistent installs.
 
 Moved from `new/` to `review/` for independent review of this commit.
+
+## factory · review · 2026-12-02 12:01
+head: 4901fd9c454dd328e54d2cba3a19e246ff116da8
+verdict: fix
+fix:
+- [P1] web/console-nsh/pages/chat/chatController.ts:3244: Once the catalog has loaded, a saved profile that is no longer in it keeps the pending flag forever. The picker is hidden when only Default remains, and every send is refused, including a normal message and `/models reset`. Wait only while the catalog is still loading; if the saved name is absent, fall back to Default and send. Let `/models reset` run even when profile selection is unresolved.
+notes:
+- [P2] internal/daemonruntime/console_store_clear.go:42: A steer the running task did not take is stored with no target and no model profile. Clear treats that record as the latest model turn and saves an empty profile over the topic's named one. Skip rejected steers on the server and in lastUsedChatLLMProfile, as queued steers already are.
+- The three round-5 P1s are fixed on this head. This P1 is new.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, reproduced on origin/master. A separate go test run failed only the three known macOS installer subtests, also on origin/master.
+- nsh check passed. The Console suite ran 219 files; the focused clear, edit and worker-message tests passed. todo-calendar failed and reproduced on origin/master. solo-overviews failed once and passed in isolation.
+- No physical tablet or installed desktop app was checked. No unpinned installs.
+- Round 6 of 3, so this stays in review/ for the owner.
