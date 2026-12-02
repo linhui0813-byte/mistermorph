@@ -1,16 +1,16 @@
 mistermorph - factory board
 ===========================
 Nothing at your gates | 1 with the agent | 0 done
-Drawn Dec 2, 19:10 | https://github.com/linhui0813-byte/mistermorph
+Drawn Dec 2, 19:32 | https://github.com/linhui0813-byte/mistermorph
 
 BACKLOG (0)                                 never built
     Nothing here
 
-NEW (1)                                     avg stay 1h
-    FT1     1m  Add `/clear` to restart the current Morph topic
-
-REVIEW (0)                                  avg stay 2h
+NEW (0)                                     avg stay 1h
     Nothing here
+
+REVIEW (1)                                  avg stay 2h
+    FT1     1m  Add `/clear` to restart the current Morph topic
 
 READY (0)
     Nothing here
