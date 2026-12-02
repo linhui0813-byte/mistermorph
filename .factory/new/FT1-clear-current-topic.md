@@ -205,3 +205,16 @@ Both timing regressions reproduced on the previous commit. All 38 `/clear` tests
 The configured Go gate still fails after retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run failed three macOS installer subtests. The Console passed 218/219 headless test files, all 9 Chrome files and 11 script checks; the timezone-sensitive calendar test failed again in isolation. All three failure groups reproduced on unchanged base `d4039c1d`.
 
 Moved from `new/` to `review/` for independent review of this commit. Not merged or deployed.
+
+## factory · review · 2026-12-02 16:04
+head: df8db09fc38449086e5c98a3c3533fc3aff976ef
+verdict: fix
+fix:
+- [P1] web/console-nsh/pages/chat/chatController.ts:4126: `/models reset` omits `topic_generation` whenever profile history is still pending, even after this client has observed the generation. A reset started in that window can arrive after another clear and be recorded in the new conversation, because the server skips the generation check when the field is absent. Send the known generation without waiting for profile history; omit it only when no generation has been observed yet.
+- [P1] web/console-nsh/pages/chat/chatController.ts:4253: A failed history read after an accepted `/models reset` sets needsHistory and skips applying the reset, so the composer keeps the previous profile. The next send then posts the old `llm_profile` and undoes the reset. Keep the accepted reset until a successful read confirms its generation, and do not send a normal message with the old profile meanwhile.
+notes:
+- The two round-7 P1s (buffered poll/stream checked against fresh history, and a reopened Solo topic waiting for history and the saved model) were not found again on this head.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, and that file is unchanged from origin/master. A separate go test run failed only the three known macOS installer subtests, also unchanged from origin/master.
+- nsh check passed with pinned nsh 0.6.0. The Console suite ran 219 files; the focused `/clear` suite and Chrome checks passed. todo-calendar and a desktop dialog timing assertion failed and reproduced on origin/master; the dialog file passed in isolation.
+- No physical tablet or installed desktop app was checked. No unpinned installs.
+- Round 1 of 3, so this goes back to new/ for a fix round.
