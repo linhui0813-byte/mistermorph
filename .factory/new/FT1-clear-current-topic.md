@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 7
+round: 0
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -193,3 +193,6 @@ Owner approved sending FT1 back from `review/` to `new/` for round 8 on the same
 - `/clear` starts a fresh conversation in the same Solo topic. Keep its selected model: the first new request must use that model without pre-clear context, including after reopening. Resolve the saved selection before the first normal send; do not use Default just because history or the catalog is still loading. On lookup failure keep the draft, and let `/models reset` work without waiting. Preserve the existing Default fallback when the loaded catalog confirms the selected model is no longer available. Ensure a rejected steer or paginated history cannot hide or overwrite the saved choice.
 - Before showing buffered polls or stream frames that could predate a missed clear, validate them against the server's current conversation generation and discard old-generation output.
 - Add regression tests for both timing bugs: a held poll and buffered stream cannot restore old output after clear, and the first send from a reopened cleared topic waits for history and model resolution and uses the saved model with no old context. Keep the existing missing-model and reset checks.
+
+## factory · 2026-12-02 15:02
+At the owner’s request, restarted FT1’s automatic round counter. The next build is round 1 on the same branch. The round-7 findings, acceptance criteria and three-round limit still apply.
