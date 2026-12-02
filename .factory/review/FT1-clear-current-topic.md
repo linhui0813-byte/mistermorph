@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 5
+round: 6
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -130,3 +130,12 @@ OK, send it back to new/
 
 ## factory · 2026-12-02 09:48
 Queued for round 6 on the existing branch. Address all three P1 findings from round 5, test the fixes, and return the new commit to review/.
+
+## factory · 2026-12-02 10:45
+Round 6 pushed at `4901fd9c454dd328e54d2cba3a19e246ff116da8`. Addressed the three round-5 P1s: a peer waits for the saved model profile before sending, a worker message is bound to its originating conversation generation and parent task, and an edit checks fresh server history before displaying its response or following its reply. A failed profile lookup keeps the draft for retry rather than sending with Default.
+
+All 26 focused `/clear` tests, 9 model-profile tests, the affected Go packages and `nsh check` passed. All 9 Chrome test files and 11 script checks passed. The full headless Console suite passed 217/219 files: the known `todo-calendar` timezone failures remain, and `dialog-sheet` failed a timing assertion but passed in isolation on this commit and on base.
+
+The configured Go gate still stops on retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file is unchanged from base, where the warning was previously reproduced. A separate full Go test run failed only the three known macOS installer subtests. No physical tablet or installed desktop app was checked. Only pinned tools and dependencies were restored temporarily; no persistent installs.
+
+Moved from `new/` to `review/` for independent review of this commit.
