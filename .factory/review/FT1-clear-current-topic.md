@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 1
+round: 2
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -218,3 +218,10 @@ notes:
 - nsh check passed with pinned nsh 0.6.0. The Console suite ran 219 files; the focused `/clear` suite and Chrome checks passed. todo-calendar and a desktop dialog timing assertion failed and reproduced on origin/master; the dialog file passed in isolation.
 - No physical tablet or installed desktop app was checked. No unpinned installs.
 - Round 1 of 3, so this goes back to new/ for a fix round.
+
+## factory · 2026-12-02 16:38
+Fix round 2 pushed at `17ba3a8f18354d2c770422ea435307d83a54c2e1`. An attachment-free `/models reset` now sends the topic generation the client has observed, including zero, without waiting for the model catalog or history. When the server accepts a reset but the history check fails, the next message stays in the composer rather than sending under the old model. On retry, matching history confirms Default; a newer generation uses its own saved choice.
+
+All four new request regressions failed on the previous head and passed on this commit. All 42 clear-topic tests, 9 profile tests and `nsh check` passed. The full Console suite passed 218/219 headless test files, all 9 Chrome files and all 11 script checks. The timezone-sensitive calendar test still failed on retry. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate Go tests failed only the three known macOS installer subtests. These three failure groups were previously reproduced on unchanged base `d4039c1d`. No physical tablet or installed desktop app was checked. Only pinned tools were restored temporarily; no persistent installs or dependency changes.
+
+Moved from `new/` to `review/` for independent review. Not merged or deployed.
