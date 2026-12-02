@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 6
+round: 7
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -158,3 +158,10 @@ ok go ahead
 
 ## factory · 2026-12-02 12:27
 Queued for round 7 on the existing branch. Fix the round-6 P1: wait while the model catalog is still loading; once it is loaded, retain the saved model if available, otherwise fall back to Default and send. Let `/models reset` run even when profile selection is unresolved. Add a regression test that checks the next message actually sends with Default when its saved model is missing, and cover the reset path. Return the new commit to `review/`.
+
+## factory · 2026-12-02 13:33
+Round 7 pushed at `7200505362ac10bb975fdf5d08e63dc7d291816d`. If the loaded catalog no longer contains the saved model, the next message sends with Default. If the catalog is still loading, a normal send waits; on lookup failure it keeps the draft for retry. An attachment-free `/models reset` can run without waiting for the catalog. Late responses cannot undo the reset or overwrite a newer conversation generation. The rejected-steer P2 was outside this round.
+
+All four new regression tests failed on the previous head and passed on this commit. They check the actual outgoing requests. All 30 focused clear-topic tests, 9 profile unit tests, the Console type check, 9 Chrome files, and 11 script checks passed. The full headless Console run passed 218/219 files; the calendar file failed on retry and on unchanged base. The configured Go gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate full Go tests failed three macOS installer subtests; those and the vet warning reproduced on base. No physical tablet or installed desktop app was checked. Pinned Console tools were restored temporarily; no persistent installs or manifest changes.
+
+Moved from `new/` to `review/` for independent review; not merged or deployed.
