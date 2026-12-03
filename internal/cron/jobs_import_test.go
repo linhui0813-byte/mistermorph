@@ -517,12 +517,12 @@ func TestUpgradeFromAnAgentDBBeforeTheJobsTableKeepsItsState(t *testing.T) {
 
 	store := NewStore(filepath.Join(dir, "cron.yaml"))
 	tasks, err := store.Tasks(context.Background())
-	if err != nil || jobIDs(tasks) != "kept" || TaskEnabled(tasks[0]) {
+	if err != nil || jobIDs(tasks) != "kept" || TaskEnabled(tasks[0]) || tasks[0].NotifyWeCom {
 		t.Fatalf("tasks = %+v, %v", tasks, err)
 	}
 	check := openRawAgentDB(t, path)
 	var version int
-	if err := check.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 11 {
+	if err := check.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 12 {
 		t.Fatalf("user_version = %d, %v", version, err)
 	}
 	for query, want := range map[string]int{

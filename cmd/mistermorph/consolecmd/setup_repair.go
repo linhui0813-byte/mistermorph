@@ -64,6 +64,10 @@ func (s *server) handleSetupRepairSecret(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	if strings.EqualFold(strings.Join(req.FieldPath, "."), secref.WeComWebhookPath) {
+		writeError(w, http.StatusBadRequest, "manage the WeCom webhook in Settings → Channels")
+		return
+	}
 	if len(req.FieldPath) == 0 {
 		writeError(w, http.StatusBadRequest, "field path is required")
 		return

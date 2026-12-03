@@ -19,6 +19,7 @@ func migrations() []sqlitedb.Migration {
 		{Name: "give job runs their task record", SQL: jobRunTaskSQL},
 		{Name: "create workspace uses", SQL: workspaceUsesSQL},
 		{Name: "create the models last set per inference provider", SQL: providerModelsSQL},
+		{Name: "add WeCom job completion notices", SQL: `ALTER TABLE jobs ADD COLUMN notify_wecom INTEGER NOT NULL DEFAULT 0 CHECK (notify_wecom IN (0, 1));`},
 	}
 }
 

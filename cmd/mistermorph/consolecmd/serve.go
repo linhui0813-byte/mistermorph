@@ -143,6 +143,7 @@ type server struct {
 	userName        consoleUserNameSource
 	webSockets      consoleWebSocketHandlers
 	secretStore     secref.OSStore
+	wecomTransport  http.RoundTripper
 	settingsWriteMu sync.Mutex
 	// staticETags caches the ETags of embedded Console files (static_assets.go).
 	staticETags sync.Map
@@ -580,6 +581,7 @@ func (s *server) handler() http.Handler {
 		register("/settings/agent/skills/remove", s.handleAgentSkillRemove)
 		register("/settings/agent/skills/update", s.handleAgentSkillUpdate)
 		register("/settings/console", s.handleConsoleSettings)
+		register("/settings/wecom/test", s.handleWeComTest)
 		register("/settings/wechat/login/start", s.handleWeChatLoginStart)
 		register("/settings/wechat/login/poll", s.handleWeChatLoginPoll)
 		register("/settings/x/login/start", s.handleXLoginStart)
@@ -729,6 +731,7 @@ func (s *server) startRuntimeConfigPoller(ctx context.Context) {
 	if err != nil {
 		s.logger().Warn("console_runtime_config_poll_stat_failed", "error", err.Error())
 	}
+	lastWeComConfig := readWeComReloadState(s.cfg.configPath)
 	reloadRuntimeConfig := s.reloadRuntimeConfig
 	if s.reloadRuntimeConfigFunc != nil {
 		reloadRuntimeConfig = s.reloadRuntimeConfigFunc
@@ -754,6 +757,12 @@ func (s *server) startRuntimeConfigPoller(ctx context.Context) {
 				continue
 			}
 			lastFingerprint = nextFingerprint
+			nextWeComConfig := readWeComReloadState(s.cfg.configPath)
+			skipReload := lastWeComConfig.onlyWebhookChanged(nextWeComConfig)
+			lastWeComConfig = nextWeComConfig
+			if skipReload {
+				continue
+			}
 			if err := reloadRuntimeConfig(); err != nil {
 				s.logger().Warn("console_runtime_reload_failed", "error", err.Error())
 				continue

@@ -17,6 +17,7 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/awarenessutil"
 	"github.com/quailyquaily/mistermorph/internal/channelruntime/depsutil"
 	"github.com/quailyquaily/mistermorph/internal/channelruntime/taskruntime"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	"github.com/quailyquaily/mistermorph/internal/chatcommands"
 	"github.com/quailyquaily/mistermorph/internal/chatinfo"
 	"github.com/quailyquaily/mistermorph/internal/codersessions"
@@ -322,6 +323,10 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 
 	if opts.CronEnabled {
 		cronPath := strings.TrimSpace(opts.CronPath)
+		configPath := wecom.ConfigPath(d.AgentSettingsReader)
+		if d.RuntimeConfigSource != nil {
+			configPath = d.RuntimeConfigSource.ConfigPath()
+		}
 		systemTasks := []cronstore.Task{}
 		if !opts.DisableHeartbeat && opts.Interval > 0 {
 			heartbeatCron, usedInterval, fallbackUsed, ok := cronstore.HeartbeatIntervalScheduleWithFallback(opts.Interval, DefaultHeartbeatInterval)
@@ -345,6 +350,7 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 				Requests:    opts.CronRequests,
 				// The heartbeat runs in its own lane beside these.
 				MaxConcurrency: opts.CronMaxConcurrency,
+				WeCom:          wecom.Channel{ConfigPath: configPath},
 				Run: func(ctx context.Context, due cronstore.DueTask) error {
 					task := due.Task
 					if strings.TrimSpace(task.ID) == cronstore.HeartbeatTaskID {

@@ -32,6 +32,7 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/agentlink"
 	"github.com/quailyquaily/mistermorph/internal/agentsettings"
 	awarenessdomain "github.com/quailyquaily/mistermorph/internal/awareness"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	"github.com/quailyquaily/mistermorph/internal/chatinfo"
 	"github.com/quailyquaily/mistermorph/internal/configdefaults"
 	cronstore "github.com/quailyquaily/mistermorph/internal/cron"
@@ -1606,6 +1607,7 @@ func handleTodoTasks(w http.ResponseWriter, r *http.Request, cronPath string, st
 			"llm_default_route": defaultRoute,
 			"llm_profiles":      profiles,
 			"chat_options":      todoChatOptions(r.Context(), stateDir, contactsDir, mode),
+			"wecom_configured":  (wecom.Channel{ConfigPath: wecom.ConfigPath(settingsReader)}).Configured(),
 			"runs":              cronstore.Runs(cronPath),
 		})
 		return
@@ -1667,6 +1669,7 @@ func handleTodoTasks(w http.ResponseWriter, r *http.Request, cronPath string, st
 			"llm_default_route": defaultRoute,
 			"llm_profiles":      profiles,
 			"chat_options":      todoChatOptions(r.Context(), stateDir, contactsDir, mode),
+			"wecom_configured":  (wecom.Channel{ConfigPath: wecom.ConfigPath(settingsReader)}).Configured(),
 			"runs":              cronstore.Runs(cronPath),
 		})
 		return

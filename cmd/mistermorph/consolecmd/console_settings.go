@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/quailyquaily/mistermorph/integration"
 	"github.com/quailyquaily/mistermorph/internal/agentsettings"
 	"github.com/quailyquaily/mistermorph/internal/channelopts"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	"github.com/quailyquaily/mistermorph/internal/configbootstrap"
 	"github.com/quailyquaily/mistermorph/internal/configrevision"
 	"github.com/quailyquaily/mistermorph/internal/configsettings"
@@ -224,6 +226,7 @@ type consoleGuardSettingsUpdatePayload struct {
 }
 
 type consoleSettingsUpdatePayload struct {
+	WeComWebhook    *string                               `json:"wecom_webhook,omitempty"`
 	ConfigRevision  string                                `json:"config_revision,omitempty"`
 	ConfigChanges   map[string]json.RawMessage            `json:"config_changes,omitempty"`
 	Reset           []string                              `json:"reset,omitempty"`
@@ -345,6 +348,7 @@ func prepareConsoleSecretUpdates(ctx context.Context, req *consoleSettingsUpdate
 }
 
 func (s *server) handleConsoleSettings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPut {
 		s.settingsWriteMu.Lock()
 		defer s.settingsWriteMu.Unlock()
@@ -396,6 +400,7 @@ func (s *server) handleConsoleSettingsGet(w http.ResponseWriter, _ *http.Request
 		"mixin":            settings.Mixin,
 		"discord":          settings.Discord,
 		"wechat":           settings.WeChat,
+		"wecom":            map[string]bool{"configured": wecom.SecretID(doc) != ""},
 		"whatsapp":         settings.WhatsApp,
 		"bluesky":          settings.Bluesky,
 		"x":                settings.X,
@@ -455,7 +460,7 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 	committed := false
 	defer func() {
 		if !committed {
-			secref.DeleteOSSecrets(r.Context(), s.secretStore, newSecretIDs)
+			secref.DeleteOSSecrets(context.WithoutCancel(r.Context()), s.secretStore, newSecretIDs)
 		}
 	}()
 	if req.AuthProfiles != nil {
@@ -534,7 +539,7 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if !hasLegacyUpdate && req.Endpoints == nil && req.AuthProfiles == nil && len(configUpdate.Changes) == 0 && len(configUpdate.Reset) == 0 {
+	if !hasLegacyUpdate && req.WeComWebhook == nil && req.Endpoints == nil && req.AuthProfiles == nil && len(configUpdate.Changes) == 0 && len(configUpdate.Reset) == 0 {
 		writeError(w, http.StatusBadRequest, "no settings changes")
 		return
 	}
@@ -573,6 +578,19 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 				return
 			}
 		}
+	}
+	if req.WeComWebhook != nil {
+		var ids []string
+		serialized, ids, err = applyWeComWebhook(r.Context(), serialized, *req.WeComWebhook, s.secretStore)
+		if err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, wecom.ErrInvalidWebhook) {
+				status = http.StatusBadRequest
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+		newSecretIDs = append(newSecretIDs, ids...)
 	}
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -639,6 +657,7 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 		"mixin":            next.Mixin,
 		"discord":          next.Discord,
 		"wechat":           next.WeChat,
+		"wecom":            map[string]bool{"configured": wecom.SecretID(doc) != ""},
 		"whatsapp":         next.WhatsApp,
 		"bluesky":          next.Bluesky,
 		"x":                next.X,

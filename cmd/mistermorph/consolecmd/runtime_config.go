@@ -141,6 +141,7 @@ func loadConsoleRuntimeConfig(configPath string, overrides consoleRuntimeOverrid
 
 	configPath = pathutil.ExpandHomePath(strings.TrimSpace(configPath))
 	if configPath != "" {
+		v.SetConfigFile(configPath)
 		if err := configutil.ReadExpandedConfig(v, configPath, nil); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}

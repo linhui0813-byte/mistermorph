@@ -10,6 +10,7 @@ import (
 	"time"
 
 	awarenessdomain "github.com/quailyquaily/mistermorph/internal/awareness"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	"github.com/quailyquaily/mistermorph/internal/configdefaults"
 	cronstore "github.com/quailyquaily/mistermorph/internal/cron"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
@@ -30,6 +31,7 @@ type CronLoopOptions struct {
 	// MaxConcurrency is how many TODO items may run at once; values below 1 mean 1. System tasks
 	// (the heartbeat) run beside them in a lane of their own, so long items do not hold them up.
 	MaxConcurrency int
+	WeCom          wecom.Channel
 }
 
 // CronRequest asks a cron loop to run a task now. A zero Cause is a person's (manual).
@@ -454,7 +456,32 @@ func (r *cronLoopRunner) runItem(ctx context.Context, id string, item cronstore.
 	r.board.Finish(id, item.RunID, status, r.now())
 	r.clearInFlight(id)
 	r.chain(ctx, item, status)
+	if stored && item.Task.NotifyWeCom {
+		r.notifyWeCom(ctx, item, status)
+	}
 	return status
+}
+
+func (r *cronLoopRunner) notifyWeCom(ctx context.Context, item cronstore.DueTask, status string) {
+	var outcome string
+	switch status {
+	case cronstore.RunStatusDone:
+		outcome = "completed"
+	case cronstore.RunStatusFailed:
+		outcome = "failed"
+	default:
+		return
+	}
+	title := strings.TrimSpace(item.Task.Title)
+	if title == "" {
+		title = cronstore.DefaultTaskTitle
+	}
+	message := fmt.Sprintf("Mister Morph: Job %s\nRun: %s\n%s", outcome, item.RunID, title)
+	// The job already ended. A delivery error does not retry the job or change its outcome.
+	err := r.opts.WeCom.Send(context.WithoutCancel(ctx), message)
+	if err != nil && !errors.Is(err, wecom.ErrNotConfigured) {
+		r.warn("cron_wecom_notify_error", "run_id", item.RunID, "error", err.Error())
+	}
 }
 
 // onceRetryNote says, for a failed run a one-time ("at") schedule started, when the schedule is

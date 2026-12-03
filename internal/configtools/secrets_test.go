@@ -9,6 +9,7 @@ import (
 
 	"github.com/quailyquaily/mistermorph/internal/configbootstrap"
 	"github.com/quailyquaily/mistermorph/internal/configsettings"
+	"github.com/quailyquaily/mistermorph/internal/secref"
 	"gopkg.in/yaml.v3"
 )
 
@@ -211,5 +212,15 @@ func TestGetHidesParseErrors(t *testing.T) {
 	_, err = NewGetTool(Options{ConfigPath: path}).Execute(context.Background(), map[string]any{})
 	if err == nil {
 		t.Fatal("config_get of an invalid config succeeded")
+	}
+}
+
+func TestGetMasksWeComWebhook(t *testing.T) {
+	const key = "private-wecom-fixture"
+	const url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key
+	path := dbConfig(t, configWith(t, secref.WeComWebhookPath, url))
+	for _, read := range readsOf(secref.WeComWebhookPath) {
+		_, text := runGet(t, path, read)
+		mustNotContain(t, "config_get", text, key, url)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	awarenessdomain "github.com/quailyquaily/mistermorph/internal/awareness"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	cronstore "github.com/quailyquaily/mistermorph/internal/cron"
 )
 
@@ -22,6 +23,7 @@ type jobLoop struct {
 	store    *cronstore.Store
 	requests chan CronRequest
 	now      time.Time
+	wecom    wecom.Channel
 
 	mu   sync.Mutex
 	fail map[string]error
@@ -56,6 +58,7 @@ func startJobLoop(t *testing.T, tasks []cronstore.Task, configure func(*jobLoop)
 			Path:           path,
 			Requests:       l.requests,
 			MaxConcurrency: 4,
+			WeCom:          l.wecom,
 			Now: func() time.Time {
 				l.mu.Lock()
 				defer l.mu.Unlock()

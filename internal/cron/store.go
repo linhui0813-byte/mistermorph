@@ -164,7 +164,7 @@ type rowsQueryer interface {
 
 func readTasks(ctx context.Context, q rowsQueryer) ([]Task, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id, title, enabled, at, cron, tz, content, chat_id, mention, llm_profile,
-		workspace_dir, bash_env, last_run_at, last_run_status, triggers, uses, join_mode FROM jobs ORDER BY position, id`)
+		workspace_dir, bash_env, last_run_at, last_run_status, triggers, uses, join_mode, notify_wecom FROM jobs ORDER BY position, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func readTasks(ctx context.Context, q rowsQueryer) ([]Task, error) {
 		var lastRun sql.NullString
 		if err := rows.Scan(&task.ID, &task.Title, &enabled, &task.At, &task.Cron, &task.TZ, &task.Content, &task.ChatID,
 			&task.Mention, &task.LLMProfile, &task.WorkspaceDir, &bashEnv, &lastRun, &task.LastRunStatus,
-			&triggers, &uses, &task.Join); err != nil {
+			&triggers, &uses, &task.Join, &task.NotifyWeCom); err != nil {
 			return nil, err
 		}
 		if err := decodeTriggersAndUses(triggers, uses, &task); err != nil {
@@ -429,6 +429,7 @@ func (s *Store) AddOnce(task Task) (AddResult, error) {
 // withAddExtras gives out, the task an add keeps, what asked may carry beyond its schedule: its
 // uses and join, and triggers that are put after the schedule's own.
 func withAddExtras(asked, out Task) Task {
+	out.NotifyWeCom = asked.NotifyWeCom
 	out.Uses = normalizeUses(asked.Uses)
 	out.Join = strings.ToLower(strings.TrimSpace(asked.Join))
 	if len(asked.Triggers) > 0 {

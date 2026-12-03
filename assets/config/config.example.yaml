@@ -268,6 +268,8 @@ logging:
 # rejected by default to avoid "bash + curl" carrying authenticated HTTP requests. Use
 # `url_fetch` + `auth_profile` instead.
 secrets:
+  # Managed by Settings → Channels → WeCom. Contains only an OS secret reference when set.
+  # wecom_group_webhook: ""
   # Allowlisted profile ids. Default empty means no profiles can be used.
   allow_profiles: []
   # Optional AWS Secrets Manager source for ${aws-sm:...} config refs.

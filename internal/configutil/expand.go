@@ -287,6 +287,11 @@ func resolveConfigScalar(
 	override func([]string) (string, bool),
 	out *secref.Result,
 ) (string, error) {
+	// Resolve this write-only credential only in the WeCom sender.
+	if len(path) == 2 && strings.EqualFold(strings.TrimSpace(path[0]), "secrets") &&
+		strings.EqualFold(strings.TrimSpace(path[1]), secref.WeComWebhookKey) {
+		return "", nil
+	}
 	if override != nil {
 		if replacement, ok := override(path); ok {
 			value = replacement

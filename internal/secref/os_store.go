@@ -13,6 +13,10 @@ import (
 
 const osKeyringService = "com.mistermorph"
 
+// WeComWebhookKey holds a write-only OS secret reference under secrets in config.
+const WeComWebhookKey = "wecom_group_webhook"
+const WeComWebhookPath = "secrets." + WeComWebhookKey
+
 var (
 	ErrOSStoreUnavailable        = errors.New("os secret store unavailable")
 	ErrOSStoreSessionUnavailable = fmt.Errorf("%w: user D-Bus session unavailable", ErrOSStoreUnavailable)
