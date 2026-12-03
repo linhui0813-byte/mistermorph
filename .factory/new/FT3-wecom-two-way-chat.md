@@ -71,3 +71,16 @@ notes:
 ## factory · 2026-12-04 02:15
 
 Scheduled ship did not push FT3. It merged cleanly into `master` at base `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the required Go gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same check failed on unmerged `master`; FT3 did not introduce it. The full `go test ./...` step did not run because vet failed. The local merge was rolled back.
+
+## factory · review · 2026-12-04 05:00
+head: 80aa766472417f4156f052d2ee643e43d0f9052e
+verdict: fix
+fix:
+- [P1] internal/configsettings/fields.go:214: an unreadable WeCom keyring entry aborts the shared config reload, so disabling chat or revoking a sender can return success while the live bot keeps the old allowlist. Resolve the credential in the WeCom runtime and stop that runtime if resolution fails.
+notes:
+- Ship sent this back because the required gate stops at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file is unchanged from `origin/master`, and the same diagnostic is what the gate hits there. Not fixed on this branch. `origin/master` is already contained, so no merge commit was made.
+- [P2] internal/channelruntime/wecom/runtime.go:183: duplicate callbacks take a worker slot before deduplication and hold it until the preceding turn finishes. Deduplicate before taking a slot.
+- [P3] web/console-nsh/pages/settings/store.ts:1167: the WeCom tile says "Running in Console" when the opt-in is on, even if WeCom rejected the credentials. Use the runtime status for the badge.
+- gofmt passed. `go vet ./...` stopped on the base warning above. A separate `go test ./...` failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master. The WeCom package tests passed.
+- nsh check passed with pinned nsh 0.8.0. The focused settings tests passed, 21 of them. The full Console suite was not run.
+- No live WeCom smoke test. No visual check of the settings pane. No unpinned installs.
