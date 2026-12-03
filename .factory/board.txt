@@ -1,18 +1,17 @@
 mistermorph - factory board
 ===========================
 Nothing at your gates | 3 with the agent | 0 done | 5 sent back
-Drawn Dec 4, 05:21 | https://github.com/linhui0813-byte/mistermorph
+Drawn Dec 4, 06:05 | https://github.com/linhui0813-byte/mistermorph
 
 BACKLOG (0)                                 never built
     Nothing here
 
-NEW (0)                                     avg stay 51m
-    Nothing here
+NEW (1)                                     avg stay 51m
+    FT1     1m  Add `/clear` to restart the current Morph topic (round 3)
 
-REVIEW (3)                                  avg stay 3h
-    FT1     2h  Add `/clear` to restart the current Morph topic (round 3)
+REVIEW (2)                                  avg stay 3h
     FT2     1h  Add WeCom (企业微信) to Settings → Channels (round 3)
-    FT3     1m  Two-way text chat in WeCom (企业微信) (round 2)
+    FT3    44m  Two-way text chat in WeCom (企业微信) (round 2)
 
 READY (0)                                   avg stay 18m
     Nothing here
