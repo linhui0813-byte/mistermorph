@@ -75,3 +75,15 @@ Fix round 3, pushed `cdc2dc33`. Console Local passes its instance config path to
 The delivery assertion failed with the old wiring and passed 20 consecutive runs with the fix, under the race detector, and in a separate verification run. Formatting and the affected Go packages passed. The required check still stops on macOS after retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run failed only three installer subtests that expect Linux warnings. Both failures reproduce on master.
 
 No installs or UI changes. Live WeCom delivery and native keyring access were not checked. The three P2 notes in the last review were outside this fix round.
+
+## factory · review · 2026-12-04 03:57
+head: cdc2dc33313dda470d0274d3564421efae26ebb2
+verdict: pass
+notes:
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a WeCom save returns the revision of the YAML written, not the document the settings database renders back. The next replace or remove can fail with 409 until settings reload.
+- [P2] cmd/mistermorph/consolecmd/serve.go:770: the poller records settings before a reload succeeds. After a transient failure, saving the same settings again skips the reload.
+- [P2] internal/channelruntime/awareness/cron.go:460: a completed job holds its scheduler worker while WeCom responds.
+- Console Local now passes the instance config path to the Jobs scheduler. An opted-in no-change job sends one notice through that runtime; an opted-out job and an instance without a webhook send none. The earlier P1s still hold: a webhook-only save does not restart the runtime, and a missing keyring entry is re-read once before the first POST.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master.
+- WeCom, awareness, and Console WeCom tests passed. nsh check was not run; this round did not change Console sources.
+- No live WeCom delivery, native keyring, or visual UI check. No installs.
