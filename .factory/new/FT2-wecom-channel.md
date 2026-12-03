@@ -31,3 +31,15 @@ Built and pushed `89525a45`. The outbound-only WeCom card can save, test, replac
 Feature-specific Go and Console tests, formatting and `nsh check` passed. Mock tests covered rejection, redaction, persisted configuration across server recreation, and job completion routing. The configured and empty cards were inspected in headless Chrome. The required Go chain still fails on macOS after retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run fails an installer test that expects Linux messages on macOS. Both failures reproduce on master. The Console typography failure passed after a fix; one calendar range assertion in `todo-calendar.test.tsx` still fails under UTC on both the branch and master.
 
 Not checked: real WeCom delivery, a real keyring restart, or migration from the local prototype, which was not present on the build base. Before replacing any existing factory notifier, verify that its destination and selected jobs carry over and that a no-change run produces exactly one outbound notice. No live job or schedule was changed.
+
+## factory · review · 2026-12-03 20:07
+head: 89525a4555f8caeb99e09c8fcf29107f58ecb3ce
+verdict: fix
+fix:
+- [P1] cmd/mistermorph/consolecmd/wecom_settings.go:112: saving and removing a webhook between config polls restarts the runtime and can interrupt active jobs. The database revision changes even though the effective runtime settings are identical. Compare settings with the webhook excluded, including when the webhook ID returns to its original value.
+- [P1] internal/channelruntime/wecom/webhook.go:122: replacing a webhook can drop a completion notice. A sender can read the old reference just before Settings deletes its keyring entry, then give up before making an HTTP request. On a missing entry, re-read the current reference before the first POST.
+notes:
+- [P2] cmd/mistermorph/consolecmd/wecom_settings_test.go:138: add a transport-error case to the checked-in tests. A temporary mock confirmed that an error containing the webhook is redacted.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. The affected packages passed. macOS installer failures also reproduced on origin/master.
+- nsh check passed. The Console suite failed only todo-calendar.test.tsx, with the same six failures on origin/master. Both new WeCom UI tests and the headless Chrome checks passed.
+- Live WeCom delivery and native keyring persistence were not checked.
