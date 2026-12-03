@@ -51,3 +51,17 @@ Keep FT2 in `new/`. The next build should add two regression tests: saving and r
 Fix round 2, pushed `13e751b0`. Saving and removing a webhook between config polls no longer restarts the runtime when all other settings match. A model change still reloads it. If rotation deletes the old keyring entry, the sender reads the current reference once before its first POST. Replacement sends one POST to the new destination; removal sends none. Transport errors do not expose the URL or trigger a second POST.
 
 Both requested regressions failed before the fixes and passed 20 consecutive runs afterward. The affected Console backend, WeCom and Jobs awareness packages passed. Formatting passed. The required Go check still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`; running the Go tests separately also fails three installer subtests that expect Linux warnings on macOS. Both failures reproduce on master. No installs. Tests used mock storage and HTTP transport; live WeCom and the native keyring were not checked. No UI changes in this round.
+
+## factory · review · 2026-12-04 00:59
+head: 13e751b0b368fb7c881c274e8ddb769ec09b719a
+verdict: fix
+fix:
+- [P1] internal/channelruntime/awareness/run.go:326: Console Local passes neither config source to the scheduler, so opted-in Jobs silently send nothing even when the Settings test succeeds. Pass the instance config path to the scheduler and test delivery through the Console Local runtime.
+notes:
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:584: A WeCom save can return a revision based on YAML that the settings database reorders. The next replace or remove then fails with 409 despite no intervening edit. Return the revision of the persisted config.
+- [P2] cmd/mistermorph/consolecmd/serve.go:770: The poller records settings before the reload succeeds. After a transient failure, saving the same settings again skips the reload and leaves the old runtime active. Compare against the last successfully applied settings.
+- [P2] internal/channelruntime/awareness/cron.go:460: A completed job holds its scheduler worker while WeCom responds, delaying unrelated queued jobs. Move delivery to a bounded notification worker.
+- The two earlier P1s are fixed. Saving or removing a webhook no longer restarts the runtime when other settings match, including when the webhook id returns to its original value. A missing keyring entry is re-read once before the first POST.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... failed only the three macOS installer subtests, also unchanged from origin/master.
+- nsh check passed with pinned nsh 0.8.0. The focused Settings and Jobs tests passed, 85 of them. The full Console suite was not run.
+- No live WeCom delivery, native keyring, or visual UI check. No unpinned installs.
