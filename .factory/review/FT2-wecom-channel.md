@@ -87,3 +87,7 @@ notes:
 - gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master.
 - WeCom, awareness, and Console WeCom tests passed. nsh check was not run; this round did not change Console sources.
 - No live WeCom delivery, native keyring, or visual UI check. No installs.
+
+## factory · 2026-12-04 04:17
+
+Scheduled ship did not publish FT2. The merge into `master` at `e8606512f1cd2236b9c5577534e72e88c247bff7` was clean, and Codex passed all nine affected Go package tests. The required `go vet ./...` gate failed on macOS both after the merge and on retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same failure reproduced on unmodified `master`, so this is not an FT2 regression. Returned to review without pushing `master` or creating a tag.
