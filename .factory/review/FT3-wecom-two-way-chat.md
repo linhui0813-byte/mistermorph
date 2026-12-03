@@ -67,3 +67,7 @@ notes:
 - `nsh check` passed with pinned nsh 0.8.0. The focused settings tests passed, 21 of them, including the WeCom opt-in case. The full Console suite was not run.
 - No P0 or P1. The earlier P2 notes (duplicate callbacks taking a worker slot, one missing receipt closing the shared socket) and P3 notes (tile badge, mock encoding) are still there. They do not block this pass.
 - No live WeCom smoke test. No unpinned installs.
+
+## factory · 2026-12-04 02:15
+
+Scheduled ship did not push FT3. It merged cleanly into `master` at base `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the required Go gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same check failed on unmerged `master`; FT3 did not introduce it. The full `go test ./...` step did not run because vet failed. The local merge was rolled back.
