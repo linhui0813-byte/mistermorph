@@ -727,15 +727,7 @@ func (s *server) startRuntimeConfigPoller(ctx context.Context) {
 	if s == nil || strings.TrimSpace(s.cfg.configPath) == "" {
 		return
 	}
-	lastFingerprint, err := fingerprintConfigPath(s.cfg.configPath)
-	if err != nil {
-		s.logger().Warn("console_runtime_config_poll_stat_failed", "error", err.Error())
-	}
-	lastWeComConfig := readWeComReloadState(s.cfg.configPath)
-	reloadRuntimeConfig := s.reloadRuntimeConfig
-	if s.reloadRuntimeConfigFunc != nil {
-		reloadRuntimeConfig = s.reloadRuntimeConfigFunc
-	}
+	poll := s.newRuntimeConfigPoll()
 	s.runtimeConfigPollerWG.Add(1)
 	go func() {
 		defer s.runtimeConfigPollerWG.Done()
@@ -748,28 +740,43 @@ func (s *server) startRuntimeConfigPoller(ctx context.Context) {
 			case <-ticker.C:
 			case <-s.configSaved:
 			}
-			nextFingerprint, err := fingerprintConfigPath(s.cfg.configPath)
-			if err != nil {
-				s.logger().Warn("console_runtime_config_poll_stat_failed", "error", err.Error())
-				continue
-			}
-			if nextFingerprint == lastFingerprint {
-				continue
-			}
-			lastFingerprint = nextFingerprint
-			nextWeComConfig := readWeComReloadState(s.cfg.configPath)
-			skipReload := lastWeComConfig.onlyWebhookChanged(nextWeComConfig)
-			lastWeComConfig = nextWeComConfig
-			if skipReload {
-				continue
-			}
-			if err := reloadRuntimeConfig(); err != nil {
-				s.logger().Warn("console_runtime_reload_failed", "error", err.Error())
-				continue
-			}
-			s.logger().Info("console_runtime_reloaded", "config_path", strings.TrimSpace(s.cfg.configPath))
+			poll()
 		}
 	}()
+}
+
+func (s *server) newRuntimeConfigPoll() func() {
+	lastFingerprint, err := fingerprintConfigPath(s.cfg.configPath)
+	if err != nil {
+		s.logger().Warn("console_runtime_config_poll_stat_failed", "error", err.Error())
+	}
+	lastSettings := readWeComReloadState(s.cfg.configPath)
+	reloadRuntimeConfig := s.reloadRuntimeConfig
+	if s.reloadRuntimeConfigFunc != nil {
+		reloadRuntimeConfig = s.reloadRuntimeConfigFunc
+	}
+	return func() {
+		nextFingerprint, err := fingerprintConfigPath(s.cfg.configPath)
+		if err != nil {
+			s.logger().Warn("console_runtime_config_poll_stat_failed", "error", err.Error())
+			return
+		}
+		if nextFingerprint == lastFingerprint {
+			return
+		}
+		lastFingerprint = nextFingerprint
+		nextSettings := readWeComReloadState(s.cfg.configPath)
+		skipReload := lastSettings.sameRuntimeSettings(nextSettings)
+		lastSettings = nextSettings
+		if skipReload {
+			return
+		}
+		if err := reloadRuntimeConfig(); err != nil {
+			s.logger().Warn("console_runtime_reload_failed", "error", err.Error())
+			return
+		}
+		s.logger().Info("console_runtime_reloaded", "config_path", strings.TrimSpace(s.cfg.configPath))
+	}
 }
 
 // noteConfigSaved has the config poller reload the config now, as it would on its next tick: the

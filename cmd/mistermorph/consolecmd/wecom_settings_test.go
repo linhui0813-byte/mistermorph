@@ -110,7 +110,7 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 	firstID := store.puts[0]
 	update("  ", 400)
 	firstState := readWeComReloadState(path)
-	if !emptyState.onlyWebhookChanged(firstState) {
+	if !emptyState.sameRuntimeSettings(firstState) {
 		t.Fatal("saving the webhook would restart the scheduler")
 	}
 	reader, err := loadConsoleRuntimeConfig(path, nil)
@@ -149,7 +149,7 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 
 	checkConfigured(update(base+secondKey, 200), true)
 	secondState := readWeComReloadState(path)
-	if !firstState.onlyWebhookChanged(secondState) {
+	if !firstState.sameRuntimeSettings(secondState) {
 		t.Fatal("rotating the webhook would restart the scheduler")
 	}
 	if len(store.deletes) != 1 || store.deletes[0] != firstID {
@@ -160,7 +160,7 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 		t.Fatal("test did not use the saved destination")
 	}
 	checkConfigured(update("", 200), false)
-	if !secondState.onlyWebhookChanged(readWeComReloadState(path)) {
+	if !secondState.sameRuntimeSettings(readWeComReloadState(path)) {
 		t.Fatal("removing the webhook would restart the scheduler")
 	}
 	handler = makeHandler()
@@ -172,7 +172,7 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 	}
 
 	call(http.MethodPut, settings, `{"wecom_webhook":"`+base+firstKey+`","telegram":{"allowed_chat_ids":["42"]}}`, 200)
-	if emptyState.onlyWebhookChanged(readWeComReloadState(path)) {
+	if emptyState.sameRuntimeSettings(readWeComReloadState(path)) {
 		t.Fatal("a concurrent change to another channel was swallowed")
 	}
 }

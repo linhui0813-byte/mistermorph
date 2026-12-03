@@ -73,9 +73,8 @@ func (s *server) handleWeComTest(w http.ResponseWriter, r *http.Request) {
 // The config poller normally reloads the runtime on a save. The sender reads its
 // destination directly, so a webhook-only edit must not interrupt running jobs.
 type wecomReloadState struct {
-	valid bool
-	id    string
-	other [sha256.Size]byte
+	valid    bool
+	settings [sha256.Size]byte
 }
 
 func readWeComReloadState(path string) wecomReloadState {
@@ -91,7 +90,6 @@ func readWeComReloadState(path string) wecomReloadState {
 	if err != nil {
 		return wecomReloadState{}
 	}
-	id := wecom.SecretID(doc)
 	if secrets := configbootstrap.FindMappingValue(root, "secrets"); secrets != nil && secrets.Kind == yaml.MappingNode {
 		configbootstrap.DeleteMappingKey(secrets, secref.WeComWebhookKey)
 		if len(secrets.Content) == 0 {
@@ -106,9 +104,9 @@ func readWeComReloadState(path string) wecomReloadState {
 	if err != nil {
 		return wecomReloadState{}
 	}
-	return wecomReloadState{valid: true, id: id, other: sha256.Sum256(normalized)}
+	return wecomReloadState{valid: true, settings: sha256.Sum256(normalized)}
 }
 
-func (before wecomReloadState) onlyWebhookChanged(after wecomReloadState) bool {
-	return before.valid && after.valid && before.id != after.id && before.other == after.other
+func (before wecomReloadState) sameRuntimeSettings(after wecomReloadState) bool {
+	return before.valid && after.valid && before.settings == after.settings
 }

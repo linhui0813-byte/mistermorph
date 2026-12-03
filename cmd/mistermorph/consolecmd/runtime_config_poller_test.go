@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/quailyquaily/mistermorph/internal/configstore"
+	"github.com/quailyquaily/mistermorph/internal/secref"
 )
 
 func TestRuntimeConfigPollerWaitsForActiveReloadAfterCancel(t *testing.T) {
@@ -87,5 +88,51 @@ func TestRuntimeConfigPollerReloadsAfterAnAgentDBSave(t *testing.T) {
 	case <-reloaded:
 	case <-time.After(3 * consoleConfigPollInterval):
 		t.Fatal("runtime config did not reload after an agent.db save")
+	}
+}
+
+func TestRuntimeConfigPollSkipsWeComSaveAndRemovalBetweenPolls(t *testing.T) {
+	path := configstore.DBConfigPath(t.TempDir())
+	write := func(settings string) {
+		t.Helper()
+		if err := configstore.WriteFile(path, []byte(settings)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const before = "llm:\n  model: before\n"
+	write(before)
+	beforeRevision, err := configstore.Revision(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reloads := 0
+	srv := &server{
+		cfg: serveConfig{configPath: path},
+		reloadRuntimeConfigFunc: func() error {
+			reloads++
+			return nil
+		},
+	}
+	poll := srv.newRuntimeConfigPoll()
+	write(before + "secrets:\n  " + secref.WeComWebhookKey + ": " + secref.OSSecretRef("fixture-webhook-reference") + "\n")
+	write(before)
+	afterRevision, err := configstore.Revision(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRevision == beforeRevision {
+		t.Fatal("saving and removing the webhook must change the database revision")
+	}
+
+	poll()
+	if reloads != 0 {
+		t.Fatalf("saving and removing the webhook between polls caused %d runtime reloads", reloads)
+	}
+
+	write("llm:\n  model: after\n")
+	poll()
+	if reloads != 1 {
+		t.Fatalf("changing the model caused %d runtime reloads, want 1", reloads)
 	}
 }
