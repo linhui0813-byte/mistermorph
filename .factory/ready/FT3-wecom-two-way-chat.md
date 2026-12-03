@@ -27,3 +27,14 @@ Acceptance: test a text DM, a group @mention and their same-chat replies; prove 
 Built and pushed `80aa7664`: opt-in Intelligent Bot chat, secure Console settings, allowlisted DMs and group mentions, same-chat text replies, separate eight-turn histories and durable duplicate suppression. An interrupted turn is not automatically replayed. FT2’s outbound webhook remains independent. No new dependency pins or unpinned installs; the pinned nsh web toolchain was restored for tests.
 
 Formatting, focused Go tests and race checks, the Console type check and new settings test passed. The required Go gate failed again at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` (same on master). The full Go suite run separately failed three installer fallback subtests, also reproduced on master. The Console suite passed 221/222 headless files and all 10 Chrome checks; only the calendar fixture failed. A UTC rerun cleared the original six assertions but failed a different range assertion. Live WeCom delivery, packaged apps and visual inspection of the changed settings pane were not checked. The English admin guide in `docs/wecom.md` provides the DM and group-mention smoke test.
+
+## factory · review · 2026-12-03 20:58
+head: 80aa766472417f4156f052d2ee643e43d0f9052e
+verdict: pass
+notes:
+- [P2] internal/channelruntime/wecom/runtime.go:183: Duplicate callbacks take a worker slot before the inbox claim and hold it behind the original turn. A burst of redeliveries can fill the eight slots and drop an unrelated approved message. Claim, or reject a duplicate, before taking a slot.
+- [P2] internal/channelruntime/wecom/protocol.go:165: A missing acknowledgement for one reply closes the shared socket and cancels other chats' runs. Those messages are already claimed, so a reconnect cannot recover them. Leave a healthy socket open; keep the timed-out reply non-replayable.
+- [P3] web/console-nsh/pages/settings/store.ts:1167: The Channels tile says "Running in Console" as soon as the opt-in is saved with credentials, including before the runtime applies it and after WeCom rejects them. Use the live runtime status, or label it "Enabled."
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... failed only the three macOS installer subtests, also unchanged from origin/master. The WeCom package tests passed, including the reconnect case.
+- nsh check passed with pinned nsh 0.8.0. The focused settings-page-sections test passed 21 tests. The full Console suite was not run.
+- No live WeCom smoke test. No unpinned installs.
