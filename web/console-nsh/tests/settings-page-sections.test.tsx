@@ -503,3 +503,51 @@ test("System: Advanced is a rounded bar that still opens and closes its config g
   await app.press("id:settings-system-advanced");
   await app.waitFor("id:setting-logging.file.dir", { state: "gone" });
 });
+
+test("WeCom is separate from WeChat and stores a write-only webhook", async () => {
+  const saved: string[] = [];
+  let configured = false;
+  let attempts = 0;
+  const { app } = await openConsole({
+    location: "/e/default/settings/channels",
+    api: {
+      "GET /settings/console": () => ({ body: consoleSettings({ wecom: { configured } }) }),
+      "PUT /settings/console": (request) => {
+        const value = request.json?.wecom_webhook;
+        saved.push(value);
+        configured = value !== "";
+        return { body: consoleSettings({ wecom: { configured } }) };
+      },
+      "POST /settings/wecom/test": () => ++attempts === 1
+        ? { body: { ok: true } }
+        : { status: 502, body: { error: "WeCom rejected the message (code 93000)" } },
+    },
+  });
+  await app.waitFor("id:settings-channel-wechat");
+  await app.press("id:settings-channel-wecom");
+  await app.waitFor("Outbound only");
+  await app.waitFor("id:settings-wecom-webhook");
+  await app.waitFor("Save webhook");
+  expect(app.shows("id:settings-wecom-test")).toBe(false);
+  expect(app.shows("id:settings-channel-menu")).toBe(false);
+
+  const first = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=first-fixture";
+  const second = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=second-fixture";
+  await app.type("id:settings-wecom-webhook", first);
+  await app.press("id:settings-wecom-save");
+  await app.waitFor("Send test message");
+  await app.waitFor("Replace webhook");
+  expect(app.value("id:settings-wecom-webhook")).toBe("");
+  await app.press("id:settings-wecom-test");
+  await app.waitFor("Test message sent.");
+  await app.type("id:settings-wecom-webhook", second);
+  await app.press("id:settings-wecom-save");
+  await app.waitUntil(() => saved.length === 2 && app.value("id:settings-wecom-webhook") === "");
+  await app.press("id:settings-wecom-test");
+  await app.waitFor("WeCom rejected the message (code 93000)");
+  await app.press("Remove webhook");
+  await app.waitFor("id:settings-wecom-test", { state: "gone" });
+  expect(saved).toEqual([first, second, ""]);
+  await app.press("id:settings-channel-wechat");
+  await app.waitFor("Connect WeChat");
+});

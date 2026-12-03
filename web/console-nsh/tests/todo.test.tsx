@@ -1529,3 +1529,25 @@ test("a runtime that knows no triggers offers no flow view", async () => {
   await app.waitFor("id:todo-item-task-1");
   expect(app.shows("id:todo-view-flow")).toBe(false);
 });
+
+test("a job can turn WeCom notices on and off without changing its chat or schedule", async () => {
+  const [first, second] = tasksBody().tasks;
+  const data = tasksBody({ wecom_configured: true, tasks: [{ ...first, chat_id: "tg:42" }, second] });
+  const { app, calls } = await openTodo({
+    "GET /proxy:/todo/tasks": { body: data },
+    "PUT /proxy:/todo/tasks": (request: ApiRequest) => ({ body: { ...data, tasks: request.json?.tasks } }),
+  });
+  await app.press("id:todo-item-task-1");
+  await app.press("id:todo-notify-wecom");
+  const on = await saved(app, calls);
+  expect(on.tasks[0].notify_wecom).toBe(true);
+  expect(on.tasks[0].chat_id).toBe("tg:42");
+  expect(on.tasks[0].cron).toBe("15 9 * * 1,3");
+  expect(on.tasks[0].tz).toBe("UTC+9");
+  expect(on.tasks[1].notify_wecom).toBeUndefined();
+  await app.press("id:todo-notify-wecom");
+  const off = await saved(app, calls, 2);
+  expect(off.tasks[0].notify_wecom).toBeUndefined();
+  expect(off.tasks[0].chat_id).toBe("tg:42");
+  expect(off.tasks[0].cron).toBe("15 9 * * 1,3");
+});

@@ -140,6 +140,7 @@ export const CHANNEL_ITEMS = [
   { id: "slack", titleKey: "settings_console_slack_title", required: ["bot_token", "app_token"] },
   { id: "discord", titleKey: "settings_console_discord_title", required: ["bot_token"] },
   { id: "wechat", titleKey: "settings_console_wechat_title", required: ["bot_token"] },
+  { id: "wecom", titleKey: "settings_console_wecom_title", required: ["webhook"] },
   { id: "whatsapp", titleKey: "settings_console_whatsapp_title", required: ["api_token"] },
   { id: "bluesky", titleKey: "settings_console_bluesky_title", required: ["identifier", "app_password"] },
   { id: "x", titleKey: "settings_console_x_title", required: ["client_id", "login"] },

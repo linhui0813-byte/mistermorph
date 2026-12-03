@@ -1,12 +1,11 @@
 // Channels: a tile per channel (configured first), and the channel's settings in a pane at the
-// right (a sheet on phones). Closing the pane keeps the draft: it stays in the save bar, and the
-// tile shows it is unsaved.
+// right (a sheet on phones). Settings with a shared save bar retain their drafts.
 import type { JSX } from "nsh";
 import { Image, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { endpointApiFetch } from "../../../lib/core/context.js";
 import { CHANNEL_TRIGGER_CONFIG_GROUPS } from "../../../lib/core/config-field-groups.js";
-import { bindPaneEscape, Button, DropdownMenu, Kicker, MenuIconTrigger, SelectField, SidePane, TextField } from "../../../components/ui";
+import { bindPaneEscape, Button, DropdownMenu, Icon, Kicker, MenuIconTrigger, SelectField, SidePane, TextField } from "../../../components/ui";
 import { SCROLLBAR } from "../../../components/motion";
 import { ConfigSettingsPanel, type ConfigGroup } from "../../../components/settings/ConfigSettingsPanel";
 import { EnvManagedField } from "../../../components/settings/EnvManagedField";
@@ -26,6 +25,7 @@ type Field =
   | { kind: "list"; field: string; key: string; rows: number; placeholderKey?: string }
   | { kind: "trigger" }
   | { kind: "wechat" }
+  | { kind: "wecom" }
   | { kind: "xlogin" };
 
 // Each channel's fields, in the Vue page's order. `key` is the i18n stem: `<stem>_label`,
@@ -103,6 +103,7 @@ const CHANNEL_FIELDS: Record<string, { metaKey: string; fields: Field[] }> = {
     ],
   },
   wechat: { metaKey: "settings_console_wechat_note", fields: [{ kind: "wechat" }] },
+  wecom: { metaKey: "settings_console_wecom_note", fields: [{ kind: "wecom" }] },
   whatsapp: {
     metaKey: "settings_console_whatsapp_note",
     fields: [{ kind: "secret", field: "api_token", key: "settings_console_whatsapp_api_token", note: true }],
@@ -140,19 +141,30 @@ function ChannelTile(props: { s: SettingsStore; item: { id: string; titleKey: st
       <BaseButton
         onPress={() => s.openChannelPane(props.item.id)}
         selected={active()}
-        accessibilityLabel={t(props.item.titleKey)}
+        accessibilityLabel={props.item.id === "wecom"
+          ? `${t(props.item.titleKey)}, ${t("settings_console_wecom_outbound")}`
+          : t(props.item.titleKey)}
         testID={`settings-channel-${props.item.id}`}
         class={`size-36 items-center justify-center gap-2.5 overflow-hidden ${CARD_CORNERS} border bg-card p-3 transition-colors duration-120 focus:outline-2 focus:outline-blue ${
           active() || hovered() ? "border-blue/45" : "border-line"
         }`}
       >
-        <Image
-          src={CHANNEL_LOGOS[props.item.id]}
-          accessibilityElementsHidden
-          class={`overflow-hidden ${lit() ? "" : "grayscale"}`}
-          style={{ width: 44, height: 44, opacity: props.item.configured ? 1 : hovered() ? 0.8 : 0.45 }}
-        />
-        <Text class="max-w-full text-center text-xs text-(--text-xs) leading-(--leading-16-2) text-subtle">{t(props.item.titleKey)}</Text>
+        <If when={props.item.id === "wecom"} else={
+          <Image
+            src={CHANNEL_LOGOS[props.item.id]}
+            accessibilityElementsHidden
+            class={`overflow-hidden ${lit() ? "" : "grayscale"}`}
+            style={{ width: 44, height: 44, opacity: props.item.configured ? 1 : hovered() ? 0.8 : 0.45 }}
+          />
+        }>
+          <Icon name="PhPaperPlaneTilt" size={44} color={lit() ? "blue" : "subtle"} />
+        </If>
+        <View class="items-center">
+          <Text class="max-w-full text-center text-xs text-(--text-xs) leading-(--leading-16-2) text-subtle">{t(props.item.titleKey)}</Text>
+          <If when={props.item.id === "wecom"}>
+            <Text class="text-xs text-muted-foreground">{t("settings_console_wecom_outbound")}</Text>
+          </If>
+        </View>
         <If when={props.item.running}>
           <View
             accessibilityLabel={t("settings_channel_state_running")}
@@ -294,6 +306,8 @@ function ChannelField(props: { s: SettingsStore; channel: string; field: Field }
           </If>
         </SettingField>
       );
+    case "wecom":
+      return <WeComPanel s={s} />;
     case "xlogin":
       return (
         <SettingField label={t("settings_console_x_account_label")} note={t("settings_console_x_account_note")}>
@@ -316,6 +330,80 @@ function ChannelField(props: { s: SettingsStore; channel: string; field: Field }
         </SettingField>
       );
   }
+}
+
+function WeComPanel(props: { s: SettingsStore }) {
+  const s = props.s;
+  const configured = () => s.consoleSecretField("wecom", "webhook")?.configured === true;
+  const webhook = signal("");
+  const hasDraft = () => Boolean(webhook().trim());
+  const testing = signal(false);
+  const result = signal("");
+  const busy = () => testing() || s.consoleLoading() || s.consoleSaving();
+  const save = (value: string) => {
+    result.set("");
+    void s.saveConsoleCollection("wecom_webhook", value, () => webhook.set(""));
+  };
+  async function test() {
+    if (busy() || !configured() || hasDraft()) return;
+    testing.set(true);
+    result.set("");
+    try {
+      await endpointApiFetch(s.settingsEndpointRef(), "/settings/wecom/test", { method: "POST", body: {} });
+      result.set(t("settings_console_wecom_test_sent"));
+    } catch (error: any) {
+      result.set(error?.message || t("settings_console_wecom_test_failed"));
+    } finally {
+      testing.set(false);
+    }
+  }
+  return (
+    <View class="gap-4">
+      <Text class="text-sm text-subtle" testID="settings-wecom-status">
+        {t(configured() ? "settings_channel_group_configured" : "settings_channel_group_unconfigured")}
+      </Text>
+      <SettingField label={t("settings_console_wecom_webhook")}>
+        <TextField
+          masked
+          value={webhook()}
+          onChange={(value) => webhook.set(value)}
+          accessibilityLabel={t("settings_console_wecom_webhook")}
+          placeholder={t("settings_console_wecom_paste")}
+          disabled={busy()}
+          maxLength={512}
+          testID="settings-wecom-webhook"
+        />
+      </SettingField>
+      <View class="flex-row flex-wrap gap-2">
+        <Button
+          title={t(configured() ? "settings_console_wecom_replace" : "settings_console_wecom_save")}
+          disabled={busy() || !hasDraft()}
+          onPress={() => save(webhook())}
+          testID="settings-wecom-save"
+        />
+        <If when={configured()}>
+          <Button
+            title={t("settings_console_wecom_test")}
+            variant="outlined"
+            loading={testing()}
+            disabled={busy() || hasDraft()}
+            onPress={() => void test()}
+            testID="settings-wecom-test"
+          />
+          <Button
+            title={t("settings_console_wecom_remove")}
+            variant="plain"
+            disabled={busy()}
+            onPress={() => save("")}
+            testID="settings-wecom-remove"
+          />
+        </If>
+      </View>
+      <If when={result()}>
+        <Text class="text-sm text-subtle" testID="settings-wecom-test-result">{result()}</Text>
+      </If>
+    </View>
+  );
 }
 
 function ChannelPaneBody(props: { s: SettingsStore }) {
@@ -381,12 +469,14 @@ function ChannelPaneHeader(props: { s: SettingsStore }) {
       meta={CHANNEL_FIELDS[id()]?.metaKey ? t(CHANNEL_FIELDS[id()]?.metaKey || "") : undefined}
       actions={
         <>
-          <DropdownMenu
-            disabled={s.consoleLoading() || s.consoleSaving()}
-            trigger={<MenuIconTrigger label={t("todo_action_more")} testID="settings-channel-menu" />}
-            items={s.channelActionMenuItems(id())}
-            testID="settings-channel-menu"
-          />
+          <If when={id() !== "wecom"}>
+            <DropdownMenu
+              disabled={s.consoleLoading() || s.consoleSaving()}
+              trigger={<MenuIconTrigger label={t("todo_action_more")} testID="settings-channel-menu" />}
+              items={s.channelActionMenuItems(id())}
+              testID="settings-channel-menu"
+            />
+          </If>
           <Button variant="plain" size="xs" iconOnly icon="PhX" title={t("settings_channel_close")} onPress={() => s.closeChannelPane()} testID="settings-channel-close" />
         </>
       }

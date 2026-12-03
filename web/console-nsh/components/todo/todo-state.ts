@@ -61,6 +61,7 @@ export interface TodoTask {
   tz: string;
   content: string;
   chat_id: string;
+  notify_wecom: boolean;
   llm_profile: string;
   workspace_dir: string;
   bash_env: { name: string; value: string }[];
@@ -264,6 +265,7 @@ export function createTodoState() {
   const heartbeatDirty = signal(false);
   const heartbeatTask = signal<TodoTask | null>(null);
   const heartbeatEnabled = signal(true);
+  const wecomConfigured = signal<boolean | null>(null);
   const runningTaskKey = signal("");
   // The selected item's topic, once the endpoint has it: { key, topicID }, key naming the
   // endpoint and item it was looked up for, so an answer about another one is not shown.
@@ -926,6 +928,7 @@ export function createTodoState() {
   }
 
   function applyOptions(data: any) {
+    wecomConfigured.set(typeof data?.wecom_configured === "boolean" ? data.wecom_configured : null);
     chatOptions.set(model.normalizeChatOptions(data?.chat_options) as any[]);
     llmDefaultRouteModel.set(trimText(data?.llm_default_route?.model));
     llmProfiles.set(model.normalizeLLMProfiles(data?.llm_profiles) as any[]);
@@ -1249,6 +1252,7 @@ export function createTodoState() {
   const edits = {
     field: (task: TodoTask, field: keyof TodoTask, value: string) =>
       editTask(task, (copy) => model.updateTaskField(copy, field, value)),
+    wecom: (task: TodoTask, checked: boolean) => editTask(task, (copy) => { copy.notify_wecom = checked; }),
     title: (task: TodoTask, value: string) => editTask(task, (copy) => model.updateTaskField(copy, "title", value)),
     enabled: (task: TodoTask, value: boolean) => editTask(task, (copy) => model.updateTaskEnabled(copy, value)),
     scheduleMode: (task: TodoTask, mode: string) => editTask(task, (copy) => model.updateScheduleMode(copy, mode)),
@@ -1888,6 +1892,7 @@ export function createTodoState() {
     workspacePickerOpen,
     repeatInputRevision,
     chatMenuItems,
+    wecomConfigured,
     llmProfileMenuItems,
     // reads
     taskTitle,

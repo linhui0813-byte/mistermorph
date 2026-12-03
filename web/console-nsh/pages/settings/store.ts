@@ -1144,6 +1144,7 @@ export function createSettingsStore() {
   }
 
   function channelFieldSet(kind: string, field: string): boolean {
+    if (kind === "wecom") return consoleSecretField("wecom", field)?.configured === true;
     if (kind === "x" && field === "login") {
       return state.x.login?.logged_in === true || channelFieldSet("x", "refresh_token");
     }
@@ -2608,7 +2609,7 @@ export function createSettingsStore() {
     const guardApprovals = obj(guard.approvals);
     batch(() => {
       consoleEnvManaged.set(obj(data?.env_managed));
-      consoleSecretFields.set(obj(data?.secret_fields));
+      consoleSecretFields.set({ ...obj(data?.secret_fields), wecom: { webhook: obj(data?.wecom) } });
       if (typeof data?.config_revision === "string") settingsConfigRevision.set(data.config_revision);
       consoleConfigValues.set(obj(data?.config_values));
       consoleFieldStates.set(obj(data?.field_states));

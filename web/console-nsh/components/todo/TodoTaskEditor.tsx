@@ -14,7 +14,7 @@ import { CALENDAR_DAY_CLASS, DateField } from "../shared/DateField";
 import { currentLocale, formatTime, translate } from "../../lib/core/context.js";
 import { formatDate } from "../../lib/core/intl-format.js";
 import { AppMarkdownEditor } from "../shared/MarkdownEditor";
-import { Button, BusyBeam, busyLook, DropdownMenu, Icon, MENU_POPUP_STYLE, type MenuEntry, SWITCH_THUMB_CLASS, SWITCH_TRACK_CLASS, switchThumbStyle, Tabs, Tip, TipButton } from "../ui";
+import { Button, BusyBeam, busyLook, DropdownMenu, Icon, MENU_POPUP_STYLE, type MenuEntry, SWITCH_THUMB_CLASS, SWITCH_TRACK_CLASS, switchThumbStyle, Tabs, Tip, TipButton, Toggle } from "../ui";
 import { CONTROL_CORNERS, POPOVER_CORNERS } from "../corners";
 import * as model from "./todo-model.js";
 import { TodoJobButton } from "../chat/TodoJobBar";
@@ -510,6 +510,18 @@ export function TodoTaskEditor(props: { state: TodoState; panel?: boolean }) {
             </View>
     </>
   );
+  const wecomNotice = () => (
+    <If when={state.wecomConfigured() !== null || task().notify_wecom}>
+      <Toggle
+        label={t("todo_wecom_completion")}
+        hint={state.wecomConfigured() === false ? t("todo_wecom_setup") : undefined}
+        checked={task().notify_wecom}
+        disabled={busy() || (state.wecomConfigured() !== true && !task().notify_wecom)}
+        onChange={(checked) => state.edits.wecom(task(), checked)}
+        testID="todo-notify-wecom"
+      />
+    </If>
+  );
   const scheduleControls = () => (
     <>
           <If
@@ -897,7 +909,10 @@ export function TodoTaskEditor(props: { state: TodoState; panel?: boolean }) {
                 {contentField()}
               </SheetBlock>
               <SheetBlock label={t("todo_block_tell")} stacked={stacked()}>
-                {chatPicker()}
+                <View class="gap-3">
+                  {chatPicker()}
+                  {wecomNotice()}
+                </View>
               </SheetBlock>
               <If when={model.knowsTriggers(task())}>
                 <SheetBlock label={t("todo_block_uses")} stacked={stacked()}>
@@ -960,6 +975,7 @@ export function TodoTaskEditor(props: { state: TodoState; panel?: boolean }) {
               {llmPicker()}
               {chatPicker()}
             </View>
+            {wecomNotice()}
             <If when={model.taskMode(task()) !== "none"}>
               {scheduleControls()}
               {preview()}

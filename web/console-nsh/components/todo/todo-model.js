@@ -542,6 +542,7 @@ function normalizeTask(item = {}, fallbackTitle = DEFAULT_TODO_TITLE) {
     tz: trimText(item.tz),
     content: trimText(item.content),
     chat_id: trimText(item.chat_id),
+    notify_wecom: item.notify_wecom === true,
     llm_profile: trimText(item.llm_profile),
     workspace_dir: trimText(item.workspace_dir),
     bash_env: normalizeBashEnv(item.bash_env),
@@ -801,6 +802,9 @@ function serializeTask(task, fallbackTitle = DEFAULT_TODO_TITLE) {
   const chatID = trimText(task?.chat_id);
   if (chatID) {
     out.chat_id = chatID;
+  }
+  if (task?.notify_wecom === true) {
+    out.notify_wecom = true;
   }
   const llmProfile = trimText(task?.llm_profile);
   if (llmProfile) {

@@ -37,6 +37,7 @@
 - [Mixin Messenger](./mixin.md)
 - [Discord](./discord.md)
 - [WeChat](./wechat.md)
+- [WeCom](./wecom.md)
 - [WhatsApp](./whatsapp.md)
 - [Bluesky](./bluesky.md)
 - [X](./x.md)
