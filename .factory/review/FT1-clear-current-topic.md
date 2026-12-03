@@ -302,3 +302,10 @@ notes:
 - The two previous P1s were not found again. A saved profile missing from a loaded catalog falls back to explicit Default, and a confirmed `/models set` is the profile restored after clear and replay.
 - gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master. The clear and model-profile packages passed.
 - nsh check and the Console suite were not run: the pinned nsh 0.8.0 download did not finish. No physical tablet or installed desktop app was checked.
+
+## factory · 2026-12-03 19:14
+Scheduled ship did not ship this item. The reviewed head `4d8e988b6f3de56869b0d5b09f13df5fd86c6e3b` merged cleanly into `master` at `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the configured pre-push gate stopped at `go vet ./...` on macOS:
+
+`internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
+
+The same diagnostic reproduces on unchanged `master`. Formatting passed; the gate stopped before `go test ./...`. The local merge was rolled back. Back in `review/`; no release tag or base push.
