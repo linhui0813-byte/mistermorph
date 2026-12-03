@@ -383,3 +383,10 @@ The owner, after this review, said the next build must add regression tests befo
 > `/clear` should affect only the current topic. Before FT1 goes back to review, add regression tests proving that clearing a linked work thread leaves the Solo card and transcript unchanged, and that an interrupted task in another topic keeps its status and recorded output.
 
 The next fix round fixes the `fix:` list above and adds those two tests.
+
+## factory · 2026-12-04 06:07
+The owner added this check before the item can move to `ready/`. Their words:
+
+> Before FT1 moves to `ready/`, verify that both regression tests fail before the fixes and pass afterward.
+
+The next fix round must show both new tests failing on the previous head and passing after the fixes.
