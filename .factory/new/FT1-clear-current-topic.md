@@ -366,3 +366,13 @@ Scheduled ship merged reviewed head `ec696901521017de9d6a43499af047dc812274ec` c
 `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
 
 The same gate failed at the same line on unchanged `master`, and Codex confirmed FT1 does not change that file. The gate did not reach `go test ./...`. Rolled back the local merge and moved the item back to `review/`. No base push or release tag.
+
+## factory · review · 2026-12-04 06:05
+head: ec696901521017de9d6a43499af047dc812274ec
+verdict: fix
+fix:
+- [P1] cmd/mistermorph/consolecmd/solo.go:315: Clearing a linked work thread cancels its old run, then rewrites the card and adds a stop summary in the separate Solo topic. Skip Solo transcript updates for archived work-thread runs.
+- [P1] internal/daemonruntime/console_store_clear.go:47: Clearing one topic runs recovery across the shared store. That recovery can mark an interrupted chat task in another topic as canceled and erase its recorded output. Remove store-wide recovery from the clear path.
+notes:
+- Ship sent this back because `go vet` stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file matches `origin/master`, and the same diagnostic is what the gate hits there. Not an FT1 finding.
+- Clearing one ordinary topic left another ordinary topic's generation, active run, model and transcript alone. The two P1s are the cross-topic writes above.
