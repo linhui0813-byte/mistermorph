@@ -309,3 +309,17 @@ Scheduled ship did not ship this item. The reviewed head `4d8e988b6f3de56869b0d5
 `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
 
 The same diagnostic reproduces on unchanged `master`. Formatting passed; the gate stopped before `go test ./...`. The local merge was rolled back. Back in `review/`; no release tag or base push.
+
+## factory · review · 2026-12-03 23:01
+head: 4d8e988b6f3de56869b0d5b09f13df5fd86c6e3b
+verdict: fix
+fix:
+- [P1] internal/daemonruntime/server_routes_tasks.go:497: A delayed `/clear` or `/reset` request can clear a newer conversation. A request from generation 0 returned 200 and hid a turn added in generation 1. Send the observed generation from the composer and reject a mismatch under the store lock before advancing it.
+notes:
+- [P2] web/console-nsh/pages/chat/chatController.ts:4147: The composer only intercepts exact lowercase commands. `/CLEAR` falls through to `/tasks`, leaves a transcript entry, and keeps the old chat visible. Normalize the command word the same way as the runtime and route both aliases through the transcript-free clear.
+- [P2] cmd/mistermorph/consolecmd/streaming.go:747: Each streamed frame takes the persistent store lock and scans all retained tasks for recovery, once per connected client. Use a generation lookup that preserves clear ordering without running recovery on every frame.
+- The ship failure is not a regression. `go vet` stopped at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`, and that file is unchanged from origin/master.
+- The two previous P1s were not found again. A saved profile missing from a loaded catalog falls back to explicit Default, and a confirmed `/models set` is the profile restored after clear and replay.
+- gofmt passed. `go vet ./...` stopped on the known base warning above. A separate `go test ./...` passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also on origin/master.
+- nsh check passed with pinned nsh 0.8.0. All 56 focused `/clear` tests and 9 model-profile tests passed. The full Console suite was not run. No physical tablet or installed desktop app was checked.
+- Round 2 of 10, so this goes back to new/ for a fix round.
