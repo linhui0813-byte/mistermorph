@@ -32,7 +32,7 @@ const consoleCLIChatTriggerRef = "cli/chat"
 // messagingChannelModes are the runtime modes that are a messaging channel of their own.
 var messagingChannelModes = map[string]bool{
 	"telegram": true, "slack": true, "line": true, "lark": true, "mixin": true, "discord": true,
-	"wechat": true, "whatsapp": true, "bluesky": true, "x": true,
+	"wechat": true, "wecom": true, "whatsapp": true, "bluesky": true, "x": true,
 }
 
 // RunningTaskCounter is a task store that counts its running tasks under the entries `entry`

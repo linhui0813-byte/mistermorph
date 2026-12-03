@@ -41,6 +41,7 @@ export interface ConfigField {
   note?: string;
   placeholder?: string;
   secret?: boolean;
+  writeOnly?: boolean;
   clearable?: boolean;
   dependsOn?: string;
   wide?: boolean;
@@ -417,7 +418,8 @@ export function ConfigSettingsPanel(props: ConfigSettingsPanelProps) {
           envName={environmentManaged(field) ? environmentManagedName(field) : ""}
           value={text()}
           status={stateFor(field)}
-          revealPath={field.path}
+          revealPath={field.writeOnly ? undefined : field.path}
+          allowPicker={!field.writeOnly}
           placeholder={field.placeholder || ""}
           disabled={disabled()}
           onChange={set}

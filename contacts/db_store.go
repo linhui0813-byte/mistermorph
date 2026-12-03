@@ -775,6 +775,27 @@ func (s *DBStore) PutBusInboxRecord(ctx context.Context, record BusInboxRecord) 
 	return putBusInboxRecord(ctx, db, normalized)
 }
 
+// ClaimBusInboxRecord records an event before its first side effect. It returns
+// false when this channel has already claimed the event.
+func (s *DBStore) ClaimBusInboxRecord(ctx context.Context, record BusInboxRecord) (bool, error) {
+	record, err := normalizeBusInboxRecord(record)
+	if err != nil {
+		return false, err
+	}
+	db, err := s.handle(ctx)
+	if err != nil {
+		return false, err
+	}
+	result, err := db.ExecContext(ctx, `INSERT INTO contact_bus_inbox (channel, platform_message_id, conversation_key, seen_at)
+		VALUES (?, ?, ?, ?) ON CONFLICT (channel, platform_message_id) DO NOTHING`,
+		record.Channel, record.PlatformMessageID, record.ConversationKey, agentdb.FormatTimePrecise(record.SeenAt))
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
+}
+
 func putBusInboxRecord(ctx context.Context, q queryer, record BusInboxRecord) error {
 	_, err := q.ExecContext(ctx, `INSERT INTO contact_bus_inbox (channel, platform_message_id, conversation_key, seen_at)
 		VALUES (?, ?, ?, ?) ON CONFLICT (channel, platform_message_id) DO UPDATE SET

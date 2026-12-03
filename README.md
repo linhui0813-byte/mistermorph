@@ -98,6 +98,7 @@ Channel setup:
 - [Mixin Messenger](docs/mixin.md)
 - [Discord](docs/discord.md)
 - [WeChat](docs/wechat.md)
+- [WeCom Intelligent Bot chat](docs/wecom.md)
 - [WhatsApp](docs/whatsapp.md)
 - [Bluesky](docs/bluesky.md)
 - [X](docs/x.md)

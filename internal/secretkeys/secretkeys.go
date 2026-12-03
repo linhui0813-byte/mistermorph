@@ -15,11 +15,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Secrets that are never offered or revealed: the console's own credentials and the runtime's token.
+// Secrets that are never offered for reuse or revealed by the settings API.
 var excludedPaths = map[string]bool{
 	"console.password":      true,
 	"console.password_hash": true,
 	"server.auth_token":     true,
+	"wecom.chat.secret":     true,
 }
 
 // The secret fields of an LLM profile, under llm.profiles.<name>.

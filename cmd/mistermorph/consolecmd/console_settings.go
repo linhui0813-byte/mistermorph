@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/quailyquaily/mistermorph/internal/configstore"
@@ -468,6 +469,10 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 	}
 	protectedIDs, protectErr := configsettings.ProtectSecrets(r.Context(), &configUpdate, configsettings.ConsoleFields(), s.secretStore)
 	if protectErr != nil {
+		if _, wecomSecretChanged := configUpdate.Changes["wecom.chat.secret"]; wecomSecretChanged {
+			writeError(w, http.StatusBadRequest, "Could not store the WeCom Secret securely. Check system secret storage or set MISTER_MORPH_WECOM_CHAT_SECRET.")
+			return
+		}
 		s.logger().Warn("os_secret_store_write_failed", "scope", "console_settings", "error", protectErr)
 	} else {
 		newSecretIDs = append(newSecretIDs, protectedIDs...)
@@ -626,6 +631,15 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 		next.ManagedRuntimes,
 		additionalModes...,
 	)
+	if applyResult.ApplyMode == configsettings.ApplyRuntimeRestart {
+		for _, path := range []string{"enabled", "bot_id", "secret", "allowed_user_ids", "allowed_group_ids"} {
+			key := "wecom.chat." + path
+			if _, changed := configUpdate.Changes[key]; changed || slices.Contains(configUpdate.Reset, key) {
+				applyResult.RestartTargets = append(applyResult.RestartTargets, managedRuntimeWeCom)
+				break
+			}
+		}
+	}
 	if applyResult.ApplyMode == configsettings.ApplyProcessRestart {
 		applyResult.RestartTargets = []string{"process"}
 	}

@@ -1,6 +1,11 @@
 package configsettings
 
-import "github.com/quailyquaily/mistermorph/internal/consoleuser"
+import (
+	"errors"
+
+	"github.com/quailyquaily/mistermorph/internal/consoleuser"
+	"github.com/quailyquaily/mistermorph/internal/secref"
+)
 
 func AgentFields() []Field {
 	zero := 0.0
@@ -204,6 +209,11 @@ func ConsoleFields() []Field {
 		Field{Path: "discord.allowed_guild_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "discord.allowed_channel_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "discord.allowed_user_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
+		Field{Path: "wecom.chat.enabled", Kind: KindBool, ApplyMode: ApplyRuntimeRestart},
+		Field{Path: "wecom.chat.bot_id", Kind: KindString, ApplyMode: ApplyRuntimeRestart},
+		Field{Path: "wecom.chat.secret", Kind: KindString, Sensitive: true, ApplyMode: ApplyRuntimeRestart, Normalize: requireSecretReference},
+		Field{Path: "wecom.chat.allowed_user_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
+		Field{Path: "wecom.chat.allowed_group_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "wechat.bot_token", Kind: KindString, Sensitive: true, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "wechat.bot_id", Kind: KindString, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "wechat.base_url", Kind: KindString, ApplyMode: ApplyRuntimeRestart},
@@ -289,4 +299,13 @@ func SystemFields() []Field {
 		{Path: "auto_update.enabled", Kind: KindBool, ApplyMode: ApplyImmediate},
 		{Path: "auto_update.channel", Kind: KindString, ApplyMode: ApplyImmediate, Enum: []string{"community", "pro"}},
 	}
+}
+
+func requireSecretReference(value string) (string, error) {
+	if value != "" {
+		if _, ok := secref.ParseSingleRef(value); !ok {
+			return "", errors.New("use system secret storage or set MISTER_MORPH_WECOM_CHAT_SECRET")
+		}
+	}
+	return value, nil
 }

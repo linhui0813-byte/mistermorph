@@ -190,6 +190,12 @@ func Apply(v *viper.Viper) {
 	v.SetDefault("discord.max_concurrency", DefaultChannelMaxConcurrency)
 	v.SetDefault("discord.serve_listen", "")
 
+	v.SetDefault("wecom.chat.enabled", false)
+	v.SetDefault("wecom.chat.bot_id", "")
+	v.SetDefault("wecom.chat.secret", "")
+	v.SetDefault("wecom.chat.allowed_user_ids", []string{})
+	v.SetDefault("wecom.chat.allowed_group_ids", []string{})
+
 	v.SetDefault("wechat.bot_token", "")
 	v.SetDefault("wechat.bot_id", "")
 	v.SetDefault("wechat.base_url", "")

@@ -1513,8 +1513,14 @@ func (r *consoleLocalRuntime) routesOptions(authToken string) daemonruntime.Rout
 						strings.TrimSpace(reader.GetString("slack.app_token")) != "",
 					"lark_configured": strings.TrimSpace(reader.GetString("lark.app_id")) != "" &&
 						strings.TrimSpace(reader.GetString("lark.app_secret")) != "",
-					"mixin_configured":    strings.TrimSpace(reader.GetString("mixin.keystore_file")) != "",
-					"discord_configured":  strings.TrimSpace(reader.GetString("discord.bot_token")) != "",
+					"mixin_configured":   strings.TrimSpace(reader.GetString("mixin.keystore_file")) != "",
+					"discord_configured": strings.TrimSpace(reader.GetString("discord.bot_token")) != "",
+					"wecom_enabled":      reader.GetBool("wecom.chat.enabled"),
+					"wecom_configured": strings.TrimSpace(reader.GetString("wecom.chat.bot_id")) != "" &&
+						strings.TrimSpace(reader.GetString("wecom.chat.secret")) != "",
+					"wecom_running":       r.isManagedRuntimeRunning("wecom"),
+					"wecom_status":        r.wecomOverviewStatus(reader),
+					"wecom_connected":     r.accountDMStatusOf("wecom") == "online",
 					"wechat_configured":   strings.TrimSpace(reader.GetString("wechat.bot_token")) != "",
 					"whatsapp_configured": strings.TrimSpace(reader.GetString("whatsapp.api_token")) != "",
 					"bluesky_configured": strings.TrimSpace(reader.GetString("bluesky.identifier")) != "" &&
@@ -3518,4 +3524,14 @@ func (r *consoleLocalRuntime) stopAwarenessLoop() {
 	if done != nil {
 		<-done
 	}
+}
+
+func (r *consoleLocalRuntime) wecomOverviewStatus(reader *viper.Viper) string {
+	if !reader.GetBool("wecom.chat.enabled") {
+		return ""
+	}
+	if _, _, missing := managedRuntimeMissingCredential(managedRuntimeWeCom, reader); missing {
+		return "credentials_missing"
+	}
+	return r.accountDMStatusOf(managedRuntimeWeCom)
 }

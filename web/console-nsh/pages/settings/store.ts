@@ -1144,6 +1144,10 @@ export function createSettingsStore() {
   }
 
   function channelFieldSet(kind: string, field: string): boolean {
+    if (kind === "wecom") {
+      const path = `wecom.chat.${field}`;
+      return Boolean(trimText(consoleConfigValues()[path])) || consoleFieldStates()[path]?.configured === true;
+    }
     if (kind === "x" && field === "login") {
       return state.x.login?.logged_in === true || channelFieldSet("x", "refresh_token");
     }
@@ -1160,7 +1164,9 @@ export function createSettingsStore() {
       return {
         ...item,
         configured,
-        running: configured && !!channelManagedItem(item.id) && !!state.managedRuntimes[item.id],
+        running: configured && (item.id === "wecom"
+          ? consoleConfigValues()["wecom.chat.enabled"] === true
+          : !!channelManagedItem(item.id) && !!state.managedRuntimes[item.id]),
         dirty: !!consoleDirtyOf[item.id]?.(),
       };
     }),

@@ -22,6 +22,7 @@ import (
 	slackruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/slack"
 	telegramruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/telegram"
 	wechatruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/wechat"
+	wecomruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	whatsappruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/whatsapp"
 	xruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/xchannel"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
@@ -48,6 +49,7 @@ const (
 	managedRuntimeMixin    = "mixin"
 	managedRuntimeDiscord  = "discord"
 	managedRuntimeWeChat   = "wechat"
+	managedRuntimeWeCom    = "wecom"
 	managedRuntimeWhatsApp = "whatsapp"
 	managedRuntimeBluesky  = "bluesky"
 	managedRuntimeX        = "x"
@@ -330,7 +332,7 @@ func stopManagedRuntimeExecution(active *managedRuntimeExecution, localRuntime *
 				localRuntime.mixinConnected.Store(false)
 			case managedRuntimeDiscord:
 				localRuntime.discordConnected.Store(false)
-			case managedRuntimeWeChat, managedRuntimeWhatsApp, managedRuntimeBluesky, managedRuntimeX:
+			case managedRuntimeWeChat, managedRuntimeWeCom, managedRuntimeWhatsApp, managedRuntimeBluesky, managedRuntimeX:
 				localRuntime.SetAccountDMStatus(kind, "")
 			}
 		}
@@ -530,6 +532,26 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		return func(ctx context.Context) error {
 			return discordruntime.Run(ctx, runtimeDeps, runOpts)
 		}, cleanup, runOpts.TaskStore, nil
+	case managedRuntimeWeCom:
+		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		opts, config := channelopts.WeComOptionsFromReader(reader)
+		opts.OnStatus = s.accountDMStatusFunc(kind)
+		tasks, err := newManagedRuntimeTaskStore(kind, reader.GetInt("server.max_queue"), deps)
+		if err != nil {
+			cleanup()
+			return nil, nil, nil, err
+		}
+		return func(ctx context.Context) error {
+			err := wecomruntime.Run(ctx, deps, opts, config, tasks)
+			if err != nil && ctx.Err() == nil {
+				opts.OnStatus(wecomruntime.StatusError)
+				s.logger().Warn("wecom_runtime_failed", "error", err)
+			}
+			return nil // A WeCom failure must not stop the Console or other channels.
+		}, cleanup, tasks, nil
 	case managedRuntimeWeChat:
 		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
 		if err != nil {
@@ -642,6 +664,12 @@ func managedRuntimeMissingCredential(kind string, reader *viper.Viper) (string, 
 		if strings.TrimSpace(reader.GetString("discord.bot_token")) == "" {
 			return "discord.bot_token", "set MISTER_MORPH_DISCORD_BOT_TOKEN or discord.bot_token", true
 		}
+	case managedRuntimeWeCom:
+		for _, field := range []string{"wecom.chat.bot_id", "wecom.chat.secret"} {
+			if strings.TrimSpace(reader.GetString(field)) == "" {
+				return field, "set the Bot ID and Secret in Settings > Channels > WeCom", true
+			}
+		}
 	case managedRuntimeWeChat:
 		if strings.TrimSpace(reader.GetString("wechat.bot_token")) == "" {
 			return "wechat.bot_token", "log in to WeChat from Settings > Channels, run `morph wechat login`, or set MISTER_MORPH_WECHAT_BOT_TOKEN", true
@@ -696,18 +724,20 @@ func (s *managedRuntimeSupervisor) logger() *slog.Logger {
 	return slog.Default()
 }
 
-func managedRuntimeKindsFromReader(r interface {
-	GetStringSlice(string) []string
-}) ([]string, error) {
+func managedRuntimeKindsFromReader(r *viper.Viper) ([]string, error) {
 	if r == nil {
 		return nil, nil
 	}
-	return normalizeManagedRuntimeKinds(r.GetStringSlice("console.managed_runtimes"))
+	kinds, err := normalizeManagedRuntimeKinds(r.GetStringSlice("console.managed_runtimes"))
+	if err == nil && r.GetBool("wecom.chat.enabled") {
+		kinds = append(kinds, managedRuntimeWeCom)
+	}
+	return kinds, err
 }
 
 func newManagedRuntimeTaskStore(kind string, maxItems int, deps depsutil.CommonDependencies) (daemonruntime.TaskView, error) {
 	switch kind {
-	case managedRuntimeTelegram, managedRuntimeSlack, managedRuntimeLark, managedRuntimeMixin, managedRuntimeDiscord, managedRuntimeWeChat, managedRuntimeWhatsApp, managedRuntimeBluesky, managedRuntimeX:
+	case managedRuntimeTelegram, managedRuntimeSlack, managedRuntimeLark, managedRuntimeMixin, managedRuntimeDiscord, managedRuntimeWeChat, managedRuntimeWeCom, managedRuntimeWhatsApp, managedRuntimeBluesky, managedRuntimeX:
 		return daemonruntime.NewTaskViewForTarget(kind, maxItems, daemonruntime.TaskViewConfig{
 			PersistenceTargets: deps.TaskPersistenceTargets,
 			TasksDir:           deps.RuntimePaths.TasksDir,

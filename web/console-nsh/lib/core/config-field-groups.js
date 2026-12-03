@@ -296,6 +296,17 @@ function channelTriggerFields(channel, title) {
   };
 }
 
+export const WECOM_CHAT_CONFIG_GROUP = {
+  id: "wecom",
+  fields: [
+    { path: "wecom.chat.enabled", label: "Enable Intelligent Bot chat", type: "bool" },
+    { path: "wecom.chat.bot_id", label: "Bot ID", type: "string" },
+    { path: "wecom.chat.secret", label: "Bot Secret", type: "string", secret: true, writeOnly: true },
+    { path: "wecom.chat.allowed_user_ids", label: "Allowed user IDs", type: "string_list", note: "One exact WeCom user ID per line. An empty list denies all senders." },
+    { path: "wecom.chat.allowed_group_ids", label: "Allowed group IDs", type: "string_list", note: "One exact WeCom group chat ID per line. An empty list denies all groups." },
+  ],
+};
+
 export const CHANNEL_TRIGGER_CONFIG_GROUPS = [
   channelTriggerFields("telegram", "Telegram"),
   channelTriggerFields("slack", "Slack"),

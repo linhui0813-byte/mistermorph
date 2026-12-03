@@ -946,6 +946,15 @@ discord:
 
 # WeChat bot mode (`morph wechat`, Tencent iLink protocol, private chats only).
 # Run `morph wechat login` (or connect in Console) to scan the QR code; it fills these in.
+# Two-way WeCom Intelligent Bot chat (WebSocket).
+wecom:
+  chat:
+    enabled: false
+    bot_id: ""
+    secret: "" # Set in Console OS secret storage or via MISTER_MORPH_WECOM_CHAT_SECRET.
+    allowed_user_ids: [] # Exact WeCom user IDs. Empty denies every sender.
+    allowed_group_ids: [] # Exact WeCom group chat IDs. Empty denies all groups.
+
 wechat:
   # Bot token from the QR login. Prefer env var: MISTER_MORPH_WECHAT_BOT_TOKEN
   bot_token: ""

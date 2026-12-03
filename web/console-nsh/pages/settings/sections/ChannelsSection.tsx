@@ -5,7 +5,7 @@ import type { JSX } from "nsh";
 import { Image, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { endpointApiFetch } from "../../../lib/core/context.js";
-import { CHANNEL_TRIGGER_CONFIG_GROUPS } from "../../../lib/core/config-field-groups.js";
+import { CHANNEL_TRIGGER_CONFIG_GROUPS, WECOM_CHAT_CONFIG_GROUP } from "../../../lib/core/config-field-groups.js";
 import { bindPaneEscape, Button, DropdownMenu, Kicker, MenuIconTrigger, SelectField, SidePane, TextField } from "../../../components/ui";
 import { SCROLLBAR } from "../../../components/motion";
 import { ConfigSettingsPanel, type ConfigGroup } from "../../../components/settings/ConfigSettingsPanel";
@@ -102,6 +102,7 @@ const CHANNEL_FIELDS: Record<string, { metaKey: string; fields: Field[] }> = {
       { kind: "trigger" },
     ],
   },
+  wecom: { metaKey: "settings_console_wecom_note", fields: [] },
   wechat: { metaKey: "settings_console_wechat_note", fields: [{ kind: "wechat" }] },
   whatsapp: {
     metaKey: "settings_console_whatsapp_note",
@@ -333,10 +334,10 @@ function ChannelPaneBody(props: { s: SettingsStore }) {
           </View>
         )}
       </Each>
-      {/* Kept mounted while another channel (or none) is open, so a draft here is not lost. */}
-      <Each of={CHANNEL_TRIGGER_CONFIG_GROUPS as ConfigGroup[]} key={(group) => group.id}>
+      {/* Keep channel config drafts mounted while their panes are closed. */}
+      <Each of={[...CHANNEL_TRIGGER_CONFIG_GROUPS, WECOM_CHAT_CONFIG_GROUP] as ConfigGroup[]} key={(group) => group.id}>
         {(group) => (
-          <View class={s.openChannel() === group().id ? "min-w-0" : "hidden opacity-0"} testID={`settings-channel-trigger-${group().id}`}>
+          <View class={s.openChannel() === group().id ? "min-w-0" : "hidden opacity-0"} testID={group().id === "wecom" ? "settings-channel-wecom-chat" : `settings-channel-trigger-${group().id}`}>
             <ConfigSettingsPanel
               groups={[group()]}
               values={s.consoleConfigValues()}

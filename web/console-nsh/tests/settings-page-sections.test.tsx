@@ -114,6 +114,45 @@ test("Channels: tiles by state; a channel's pane edits its draft, and Save sends
   await app.waitFor("id:settings-save-bar", { state: "gone" });
 });
 
+test("WeCom: Bot ID and access lists save separately from the opt-in", async () => {
+  let body: any = null;
+  const values = { "wecom.chat.enabled": false, "wecom.chat.bot_id": "", "wecom.chat.secret": "" };
+  const { app } = await openConsole({
+    location: "/e/default/settings/channels",
+    api: {
+      "GET /settings/console": { body: consoleSettings({ config_values: values }) },
+      "PUT /settings/console": (request) => {
+        body = request.json;
+        return { body: consoleSettings({
+          config_values: { ...values, ...body.config_changes, "wecom.chat.secret": "" },
+          field_states: { "wecom.chat.secret": { configured: true, source: "config_os_ref" } },
+        }) };
+      },
+    },
+  });
+  await app.waitFor("id:settings-channel-wecom");
+  await app.press("id:settings-channel-wecom");
+  await app.waitFor("id:setting-wecom.chat.enabled-switch");
+  await app.type("label:Bot ID", "bot-example");
+  await app.type("label:Allowed user IDs", "Alice");
+  await app.type("label:Allowed group IDs", "Group-A");
+  await app.press("id:settings-save-bar-save");
+  await app.waitUntil(() => body !== null);
+  expect(body.config_changes).toEqual({
+    "wecom.chat.bot_id": "bot-example",
+    "wecom.chat.allowed_user_ids": ["Alice"],
+    "wecom.chat.allowed_group_ids": ["Group-A"],
+  });
+  expect(app.shows("id:settings-channel-wecom-running")).toBe(false);
+  await app.waitFor("id:settings-save-bar", { state: "gone" });
+
+  body = null;
+  await app.press("id:setting-wecom.chat.enabled-switch");
+  await app.press("id:settings-save-bar-save");
+  await app.waitUntil(() => body !== null);
+  expect(body.config_changes).toEqual({ "wecom.chat.enabled": true });
+});
+
 test("Security: a failed save shows the error and keeps the change", async () => {
   const { app } = await openConsole({
     location: "/e/default/settings/security",

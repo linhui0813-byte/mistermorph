@@ -28,9 +28,9 @@ import { CHANNEL_LOGOS } from "./constants";
 import { t } from "./i18n";
 
 const POKE_BODY_LIMIT = 10 * 1024;
-const CHANNELS = ["telegram", "slack", "line", "lark", "mixin", "discord", "wechat", "whatsapp", "bluesky", "x"];
+const CHANNELS = ["telegram", "slack", "line", "lark", "mixin", "discord", "wechat", "wecom", "whatsapp", "bluesky", "x"];
 // The account channels report their connection status.
-const STATUS_CHANNELS = new Set(["wechat", "whatsapp", "bluesky", "x"]);
+const STATUS_CHANNELS = new Set(["wechat", "wecom", "whatsapp", "bluesky", "x"]);
 // Where tasks come from besides the channels, in the Console's runtime: its own chat and the chat
 // command (`morph chat`), local or over the API. Neither needs configuring.
 const LOCAL_ENTRIES: { key: string; title: string; icon: "PhDesktop" | "PhTerminalWindow" }[] = [
@@ -514,16 +514,20 @@ export function RuntimePanel(props: { onPartLayout?: PartLayoutListener } = {}):
   // The account channels report their connection: a lost session needs a new login, and X can run
   // out of API credits.
   function channelTone(item: { running: boolean; status: string }): Tone {
+    if (["credentials_missing", "credentials_rejected", "connection_replaced", "error"].includes(item.status)) return "error";
     if (!item.running) return "unknown";
     if (item.status === "reauth_needed" || item.status === "out_of_credits") return "error";
-    if (item.status === "disconnected" || item.status === "connecting") return "stale";
+    if (item.status === "disconnected" || item.status === "connecting" || item.status === "retrying") return "stale";
     return "healthy";
   }
   function channelStatusText(item: { running: boolean; status: string }) {
+    if (["credentials_missing", "credentials_rejected", "connection_replaced", "error"].includes(item.status)) {
+      return t(`runtime_wecom_${item.status}`);
+    }
     if (!item.running) return t("runtime_not_running");
     if (item.status === "reauth_needed") return t("runtime_channel_reauth_needed");
     if (item.status === "out_of_credits") return t("runtime_channel_out_of_credits");
-    if (item.status === "disconnected") return t("runtime_channel_reconnecting");
+    if (item.status === "disconnected" || item.status === "retrying") return t("runtime_channel_reconnecting");
     if (item.status === "connecting") return t("runtime_channel_connecting");
     return t("runtime_status_running");
   }
@@ -577,7 +581,7 @@ export function RuntimePanel(props: { onPartLayout?: PartLayoutListener } = {}):
         for (const id of CHANNELS) {
           const running = toBool(channel[`${id}_running`], false) || runningChannel === id;
           overview[`channel_running_${id}`] = running;
-          overview[`channel_${id}_configured`] = toBool(channel[`${id}_configured`], false) || running;
+          overview[`channel_${id}_configured`] = toBool(channel[`${id}_configured`], false) || running || (id === "wecom" && toBool(channel.wecom_enabled, false));
           if (STATUS_CHANNELS.has(id)) overview[`channel_status_${id}`] = String(channel[`${id}_status`] || "").trim();
         }
         overview.runtime_go_version = rt.go_version || "-";

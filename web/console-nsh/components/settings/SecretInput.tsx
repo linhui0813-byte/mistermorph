@@ -93,6 +93,7 @@ export interface SecretInputProps {
   disabled?: boolean;
   /** The secret's config path ("llm.api_key"); empty when it cannot be revealed. */
   revealPath?: string;
+  allowPicker?: boolean;
   /** For a field taken from an environment variable: "NAME" or "NAME=value"; it then shows locked. */
   envName?: string;
   /**
@@ -285,7 +286,7 @@ export function SecretInput(props: SecretInputProps) {
   const replaceable = () => !props.envName && props.status?.editable !== false && !props.disabled;
   const showEnvLocked = () => Boolean(props.envName) && !value();
   const showStored = () => configured() && !replacing() && !value();
-  const pickerOn = () => Boolean(secretPicker?.enabled()) && !props.disabled;
+  const pickerOn = () => props.allowPicker !== false && Boolean(secretPicker?.enabled()) && !props.disabled;
   const holdsReference = () => Boolean(props.envName) || REFERENCE_KINDS.has(kind());
   // The key button on a stored key: a reference is swapped only while another field keeps it.
   const canPickStored = () =>

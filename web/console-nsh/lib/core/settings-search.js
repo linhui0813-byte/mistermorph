@@ -2,6 +2,7 @@ import {
   AUTOMATION_CONFIG_GROUPS,
   CHANNEL_CONFIG_GROUPS,
   CHANNEL_TRIGGER_CONFIG_GROUPS,
+  WECOM_CHAT_CONFIG_GROUP,
   CONSOLE_DEPLOYMENT_CONFIG_GROUPS,
   DEFAULT_MODEL_ADVANCED_CONFIG_GROUPS,
   LLM_CONTEXT_CONFIG_GROUPS,
@@ -173,7 +174,7 @@ export function buildSettingsSearchIndex(t, { sections = [], channels = [], tool
       for (const key of CHANNEL_FIELDS[channel.id] || []) {
         entries.push({ title: t(key), where: channelWhere, target: { section: "channels", channel: channel.id, text: t(key) } });
       }
-      const trigger = CHANNEL_TRIGGER_CONFIG_GROUPS.find((group) => group.id === channel.id);
+      const trigger = channel.id === "wecom" ? WECOM_CHAT_CONFIG_GROUP : CHANNEL_TRIGGER_CONFIG_GROUPS.find((group) => group.id === channel.id);
       if (trigger) {
         entries.push(...fieldEntries([{ ...trigger, title: "" }], channelWhere, { section: "channels", channel: channel.id }));
       }
