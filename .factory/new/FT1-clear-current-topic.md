@@ -376,3 +376,10 @@ fix:
 notes:
 - Ship sent this back because `go vet` stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file matches `origin/master`, and the same diagnostic is what the gate hits there. Not an FT1 finding.
 - Clearing one ordinary topic left another ordinary topic's generation, active run, model and transcript alone. The two P1s are the cross-topic writes above.
+
+## factory · 2026-12-04 06:06
+The owner, after this review, said the next build must add regression tests before the item returns to review. Their words:
+
+> `/clear` should affect only the current topic. Before FT1 goes back to review, add regression tests proving that clearing a linked work thread leaves the Solo card and transcript unchanged, and that an interrupted task in another topic keeps its status and recorded output.
+
+The next fix round fixes the `fix:` list above and adds those two tests.
