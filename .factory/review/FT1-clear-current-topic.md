@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 2
+round: 3
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -323,3 +323,10 @@ notes:
 - gofmt passed. `go vet ./...` stopped on the known base warning above. A separate `go test ./...` passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also on origin/master.
 - nsh check passed with pinned nsh 0.8.0. All 56 focused `/clear` tests and 9 model-profile tests passed. The full Console suite was not run. No physical tablet or installed desktop app was checked.
 - Round 2 of 10, so this goes back to new/ for a fix round.
+
+## factory · 2026-12-03 23:38
+Fix round 3 of 10 pushed at `ec696901521017de9d6a43499af047dc812274ec`. `/clear` and `/reset`, including mixed-case aliases, send the generation the composer observed. The server compares it under the store lock. A stale request returns 409 without advancing the topic, hiding newer messages, canceling work or notifying peers; a missing or malformed generation returns 400. If the generation is unknown or stale, the composer keeps the draft, refreshes history and waits for an explicit retry. The streaming-performance P2 was outside this fix.
+
+Formatting, five affected Go packages, `nsh check` with pinned 0.8.0, 62 focused clear tests and 9 profile tests passed. The configured Go gate still stops after retry and manager verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run passed 172 packages and failed the three known macOS installer subtests. The full Console suite passed 221 of 223 headless files, all 10 Chrome files and all 12 script checks. The calendar assertions and desktop dialog timing assertion failed again on isolated retry. No physical tablet, installed desktop app or live model provider was tested. No unpinned or persistent installs.
+
+Moved from `new/` to `review/` for independent review. Not merged or deployed.
