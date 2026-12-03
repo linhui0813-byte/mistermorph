@@ -38,6 +38,7 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 
 	store := &consoleSettingsTestOSStore{}
 	var sent []string
+	var transportErr error
 	status, reply, redirect := http.StatusOK, `{"errcode":0}`, ""
 	transport := wecomTestTransport(func(r *http.Request) (*http.Response, error) {
 		sent = append(sent, r.URL.String())
@@ -46,6 +47,9 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
 			!strings.Contains(string(body), `"msgtype":"text"`) || !strings.Contains(string(body), "WeCom test message") {
 			t.Errorf("unexpected test request: %s %s", r.Method, body)
+		}
+		if transportErr != nil {
+			return nil, transportErr
 		}
 		header := http.Header{}
 		if redirect != "" {
@@ -142,8 +146,13 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 	}
 	status, reply, redirect = http.StatusTemporaryRedirect, "", "https://example.invalid/?key="+firstKey
 	call(http.MethodPost, testMessage, "{}", 502)
-	if len(sent) != 3 {
-		t.Fatalf("test attempts = %d, want 3", len(sent))
+	transportErr = errors.New("connection failed for " + base + firstKey)
+	if got := call(http.MethodPost, testMessage, "{}", 502); !strings.Contains(got, "could not reach WeCom") {
+		t.Fatal("redacted transport error was missing")
+	}
+	transportErr = nil
+	if len(sent) != 4 {
+		t.Fatalf("test attempts = %d, want 4", len(sent))
 	}
 	status, reply, redirect = http.StatusOK, `{"errcode":0}`, ""
 
@@ -156,7 +165,7 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 		t.Fatal("replacing the webhook did not remove its former secret")
 	}
 	call(http.MethodPost, testMessage, "{}", 200)
-	if sent[0] != base+firstKey || sent[3] != base+secondKey {
+	if len(sent) != 5 || sent[0] != base+firstKey || sent[4] != base+secondKey {
 		t.Fatal("test did not use the saved destination")
 	}
 	checkConfigured(update("", 200), false)
@@ -167,7 +176,7 @@ func TestWeComSettingsAndTestMessage(t *testing.T) {
 	checkConfigured(call(http.MethodGet, settings, "", 200), false)
 	call(http.MethodPost, testMessage, "{}", 409)
 	raw, err := configstore.ReadFile(path)
-	if err != nil || !strings.Contains(string(raw), wechatToken) || len(store.values) != 0 || len(sent) != 4 {
+	if err != nil || !strings.Contains(string(raw), wechatToken) || len(store.values) != 0 || len(sent) != 5 {
 		t.Fatalf("removal should clear only the WeCom destination: %v", err)
 	}
 

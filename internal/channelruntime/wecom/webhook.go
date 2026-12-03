@@ -120,6 +120,16 @@ func (c Channel) Send(ctx context.Context, message string) error {
 		return errUnavailable
 	}
 	value, err := store.Get(ctx, id)
+	if errors.Is(err, secref.ErrOSSecretNotFound) {
+		// Settings may have committed a replacement and deleted the old keyring entry.
+		currentID, readErr := c.secretID()
+		if readErr != nil {
+			return readErr
+		}
+		if currentID != id {
+			value, err = store.Get(ctx, currentID)
+		}
+	}
 	if err != nil {
 		return errUnavailable
 	}
