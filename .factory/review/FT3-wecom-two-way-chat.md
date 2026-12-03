@@ -1,0 +1,29 @@
+---
+branch: factory/FT3-wecom-two-way-chat
+round: 1
+---
+# Two-way text chat in WeCom (企业微信)
+
+## caesar · 2026-12-03 16:38
+OK, add two WeChat to the build queue.
+
+## factory · 2026-12-03 16:39
+This is the two-way WeCom chat follow-up to FT2, not a second personal WeChat channel. An approved user can send MisterMorph a text DM in WeCom and receive a reply there. In an approved group, an approved user can @mention the bot and get a reply in that group. Ignore ordinary group chatter, the bot's own messages, and unapproved senders or groups. Keep DM and group conversation histories separate.
+
+Use a WeCom Intelligent Bot in long-connection mode (outbound WebSocket); no public callback URL is required. Configure the Bot ID, secret and access rules under Settings → Channels → WeCom. Keep chat opt-in and deny access by default. Store the secret using the existing secure settings mechanism and keep it out of logs, responses and the board. Clearly distinguish bot chat from FT2's outbound-only group webhook: either can be configured independently. Do not change factory alerts, job schedules, or personal WeChat.
+
+Acceptance: test a text DM, a group @mention and their same-chat replies; prove ignored messages do not start agent runs. Cover reconnect and duplicate events without duplicate runs or replies. Use a mock transport in CI and document the two-message live smoke test for an admin. Media and attachments are out of scope.
+
+## factory · plan · 2026-12-03 17:51
+**Behaviour.** Leave chat off on first run. In Settings → Channels → WeCom, let an admin configure bot chat separately from the outbound webhook. Store the secret using the secure settings path; never return or log it. When enabled and configured, connect outbound, subscribe as the bot, and reconnect with backoff. Check event type, bot identity, user, group and mention policy before starting any agent work. Accept only nonempty approved text DMs or approved users addressing the bot in approved groups. Use distinct DM and group history keys and reply on the originating conversation. Ignore duplicate callbacks across reconnects without starting another run or sending a second reply. Surface configuration and connection errors without leaking credentials.
+
+**Scope.** Implement only two-way Intelligent Bot text chat, its configuration, tests and English admin instructions. No public callback, media, personal WeChat changes, alert or schedule changes. FT2’s webhook is on a separate unmerged branch: keep this feature independent; do not merge FT2 or copy its delivery logic.
+
+**Decisions.** Empty allowlists deny; use exact platform IDs. Use documented WeCom long-connection semantics for group mentions, not arbitrary text containing “@”. Reuse existing channel runtime and secret input patterns where applicable. Preserve opt-in on credential edits and do not replay ambiguous sends after disconnect.
+
+**Checking.** Mock the transport, agent and deliveries to verify DM/group routing and separate histories, same-chat replies, no runs for ignored or malformed messages, and no duplicate runs/replies on redelivery after a reconnect. Check settings round-trip and redaction. Run gofmt, go vet, Go tests, Console type check and its prescribed test script; document a two-message live smoke test for an admin rather than using real credentials.
+
+## factory · 2026-12-03 17:51
+Built and pushed `80aa7664`: opt-in Intelligent Bot chat, secure Console settings, allowlisted DMs and group mentions, same-chat text replies, separate eight-turn histories and durable duplicate suppression. An interrupted turn is not automatically replayed. FT2’s outbound webhook remains independent. No new dependency pins or unpinned installs; the pinned nsh web toolchain was restored for tests.
+
+Formatting, focused Go tests and race checks, the Console type check and new settings test passed. The required Go gate failed again at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` (same on master). The full Go suite run separately failed three installer fallback subtests, also reproduced on master. The Console suite passed 221/222 headless files and all 10 Chrome checks; only the calendar fixture failed. A UTC rerun cleared the original six assertions but failed a different range assertion. Live WeCom delivery, packaged apps and visual inspection of the changed settings pane were not checked. The English admin guide in `docs/wecom.md` provides the DM and group-mention smoke test.
