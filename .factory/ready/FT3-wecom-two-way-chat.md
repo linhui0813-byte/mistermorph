@@ -57,3 +57,13 @@ notes:
 
 ## factory · 2026-12-03 22:14
 Scheduled ship did not push FT3. It merged cleanly into `master` at base `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the required Go gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same failure reproduced on unmerged `master`; it is not an FT3 regression. `go test ./...` did not run because vet failed. Rolled back the local merge and returned the item to review.
+
+## factory · review · 2026-12-04 01:53
+head: 80aa766472417f4156f052d2ee643e43d0f9052e
+verdict: pass
+notes:
+- The ship failure is not a regression. `go vet` still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` on this head and on `origin/master`. The file is unchanged by FT3.
+- gofmt passed. `go test ./...` failed only the three macOS installer subtests in `TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails`, which fail the same way on `origin/master`. The WeCom package tests and the Console settings round-trip passed.
+- `nsh check` passed with pinned nsh 0.8.0. The focused settings tests passed, 21 of them, including the WeCom opt-in case. The full Console suite was not run.
+- No P0 or P1. The earlier P2 notes (duplicate callbacks taking a worker slot, one missing receipt closing the shared socket) and P3 notes (tile badge, mock encoding) are still there. They do not block this pass.
+- No live WeCom smoke test. No unpinned installs.
