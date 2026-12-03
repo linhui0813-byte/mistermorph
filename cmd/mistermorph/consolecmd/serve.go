@@ -374,6 +374,8 @@ func newServer(cfg serveConfig) (*server, error) {
 		return nil, err
 	}
 	managed := newManagedRuntimeSupervisor(localRuntime, cfg.inspectPrompt, cfg.inspectRequest)
+	secretStore := secref.NewOSStore()
+	managed.wecomSecretStore = secretStore
 	if err := managed.ReloadConfig(reader); err != nil {
 		localRuntime.Close()
 		return nil, err
@@ -411,7 +413,7 @@ func newServer(cfg serveConfig) (*server, error) {
 		endpointByRef:    endpointByRef,
 		localRuntime:     localRuntime,
 		managed:          managed,
-		secretStore:      secref.NewOSStore(),
+		secretStore:      secretStore,
 		configSaved:      make(chan struct{}, 1),
 	}
 	localRuntime.userDisplayName = srv.userName.displayName

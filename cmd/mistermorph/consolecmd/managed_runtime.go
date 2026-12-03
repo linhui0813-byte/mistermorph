@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/quailyquaily/mistermorph/internal/jobtriggers"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 
@@ -25,7 +25,9 @@ import (
 	wecomruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	whatsappruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/whatsapp"
 	xruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/xchannel"
+	"github.com/quailyquaily/mistermorph/internal/configutil"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
+	"github.com/quailyquaily/mistermorph/internal/jobtriggers"
 	"github.com/quailyquaily/mistermorph/internal/llmconfig"
 	"github.com/quailyquaily/mistermorph/internal/llmselect"
 	"github.com/quailyquaily/mistermorph/internal/llmstats"
@@ -33,7 +35,9 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/logutil"
 	"github.com/quailyquaily/mistermorph/internal/pathutil"
 	"github.com/quailyquaily/mistermorph/internal/runtimepaths"
+	"github.com/quailyquaily/mistermorph/internal/secref"
 	"github.com/quailyquaily/mistermorph/internal/skillsutil"
+	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 	"github.com/quailyquaily/mistermorph/internal/toolsutil"
 	"github.com/quailyquaily/mistermorph/internal/topiccontext"
 	"github.com/quailyquaily/mistermorph/internal/xlogin"
@@ -56,18 +60,20 @@ const (
 )
 
 type managedRuntimeSupervisor struct {
-	transitionMu    sync.Mutex
-	mu              sync.Mutex
-	kinds           []string
-	configReader    *viper.Viper
-	pendingPrepared *managedRuntimePrepared
-	inspectPrompt   bool
-	inspectRequest  bool
-	localRuntime    *consoleLocalRuntime
-	parentCtx       context.Context
-	active          *managedRuntimeExecution
-	onFatal         func(error)
-	generation      uint64
+	transitionMu     sync.Mutex
+	mu               sync.Mutex
+	kinds            []string
+	configReader     *viper.Viper
+	pendingPrepared  *managedRuntimePrepared
+	inspectPrompt    bool
+	inspectRequest   bool
+	localRuntime     *consoleLocalRuntime
+	wecomSecretStore secref.OSStore
+	runWeCom         func(context.Context, depsutil.CommonDependencies, wecomruntime.Options, agent.Config, taskdomain.TaskWriter) error
+	parentCtx        context.Context
+	active           *managedRuntimeExecution
+	onFatal          func(error)
+	generation       uint64
 }
 
 type managedRuntimeExecution struct {
@@ -119,6 +125,7 @@ func newManagedRuntimeSupervisor(localRuntime *consoleLocalRuntime, inspectPromp
 		inspectPrompt:  inspectPrompt,
 		inspectRequest: inspectRequest,
 		localRuntime:   localRuntime,
+		runWeCom:       wecomruntime.Run,
 	}
 }
 
@@ -539,13 +546,23 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		}
 		opts, config := channelopts.WeComOptionsFromReader(reader)
 		opts.OnStatus = s.accountDMStatusFunc(kind)
+		credential := reader.GetString("wecom.chat.secret")
+		awsConfig := configutil.AWSSecretsManagerConfigFromReader(reader)
 		tasks, err := newManagedRuntimeTaskStore(kind, reader.GetInt("server.max_queue"), deps)
 		if err != nil {
 			cleanup()
 			return nil, nil, nil, err
 		}
 		return func(ctx context.Context) error {
-			err := wecomruntime.Run(ctx, deps, opts, config, tasks)
+			if ctx.Err() != nil {
+				return nil
+			}
+			opts := opts
+			secret, err := resolveWeComSecret(ctx, credential, awsConfig, s.wecomSecretStore)
+			if err == nil && ctx.Err() == nil {
+				opts.Secret = secret
+				err = s.runWeCom(ctx, deps, opts, config, tasks)
+			}
 			if err != nil && ctx.Err() == nil {
 				opts.OnStatus(wecomruntime.StatusError)
 				s.logger().Warn("wecom_runtime_failed", "error", err)
@@ -631,6 +648,23 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 	default:
 		return nil, nil, nil, fmt.Errorf("unsupported managed runtime %q", kind)
 	}
+}
+
+func resolveWeComSecret(ctx context.Context, credential string, awsConfig secref.AWSSecretsManagerConfig, store secref.OSStore) (string, error) {
+	// The direct environment override supplies a literal value.
+	if value := os.Getenv("MISTER_MORPH_WECOM_CHAT_SECRET"); value != "" {
+		if secret := strings.TrimSpace(value); secret != "" {
+			return secret, nil
+		}
+		return "", errors.New("could not resolve the WeCom Secret")
+	}
+	source := secref.NewDefaultSourceWithOSStore(awsConfig, store)
+	resolved, err := secref.ResolveString(ctx, strings.TrimSpace(credential), source, secref.Options{EnvMissing: secref.EnvMissingError})
+	secret := strings.TrimSpace(resolved.Value)
+	if err != nil || len(resolved.Warnings) != 0 || secret == "" {
+		return "", errors.New("could not resolve the WeCom Secret")
+	}
+	return secret, nil
 }
 
 func managedRuntimeMissingCredential(kind string, reader *viper.Viper) (string, string, bool) {

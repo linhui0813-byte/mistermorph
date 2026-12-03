@@ -287,6 +287,11 @@ func resolveConfigScalar(
 	override func([]string) (string, bool),
 	out *secref.Result,
 ) (string, error) {
+	// WeCom chat owns credential resolution so a store failure cannot block
+	// shared startup or a reload that stops the old bot.
+	if strings.EqualFold(strings.Join(path, "."), "wecom.chat.secret") {
+		return value, nil
+	}
 	if override != nil {
 		if replacement, ok := override(path); ok {
 			value = replacement

@@ -1,19 +1,27 @@
 package consolecmd
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/quailyquaily/mistermorph/agent"
 	"github.com/quailyquaily/mistermorph/internal/channelopts"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/depsutil"
+	wecomruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	"github.com/quailyquaily/mistermorph/internal/configsettings"
 	"github.com/quailyquaily/mistermorph/internal/configutil"
 	"github.com/quailyquaily/mistermorph/internal/secref"
+	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 	"github.com/spf13/viper"
 )
 
@@ -94,9 +102,9 @@ func TestConsoleWeComSettingsRoundTrip(t *testing.T) {
 	opts, _ := channelopts.WeComOptionsFromReader(reader)
 	kinds, err := managedRuntimeKindsFromReader(reader)
 	if err != nil || !reflect.DeepEqual(kinds, []string{"telegram", "wecom"}) ||
-		opts.BotID != "bot-example" || opts.Secret != second ||
+		opts.BotID != "bot-example" || reader.GetString("wecom.chat.secret") != secref.OSSecretRef(store.puts[1]) ||
 		!reflect.DeepEqual(opts.AllowedGroupIDs, []string{"Group-A"}) {
-		t.Fatal("managed runtime did not receive the enabled bot and resolved settings")
+		t.Fatal("shared config did not preserve the enabled bot and opaque credential")
 	}
 	reader.Set("wecom.chat.enabled", false)
 	kinds, err = managedRuntimeKindsFromReader(reader)
@@ -113,5 +121,130 @@ func TestConsoleWeComSettingsRoundTrip(t *testing.T) {
 	save(`{"config_changes":{"wecom.chat.secret":"mock-no-store"}}`, http.StatusBadRequest)
 	if read() != persisted {
 		t.Fatal("a missing OS store let the credential fall back to plaintext")
+	}
+}
+
+type wecomReloadTestStore struct {
+	consoleSettingsTestOSStore
+	unavailable atomic.Bool
+	reads       atomic.Int32
+}
+
+func (s *wecomReloadTestStore) Get(ctx context.Context, id string) ([]byte, error) {
+	s.reads.Add(1)
+	if s.unavailable.Load() {
+		return nil, secref.ErrOSStoreUnavailable
+	}
+	return s.consoleSettingsTestOSStore.Get(ctx, id)
+}
+
+func TestConsoleWeComCredentialReload(t *testing.T) {
+	const id = "wecom-test-reference-0001"
+	const secret = "mock-wecom-credential"
+	ref := secref.OSSecretRef(id)
+	configPath := useConsoleTestConfig(t, "wecom:\n  chat:\n    enabled: true\n    bot_id: test-bot\n    secret: "+
+		ref+"\n    allowed_user_ids: [revoked-user, allowed-user]\n")
+	stateDir := t.TempDir()
+	t.Setenv("MISTER_MORPH_FILE_STATE_DIR", stateDir)
+	t.Setenv("MISTER_MORPH_FILE_CACHE_DIR", t.TempDir())
+	t.Setenv(secref.OSStoreDisabledEnv, "1")
+	previousLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	srv, err := newServer(serveConfig{configPath: configPath, stateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.localRuntime.Close)
+	t.Cleanup(func() { _ = srv.sessions.Close() })
+	t.Cleanup(srv.managed.Close)
+
+	store := &wecomReloadTestStore{}
+	store.values = map[string]string{id: secret}
+	srv.secretStore = store
+	srv.managed.wecomSecretStore = store
+	type run struct {
+		opts    wecomruntime.Options
+		stopped chan struct{}
+	}
+	started := make(chan run, 3)
+	srv.managed.runWeCom = func(ctx context.Context, _ depsutil.CommonDependencies, opts wecomruntime.Options, _ agent.Config, _ taskdomain.TaskWriter) error {
+		stopped := make(chan struct{})
+		defer close(stopped)
+		opts.OnStatus(wecomruntime.StatusOnline)
+		started <- run{opts: opts, stopped: stopped}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	fatal := make(chan error, 1)
+	if err := srv.managed.Start(t.Context(), func(err error) { fatal <- err }); err != nil {
+		t.Fatal(err)
+	}
+	expectStarted := func(wantUsers []string) run {
+		t.Helper()
+		select {
+		case current := <-started:
+			if current.opts.Secret != secret || !reflect.DeepEqual(current.opts.AllowedUserIDs, wantUsers) ||
+				srv.localRuntime.currentConfigReader().GetString("wecom.chat.secret") != ref {
+				t.Fatal("WeCom did not start with the resolved credential and current allowlist")
+			}
+			return current
+		case <-time.After(5 * time.Second):
+			t.Fatal("WeCom did not start")
+			return run{}
+		}
+	}
+	expectStopped := func(previous run) {
+		t.Helper()
+		select {
+		case <-previous.stopped:
+		default:
+			t.Fatal("reload returned before the previous WeCom instance stopped")
+		}
+	}
+	saveAndReload := func(body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.handleConsoleSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings/console", strings.NewReader(body)))
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), secret) || strings.Contains(rec.Body.String(), ref) {
+			t.Fatalf("settings save failed or exposed credential data, status %d", rec.Code)
+		}
+		if err := srv.reloadRuntimeConfig(); err != nil {
+			t.Fatalf("shared config reload failed: %v", err)
+		}
+	}
+
+	initial := expectStarted([]string{"revoked-user", "allowed-user"})
+	store.unavailable.Store(true)
+	saveAndReload(`{"config_changes":{"wecom.chat.allowed_user_ids":["allowed-user"],"console.max_concurrency":3}}`)
+	expectStopped(initial)
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.localRuntime.isManagedRuntimeRunning(managedRuntimeWeCom) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if srv.localRuntime.isManagedRuntimeRunning(managedRuntimeWeCom) ||
+		srv.localRuntime.accountDMStatusOf(managedRuntimeWeCom) != wecomruntime.StatusError ||
+		srv.localRuntime.currentConfigReader().GetInt("console.max_concurrency") != 3 {
+		t.Fatal("unreadable credential did not stop WeCom while applying the shared config")
+	}
+	select {
+	case <-started:
+		t.Fatal("WeCom started with an unreadable credential")
+	case <-fatal:
+		t.Fatal("WeCom credential failure was fatal to the supervisor")
+	default:
+	}
+
+	store.unavailable.Store(false)
+	if err := srv.reloadRuntimeConfig(); err != nil {
+		t.Fatal(err)
+	}
+	recovered := expectStarted([]string{"allowed-user"})
+	store.unavailable.Store(true)
+	reads := store.reads.Load()
+	saveAndReload(`{"config_changes":{"wecom.chat.enabled":false}}`)
+	expectStopped(recovered)
+	if srv.localRuntime.isManagedRuntimeRunning(managedRuntimeWeCom) ||
+		srv.localRuntime.currentConfigReader().GetBool("wecom.chat.enabled") || store.reads.Load() != reads {
+		t.Fatal("disabling WeCom did not stop the bot without looking up the credential")
 	}
 }

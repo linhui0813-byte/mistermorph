@@ -10,7 +10,6 @@ import (
 func WeComOptionsFromReader(r ConfigReader) (wecom.Options, agent.Config) {
 	return wecom.Options{
 		BotID:           strings.TrimSpace(r.GetString("wecom.chat.bot_id")),
-		Secret:          strings.TrimSpace(r.GetString("wecom.chat.secret")),
 		AllowedUserIDs:  r.GetStringSlice("wecom.chat.allowed_user_ids"),
 		AllowedGroupIDs: r.GetStringSlice("wecom.chat.allowed_group_ids"),
 		TaskTimeout:     r.GetDuration("timeout"),
