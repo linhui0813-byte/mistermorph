@@ -1,15 +1,19 @@
 // The rows of Solo's dashboard and of its two overview pages (a work thread's, a pinned topic's, a job's), the groups
-// they are in, and what a list shows in their place: that it is loading, empty, or could not be
-// refreshed. One row for both: an icon, the title (its whole text in the tooltip), one quiet line that says its state or when it
-// changed last, and the topic list's status mark.
+// they are in, and what a list shows in their place: that it is loading (with placeholder rows on the
+// pages), empty, or could not be refreshed. One row for both: who works there (the topic's avatar: its logo, and its name
+// opening the quiet line; a row without one has the topic's icon), the title (its whole text in the tooltip), one quiet line
+// that says its state or when it changed last, and the topic list's status mark.
 import type { JSX } from "nsh";
-import { cleanup, Image, Text, token, untracked, View } from "nsh";
+import { cleanup, effect, Image, signal, Text, token, untracked, View } from "nsh";
+import { WorkerProfileImage } from "../../components/chat/ChatWorkerRoster";
 import { t } from "../../components/chat/i18n";
 import { ChatLoadError } from "../../components/chat/ChatLoadError";
 import { FadeText } from "../../components/motion/FadeText";
 import type { AccordionFocus } from "../../components/shared/Accordion";
 import { Icon, Spinner, Tip } from "../../components/ui";
+import { avatarDisplayName, avatarProfileImageStyle, topicAvatar } from "../../lib/core/avatar-identity.js";
 import { isCronTopicID } from "../../lib/core/chat-cron-topics.js";
+import { localeState } from "../../lib/core/context.js";
 import { normalizeTopicID } from "../../lib/core/chat-task-history.js";
 import { SOLO_JOB_GROUPS, SOLO_THREAD_GROUPS, soloCount } from "../../lib/core/solo-overview.js";
 import { topicIcon } from "../../lib/core/topic-metadata.js";
@@ -97,12 +101,25 @@ function dotLabel(status: string, note: string) {
   return status === "done" ? t("chat_topic_status_done") : status === "running" ? t("chat_topic_status_running") : note;
 }
 
+/** Who works in the topic, as a row shows it: its avatar's name and logo style, or null. */
+interface RowAvatar {
+  name: string;
+  style: string;
+}
+
+function avatarOf(topic: unknown): RowAvatar | null {
+  const avatar = topicAvatar(topic);
+  return avatar ? { name: avatarDisplayName(avatar, localeState.lang), style: avatarProfileImageStyle(avatar) } : null;
+}
+
 /** A row. Without `onPress` it is words only: nothing to open. */
 function Row(props: {
   title: string;
   note: string;
   dot: string;
   icon: JSX.Element;
+  /** Who works in the topic: its logo leads the row in place of `icon`, its name opens the note. */
+  avatar?: RowAvatar | null;
   mobile: boolean;
   onPress?: () => void;
   /** Hears that the row has the keyboard's focus, and that it has not any more (gone with it, too). */
@@ -111,15 +128,18 @@ function Row(props: {
 }) {
   cleanup(() => props.focus?.onBlur());
   const box = () => `${props.mobile ? "min-h-12 px-3" : "min-h-11 px-3"} flex-row items-center gap-2.5 rounded-(--radius) border border-transparent py-1.5`;
-  const name = () => [props.title, props.note].filter(Boolean).join(", ");
+  const note = () => [props.avatar?.name, props.note].filter(Boolean).join(" · ");
+  const name = () => [props.title, note()].filter(Boolean).join(", ");
   const content = () => (
     <>
       <View class="size-5 items-center justify-center overflow-hidden" accessibilityElementsHidden>
-        {props.icon}
+        <If when={props.avatar} else={props.icon}>
+          <WorkerProfileImage profileImageStyle={props.avatar?.style ?? ""} size={20} testID={`${props.testID}-avatar`} />
+        </If>
       </View>
       <View class="min-w-0 flex-1 gap-px">
         <FadeText text={props.title} class={topicTitleClass(props.mobile)} noTooltip />
-        <FadeText text={props.note} class="text-xs text-(--text-xs) leading-(--leading-16) text-muted-foreground" noTooltip testID={`${props.testID}-note`} />
+        <FadeText text={note()} class="text-xs text-(--text-xs) leading-(--leading-16) text-muted-foreground" noTooltip testID={`${props.testID}-note`} />
       </View>
       <If when={props.dot}>
         <StatusDot status={props.dot} label={dotLabel(props.dot, props.note)} testID={`${props.testID}-${props.dot}`} />
@@ -162,6 +182,7 @@ export function SoloThreadRowView(props: { row: SoloThreadRow; mobile: boolean; 
       dot={threadDot(props.row.state)}
       mobile={props.mobile}
       icon={<Image class="overflow-hidden" src={topicIcon(props.row.topic)} style={{ width: 20, height: 20, tintColor: token("subtle") as string }} />}
+      avatar={avatarOf(props.row.topic)}
       onPress={() => props.onOpen(props.row)}
       focus={props.focus}
       testID={`solo-thread-${props.row.id}`}
@@ -178,6 +199,7 @@ export function SoloPinnedRowView(props: { row: SoloThreadRow; mobile: boolean; 
       dot={threadDot(props.row.state)}
       mobile={props.mobile}
       icon={<Image class="overflow-hidden" src={topicIcon(props.row.topic)} style={{ width: 20, height: 20, tintColor: token("subtle") as string }} />}
+      avatar={avatarOf(props.row.topic)}
       onPress={() => props.onOpen(props.row)}
       testID={`solo-pinned-${props.row.id}`}
     />
@@ -196,9 +218,50 @@ export function SoloJobRowView(props: { row: SoloJobRow; mobile: boolean; onOpen
           <Image class="overflow-hidden" src={topicIcon(props.row.topic)} style={{ width: 20, height: 20, tintColor: token("subtle") as string }} />
         </If>
       }
+      avatar={avatarOf(props.row.topic)}
       onPress={props.row.topicID ? () => props.onOpen(props.row) : undefined}
       testID={`solo-job-${props.row.jobID}`}
     />
+  );
+}
+
+/** How many placeholder rows a group shows while nothing of it is known. */
+const SKELETON_ROWS = 5;
+
+/** A row's place while it loads: its icon, and bars for its title and its quiet line. Said by the words under it, not by itself. */
+export function SoloSkeletonRow(props: { kind: "threads" | "jobs"; index: number; mobile: boolean }) {
+  return (
+    <View
+      class={`${props.mobile ? "min-h-12" : "min-h-11"} flex-row items-center gap-2.5 border border-transparent px-3 py-1.5`}
+      accessibilityElementsHidden
+      testID={`skeleton-${props.kind}-${props.index}`}
+    >
+      <View class="size-5 animate-pulse rounded-full bg-muted" />
+      <View class="min-w-0 flex-1 gap-2">
+        <View class="h-3 w-[60%] animate-pulse rounded-(--radius) bg-muted" />
+        <View class="h-2.5 w-[40%] animate-pulse rounded-(--radius) bg-muted" />
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Placeholder rows over a group's "Loading...", until it is known once. Later looks that find it empty
+ * still (a topic asked for by its ID) do not bring them back, which would move the page under the reader.
+ */
+export function SoloGroupSkeleton(props: { rows: number; status: SoloWorkStatus; error: string; kind: "threads" | "jobs"; mobile: boolean }) {
+  const settled = signal(false);
+  effect(() => {
+    if (props.rows > 0 || props.status === "ready" || soloFailed(props.status, props.error)) settled.set(true);
+  });
+  return (
+    <View>
+      <If when={!settled() && props.rows === 0 && props.status === "loading"}>
+        <Each of={Array.from({ length: SKELETON_ROWS }, (_, index) => index)}>
+          {(index) => <SoloSkeletonRow kind={props.kind} index={index()} mobile={props.mobile} />}
+        </Each>
+      </If>
+    </View>
   );
 }
 
@@ -291,7 +354,15 @@ export function SoloOlderRow(props: { kind: SoloOlderKind; testID: string }) {
 }
 
 /** A group's few words in place of its rows: not known, on its way, none so far, or none at all. */
-export function SoloGroupState(props: { rows: number; status: SoloWorkStatus; error: string; empty: string; testID: string }) {
+export function SoloGroupState(props: {
+  rows: number;
+  status: SoloWorkStatus;
+  error: string;
+  empty: string;
+  /** How far in the words begin, in points: where the group's title does (else as far as the rows). */
+  indent?: number;
+  testID: string;
+}) {
   const state = () => {
     if (props.rows > 0 || props.status === "unavailable") return "";
     if (soloFailed(props.status, props.error)) return "unknown";
@@ -301,7 +372,7 @@ export function SoloGroupState(props: { rows: number; status: SoloWorkStatus; er
   return (
     <View>
       <If when={state()}>
-        <Text class={NOTE} testID={`${props.testID}-${state()}`}>
+        <Text class={NOTE} style={props.indent === undefined ? undefined : { paddingLeft: props.indent }} testID={`${props.testID}-${state()}`}>
           {words()}
         </Text>
       </If>

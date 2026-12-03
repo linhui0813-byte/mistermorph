@@ -7,10 +7,9 @@
 // Not ported: the coloured overlay that marked command and skill tokens inside the text (a native
 // text field draws its own text; nothing can be laid exactly over it).
 import type { InputRef, JSX } from "nsh";
-import { cleanup, createAnimatedValue, effect, Image, Keyboard, keymap, platform, signal, Text, token, untracked, View } from "nsh";
+import { cleanup, effect, Image, Keyboard, keymap, platform, signal, Text, token, untracked, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { BorderBeam } from "../motion/BorderBeam";
-import { motionMs } from "../motion/tokens";
 import { LogoMark } from "../shared/LogoMark";
 import { PopoverPicker } from "../shared/PopoverPicker";
 import { ICONS } from "../icons";
@@ -43,11 +42,11 @@ import { isMobile } from "../../lib/shell";
 import { SystemBackScope } from "../../lib/systemBack";
 import { shortcutsEligible } from "../../lib/shortcutPolicy";
 import { textPoints } from "../../lib/stores/index.js";
-import { COMPOSER_LINE_HEIGHT, COMPOSER_QUOTE_BAR_CLASS, COMPOSER_RADIUS, COMPOSER_RADIUS_CLASS, COMPOSER_VOICE_BAR_CLASS, composerFieldBox, composerFrameClass, composerRowClass } from "./composerField";
+import { COMPOSER_LINE_HEIGHT, COMPOSER_QUOTE_BAR_CLASS, COMPOSER_RADIUS, COMPOSER_RADIUS_CLASS, COMPOSER_VOICE_BAR_CLASS, composerActionsClass, composerFieldBox, composerFrameClass, composerHeldBox, composerHeldShape, composerLeadClass, composerRowClass } from "./composerField";
 import { editQuoteLine } from "../../lib/core/chat-message-edit.js";
 import { COMPOSER_INPUT_CLASS, ComposerFieldSlot, composerPlaceholderShown } from "./ComposerFieldSlot";
 import { ComposerMeasure, INITIAL_MEASURES } from "./ComposerMeasure";
-import { followComposerLayout, ONE_ROW, type ComposerLayout } from "./composerRows";
+import { followComposerLayout, ONE_ROW, type ComposerHold, type ComposerLayout } from "./composerRows";
 import { provideComposerStop, type ComposerStop } from "./composerStop";
 import { t } from "./i18n";
 import { AttachSourceSheet, type AttachSource, type AttachSourceLabels } from "./AttachSourceSheet";
@@ -56,15 +55,19 @@ import { draftFilePreviewable } from "./filePreview";
 import { droppedURIs } from "./fileDrop";
 import { pastedContent, type PastedContent } from "./filePaste";
 import { createHeldPastes, type PasteInsertion } from "./heldPaste";
+import { insertSpaced } from "./insertSpaced";
 
-// Around the 38-point mic, for a 44-point touch target.
 /** The gap between the composer's edge and a list beyond it (the profile picker's, the add menu's). */
 const POPUP_GAP = 8;
 /** The place of the controls that open those lists, in the frame in both layouts: 38pt tall, above
  *  the row's 8pt bottom padding and the frame's 1pt border. */
 const CONTROL_SIZE = 38;
 const CONTROL_FROM_BOTTOM = CONTROL_SIZE + 8 + 1;
-const VOICE_HIT_SLOP = 3;
+/** The width of what stands in for the add button where there is none. */
+const ATTACH_HIDDEN_WIDTH = 8;
+/** How long the empty composer stays expanded once no one is at it: past the moment between a menu
+ *  closing and the field taking the focus back, which would collapse it and expand it again. */
+const COLLAPSE_DELAY_MS = 100;
 
 export interface ComposerFileItem {
   id: string;
@@ -88,6 +91,7 @@ export interface ComposerHandle {
   focus: (options?: { preserveSelection?: boolean }) => void;
   /** Whether the field has the focus now (untracked). */
   focused: () => boolean;
+  /** Puts text at the caret (at the end without the focus), spaced from the words beside it (insertSpaced). */
   insertText: (text: string) => void;
   closeSuggestions: () => void;
 }
@@ -224,38 +228,37 @@ function sameContext(a: any, b: any) {
 }
 
 /**
- * The voice button's look in each voice state: idle, the primary circle button (Send's, ready to
- * send) with a white glyph; recording, the danger circle (red) with the glyph still white;
- * transcribing, the busy primary button (Send's while sending: a soft box, an ink glyph, the beam).
- * `look` names it for the glyph's testID.
+ * The voice button's look in each voice state: idle, the outlined circle button (a hairline ring,
+ * no fill: Send alone is the filled one) with that variant's glyph; recording, the danger circle
+ * (red) with the glyph written on it; transcribing, the busy primary button (Send's while sending:
+ * a soft box, an ink glyph, the beam). `look` names it for the glyph's testID.
  */
 export function voiceButtonLook(state: "idle" | "recording" | "transcribing" | undefined): {
-  look: "primary" | "recording" | "busy";
+  look: "idle" | "recording" | "busy";
   variant: CircleButtonVariant;
   tint: TokenName;
   busy: boolean;
 } {
   if (state === "recording") return { look: "recording", variant: "danger", tint: "on-accent", busy: false };
   if (state === "transcribing") return { look: "busy", variant: "plain", tint: busyLook("primary").text, busy: true };
-  return { look: "primary", variant: "primary", tint: "primary-foreground", busy: false };
+  return { look: "idle", variant: "outlined", tint: circleIconColor("outlined"), busy: false };
 }
 
-/** The voice/Send drum (VoiceOrSend): its chambers' spacing, its axis below the button's centre,
+/** The former voice/Send drum: its chambers' spacing, its axis below the button's centre,
  * one chamber's turn, and the curve that overshoots a little and clicks back into place. */
 export const DRUM_STEP = 60;
 export const DRUM_RADIUS = 26;
 const DRUM_TURN_MS = 240;
 const DRUM_EASE: [number, number, number, number] = [0.34, 1.32, 0.64, 1];
-/** The drum's turn sampled along the arc (a chamber's place is not linear in the turn). */
-const DRUM_INPUT = [-0.5, -0.25, 0, 0.25, 0.5, 0.75, 1, 1.25, 1.5];
 
 /**
- * Where a glyph on the drum sits, from the button's centre, along DRUM_INPUT: the chamber `offset`
- * steps from the mic's (the mic's 0, Send's -1), at angle (turn + offset) × DRUM_STEP from the top,
- * clockwise. Upright, so only its place moves.
+ * Where a glyph on the drum sits, from the button's centre, at turns sampled along the arc (a
+ * chamber's place is not linear in the turn): the chamber `offset` steps from the mic's (the mic's 0,
+ * Send's -1), at angle (turn + offset) × DRUM_STEP from the top, clockwise. Upright, so only its
+ * place moves.
  */
 export function drumOffsets(offset: number, axis: "x" | "y") {
-  return DRUM_INPUT.map((turn) => {
+  return [-0.5, -0.25, 0, 0.25, 0.5, 0.75, 1, 1.25, 1.5].map((turn) => {
     const angle = ((turn + offset) * DRUM_STEP * Math.PI) / 180;
     const value = axis === "x" ? DRUM_RADIUS * Math.sin(angle) : DRUM_RADIUS * (1 - Math.cos(angle));
     return Math.round(value * 1000) / 1000;
@@ -295,7 +298,6 @@ export function ChatComposer(props: ChatComposerProps) {
   const suggestionIndex = signal({ identity: "", index: 0 });
   const historyIndex = signal(-1);
   const measures = signal(INITIAL_MEASURES);
-  const actionsWidth = signal(0);
   let applyingHistory = false;
 
   const value = () => String(props.value ?? "");
@@ -357,18 +359,42 @@ export function ChatComposer(props: ChatComposerProps) {
     const chosen = String(selectedProfile()?.title ?? "").trim();
     return label && chosen ? `${label}: ${chosen}` : label || chosen;
   };
-  // One row while the text is one line beside the controls; past that (or with a line break), the
-  // field goes above them across the whole row at once. Decided from the text's height beside the
-  // controls, which the layout does not change, so it never flips back on its own (composerRows.ts).
+  // In use: the field has the focus, one of the composer's menus is open, the voice is heard or
+  // transcribed, or a sent message is being edited.
+  const profileSheetOpen = signal(false);
+  const addOpen = signal(false);
+  const inUse = () => focused() || addOpen() || profileSheetOpen() || voiceActive() || props.editQuote !== undefined;
+  const expanded = signal(untracked(inUse));
+  effect(() => {
+    if (inUse()) {
+      expanded.set(true);
+      return;
+    }
+    if (!untracked(expanded)) return;
+    const timer = setTimeout(() => expanded.set(false), COLLAPSE_DELAY_MS);
+    cleanup(() => clearTimeout(timer));
+  });
+  // One row while the draft is empty and the composer is not in use; else the field goes above the
+  // controls, across the whole row (composerRows.ts).
   const layout = signal<ComposerLayout>(ONE_ROW);
+  // Two rows still in the one row's shape, for the frames before they ease to their own.
+  const held = signal<ComposerHold | null>(null);
+  const heldShape = () => {
+    const hold = held();
+    return hold ? composerHeldShape(hold, props.attachHidden ? ATTACH_HIDDEN_WIDTH : undefined, textPoints(COMPOSER_LINE_HEIGHT)) : null;
+  };
   const multiRow = () => layout().rows === "two";
   // On one row the field is as tall as the controls with its line on their centre line
   // (composerField.ts); above them it is as tall as its text across the row.
-  const fieldBox = () => composerFieldBox(multiRow(), layout().height, undefined, textPoints(COMPOSER_LINE_HEIGHT));
+  const fieldBox = () => {
+    const hold = held();
+    const line = textPoints(COMPOSER_LINE_HEIGHT);
+    return hold ? composerHeldBox(hold, line) : composerFieldBox(multiRow(), layout().height, undefined, line);
+  };
   // One line, cut with an ellipsis, over the field's first line (ComposerFieldSlot.tsx).
   const placeholderShown = () => composerPlaceholderShown(props.placeholder, value(), composing());
-  // Rows change in one snap, heights above the controls ease; the history above moves with them.
-  followComposerLayout(layout, value, measures, () => textPoints(COMPOSER_LINE_HEIGHT));
+  // The frame eases from one shape to the next, the field at one width; the history above moves with it.
+  followComposerLayout(layout, value, measures, () => textPoints(COMPOSER_LINE_HEIGHT), expanded, held);
   // Enter sends where application shortcuts are on (lib/shortcutPolicy.ts) and is a new line where
   // they are off; while suggestions show it picks one, everywhere (the list is a popup).
   const enterSends = () => props.submitOnEnter !== false && shortcutsEligible();
@@ -451,8 +477,9 @@ export function ChatComposer(props: ChatComposerProps) {
       start = Math.min(range.start, current.length);
       end = Math.min(Math.max(range.end, start), current.length);
     }
-    props.onChange(`${current.slice(0, start)}${text}${current.slice(end)}`);
-    setCaret(start + text.length);
+    const next = insertSpaced(current, start, end, text);
+    props.onChange(next.value);
+    setCaret(next.caret);
   }
 
   function applySuggestion(item = suggestionItems()[activeIndex()]) {
@@ -610,7 +637,6 @@ export function ChatComposer(props: ChatComposerProps) {
     action();
   }
 
-  const profileSheetOpen = signal(false);
   trackPopup(profileSheetOpen);
   // The profile picker's and the add menu's lists open beyond the whole composer (as a dock's panel
   // over the dock): what they clear above and below their button is the frame around it
@@ -675,7 +701,6 @@ export function ChatComposer(props: ChatComposerProps) {
   // own box), its label for screen readers only (the Vue console's `.chat-composer-add-menu`); the
   // line-soft fill while the menu is open or a workspace is attached. `named`: it carries the label
   // and testID itself (the touch screens' menu); PopoverPicker's trigger carries them on desktops.
-  const addOpen = signal(false);
   const addTrigger = (named = true): JSX.Element => (
     <View
       class={`${circleButtonClass({ size: "md" })} aria-expanded:bg-segment ${props.attachActive || addOpen() ? "bg-segment" : ""}`}
@@ -762,9 +787,8 @@ export function ChatComposer(props: ChatComposerProps) {
       // Ready, it is the solid primary circle (its finish; faded while it cannot send).
       class={sendBusy() ? `border ${busyLook("primary").box}` : ""}
     >
-      {/* The glyph; while the drum turns (VoiceOrSend) it carries it instead. Its testID names its
-          look, for tests (no headless image query). */}
-      <View class="absolute inset-0 items-center justify-center" style={{ opacity: drumTurning() ? 0 : 1 }}>
+      {/* The glyph. Its testID names its look, for tests (no headless image query). */}
+      <View class="absolute inset-0 items-center justify-center">
         <Image
           src={ICONS.PhPaperPlaneTilt}
           accessibilityElementsHidden
@@ -782,12 +806,11 @@ export function ChatComposer(props: ChatComposerProps) {
     </CircleButton>
   );
 
-  // The mic, the primary circle button Send is once there is something to send (a 38-point circle
-  // of ink, a white 14-point glyph) whose presses count 3 points around it: a 44-point target for a
-  // finger. While it records it turns red, its glyph still white (voiceButtonLook), and is selected
-  // for screen readers (pressing it still stops); while the recording is transcribed it is the busy
-  // primary button Send is while sending (BusyBeam, busyLook). The glyph's testID names its look
-  // and tint, for tests (no headless image query).
+  // The mic, an outlined circle button (a 38-point ring, a 14-point glyph) whose presses count 3
+  // points around it: a 44-point target for a finger. While it records it is filled red
+  // (voiceButtonLook), and is selected for screen readers (pressing it still stops); while the
+  // recording is transcribed it is the busy primary button Send is while sending (BusyBeam,
+  // busyLook). The glyph's testID names its look and tint, for tests (no headless image query).
   const voiceLook = () => voiceButtonLook(props.voiceState);
   const voiceTint = (): TokenName => voiceLook().tint;
   const voiceControl = () => (
@@ -797,14 +820,14 @@ export function ChatComposer(props: ChatComposerProps) {
       busy={voiceLook().busy}
       selected={props.voiceState === "recording"}
       title={props.voiceLabel ?? ""}
-      hitSlop={VOICE_HIT_SLOP}
+      hitSlop={3}
       // The composer's own 38pt controls (composerField.ts), not the default round button.
       size="md"
       testID="chat-composer-voice"
       variant={voiceLook().variant}
       class={voiceLook().busy ? `border ${busyLook("primary").box}` : ""}
     >
-      <View style={{ opacity: drumTurning() ? 0 : 1 }}>
+      <View>
         <Icon
           name="PhMicrophone"
           size={14}
@@ -867,109 +890,17 @@ export function ChatComposer(props: ChatComposerProps) {
     );
   }
 
-  // Voice and Send share the row's end: the mic while there is nothing to send (no text, no
-  // files) or while it records or transcribes, Send once there is something to send, whether or
-  // not a task runs. Both stay in place, one over the other; the hidden one takes no
-  // presses and is hidden from screen readers. Without voice input it is always Send.
-  //
-  // Between the mic and Send the glyphs turn like a revolver's cylinder: chambers DRUM_STEP apart on
-  // a drum whose axis lies DRUM_RADIUS below the button's centre, one chamber's turn a step with a
-  // small overshoot, a click into place. Typing turns Send in from the left as the mic leaves to the
-  // right; clearing the field turns it back. The circles stay where they are (both the primary
-  // circle at rest; they cross-fade under the drum), the glyphs stay upright and are clipped to the
-  // circle. A turn reversed half-way goes back from where it is. While the drum turns it carries
-  // both glyphs and the buttons hide their own; at rest each button draws its own (its look:
-  // recording, busy, disabled). With reduced motion the two cross-fade with a slight scale.
-  const voiceShown = () => !!props.voiceAvailable && (voiceActive() || (value().trim() === "" && !(props.fileItems ?? []).length));
-  // 0: the mic's chamber at the top; 1: Send's.
-  const drum = createAnimatedValue(untracked(voiceShown) ? 0 : 1);
-  const drumTurning = signal(false);
-  let drumRun = 0;
-  let wasVoice = untracked(voiceShown);
-  effect(() => {
-    const voice = voiceShown();
-    untracked(() => {
-      const changed = voice !== wasVoice;
-      wasVoice = voice;
-      if (!changed) return;
-      const run = ++drumRun;
-      const duration = motionMs(DRUM_TURN_MS);
-      if (!props.voiceAvailable || duration === 0) {
-        drum.set(voice ? 0 : 1);
-        drumTurning.set(false);
-        return;
-      }
-      drumTurning.set(true);
-      void drum.timing(voice ? 0 : 1, { duration, easing: DRUM_EASE }).then(({ finished }) => {
-        if (finished && run === drumRun) drumTurning.set(false);
-      });
-    });
-  });
-  const crossFade = (shown: boolean) => ({
-    opacity: shown ? 1 : 0,
-    // The drum turns the glyphs; the circles only cross-fade under it.
-    scale: shown || drumTurning() ? 1 : 0.6,
-    pointerEvents: shown ? ("auto" as const) : ("none" as const),
-  });
-  /** A glyph on the drum, in the chamber `offset` steps from the mic's (the mic's 0, Send's -1). */
-  const chamber = (offset: number) => ({
-    transform: [
-      { translateX: drum.interpolate({ inputRange: DRUM_INPUT, outputRange: drumOffsets(offset, "x"), extrapolate: "extend" }) },
-      { translateY: drum.interpolate({ inputRange: DRUM_INPUT, outputRange: drumOffsets(offset, "y"), extrapolate: "extend" }) },
-    ],
-  });
-  function VoiceOrSend() {
-    return (
-      <View class="relative size-[38px]" testID="chat-composer-voice-send">
-        <If when={props.voiceAvailable}>
-          <View
-            class="absolute inset-0 transition duration-[220ms]"
-            style={crossFade(voiceShown())}
-            accessibilityElementsHidden={!voiceShown() || undefined}
-            importantForAccessibility={voiceShown() ? undefined : "no-hide-descendants"}
-          >
-            {voiceControl()}
-          </View>
-        </If>
-        <View
-          class="absolute inset-0 transition duration-[220ms]"
-          style={crossFade(!voiceShown())}
-          accessibilityElementsHidden={voiceShown() || undefined}
-          importantForAccessibility={voiceShown() ? "no-hide-descendants" : undefined}
-        >
-          {sendControl()}
-        </View>
-        {/* The drum: both glyphs, over the circles, clipped to them; not pressable. */}
-        <If when={drumTurning()}>
-          <View
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            class="absolute inset-0 overflow-hidden rounded-full"
-            style={{ pointerEvents: "none" }}
-            testID="chat-composer-drum"
-          >
-            <View class="absolute inset-0 items-center justify-center" style={chamber(0)}>
-              <Icon name="PhMicrophone" size={14} color={voiceLook().tint} />
-            </View>
-            <View class="absolute inset-0 items-center justify-center" style={chamber(-1)}>
-              <Image class="overflow-hidden" src={ICONS.PhPaperPlaneTilt} accessibilityElementsHidden style={{ width: 14, height: 14, tintColor: token("primary-foreground") as string }} />
-            </View>
-          </View>
-        </If>
-      </View>
-    );
-  }
-
   const actions = () => (
-    <View class="shrink-0 flex-row items-center gap-2" onLayout={({ bounds }) => actionsWidth.set(bounds.size.width)}>
+    <View class={composerActionsClass(multiRow(), held())}>
             <If when={profiles().length > 1}>
               {/* The profile picker: a 38pt pill as tall as the buttons beside it, the plain button's
                   hover and press, the whole of it the trigger. On desktops its list opens beyond the
                   composer; on phones and touch screens on the shared floating paper. */}
               <ProfilePopover />
             </If>
-            {/* Voice and Send take turns in one place, the row's end (VoiceOrSend). */}
-            <VoiceOrSend />
+            {/* Voice, while there is voice input, whatever the draft; Send beside it, always there. */}
+            <If when={props.voiceAvailable}>{voiceControl()}</If>
+            {sendControl()}
             {props.actionsEnd}
     </View>
   );
@@ -1004,6 +935,11 @@ export function ChatComposer(props: ChatComposerProps) {
         testID={glass() ? "chat-composer-frame.glass" : "chat-composer-frame"}
         onLayout={({ bounds }) => frameHeight.set(bounds.size.height)}
         onPress={() => focus({ preserveSelection: true })}
+        // A toolbar's: a press in the frame (its add button, the model picker, Send, a suggestion)
+        // leaves the field the focus it has. Since nsh 0.7 a press elsewhere ends a field's
+        // editing on the desktops and the web. The frame itself is no stop of Tab (a press on it
+        // focuses the field); the buttons in it still are, each by its own `focusable`.
+        focusable={false}
         {...dropTarget}
       >
         {/* The candidates are a listbox of options; the skills' feedback alone (loading, a load
@@ -1182,25 +1118,27 @@ export function ChatComposer(props: ChatComposerProps) {
             </If>
           </View>
         </If>
-        {/* One row (add, the field, actions) while the text is one line; longer, the field goes above
-            a row of the controls across the whole width, as the Vue composer's multi-row grid does
-            (composerRows.ts). The field stays the same element, so it keeps its focus, caret and
-            composition; ComposerMeasure measures the draft at both widths. Its slot draws the
-            placeholder on one line (ComposerFieldSlot.tsx). */}
-        <View class={composerRowClass(multiRow())} testID={props.onPasteContent ? "chat-composer-takes-files" : undefined}>
-          <ComposerMeasure text={value()} actionsWidth={actionsWidth()} onMeasure={(next) => measures.set(next)} />
-          {/* What stands before the field on one row, in a view that is always there (not laid out
-              on two rows). Put straight into the row, the add button (a trigger and its popover's
-              anchor) coming back as two rows became one made the row move the field's slot after
-              it: a native move of a focused field drops its focus on the phones while the keyboard
-              stays up (the web's runtime moves the siblings instead). Nothing in front of the slot
-              now comes or goes, so the field is never moved. */}
-          <View class="flex-row items-center" style={{ display: multiRow() ? "none" : "flex" }} testID="chat-composer-lead">
-            <If when={!multiRow() && !props.attachHidden}>{addControl()}</If>
-            {/* Without the add button the text keeps clear of the pill's round end (28pt in, as a
-                list's names stand from its markers). */}
-            <If when={!multiRow() && props.attachHidden}>
-              <View class="w-2" accessibilityElementsHidden />
+        {/* One row (add, the field, actions) while there is no draft and the composer is not in use;
+            else the field goes above the controls across the whole width (composerRows.ts). The
+            field stays the same element, so it keeps its focus, caret and composition;
+            ComposerMeasure measures the draft across the row. Its slot draws the placeholder on one
+            line (ComposerFieldSlot.tsx). */}
+        <View class={composerRowClass(multiRow())} style={heldShape() ? { height: heldShape()?.height } : undefined} testID={props.onPasteContent ? "chat-composer-takes-files" : undefined}>
+          <ComposerMeasure text={value()} onMeasure={(next) => measures.set(next)} />
+          {/* The add button, in a view that is always there: before the field on one row, at the
+              frame's foot on two. It and the actions are the same views in both layouts, before and
+              after the field's slot. Were they made again as the rows change, a control that takes
+              the keyboard focus from the empty field (Tab) would go as it got it, and one coming
+              back before the slot made the row move the slot after it: a native move of a focused
+              field drops its focus on the phones while the keyboard stays up. */}
+          <View class={composerLeadClass(multiRow())} testID="chat-composer-lead">
+            <If
+              when={props.attachHidden}
+              else={addControl()}
+            >
+              {/* Without the add button the text keeps clear of the pill's round end (28pt in, as a
+                  list's names stand from its markers). */}
+              <View style={{ width: ATTACH_HIDDEN_WIDTH }} accessibilityElementsHidden />
             </If>
           </View>
           <ComposerFieldSlot
@@ -1208,6 +1146,7 @@ export function ChatComposer(props: ChatComposerProps) {
             placeholder={props.placeholder}
             shown={placeholderShown()}
             lineTop={fieldBox().paddingTop}
+            held={heldShape()}
             testID="chat-composer-placeholder"
           >
             <Input
@@ -1249,16 +1188,7 @@ export function ChatComposer(props: ChatComposerProps) {
               style={fieldBox()}
             />
           </ComposerFieldSlot>
-          <If when={!multiRow()}>{actions()}</If>
-          <If when={multiRow()}>
-            <View class="flex-row items-center justify-between">
-              {/* Without an add button the actions keep their side. */}
-              <If when={!props.attachHidden} else={<View />}>
-                {addControl()}
-              </If>
-              {actions()}
-            </View>
-          </If>
+          {actions()}
         </View>
         {/* While files are dragged over the frame: a ring on its border and one line saying a drop
             lands here. It takes no pointer, so the frame under it stays the target. */}

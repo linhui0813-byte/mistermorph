@@ -58,7 +58,8 @@ import {
 import { MobileBarSpacer, mobileBarRoom } from "./frame/mobileBar";
 import { boundsFrame, createPartProbe, type PartFrame, type PartLayoutListener } from "./shared/partProbe";
 import type { ScrollMemory } from "../lib/scrollMemory";
-import { isMobile, MOBILE_BREAKPOINT, rightSheetPopupStyle } from "../lib/shell";
+import { isMobile, rightSheetPopupStyle } from "../lib/shell";
+import { DIALOG_SHEET_WIDTH, dialogIsSheet, mobilePopups, popupSheets } from "../lib/layout";
 import { shortcutsEligible } from "../lib/shortcutPolicy";
 
 export type { IconName };
@@ -788,6 +789,8 @@ export interface TextFieldProps {
   /** What Enter does in a one-line field: `blurAndSubmit` (the default: submits and lets go of the focus) or `submit` (keeps the focus, for a form that stays open when its submit fails). */
   submitBehavior?: "submit" | "blurAndSubmit";
   onKeyPress?: (key: string) => void;
+  /** An input method's composition in the field starts (true) or ends (false). */
+  onCompositionChange?: (composing: boolean) => void;
   onFocus?: () => void;
   onBlur?: () => void;
   placeholder?: string;
@@ -879,6 +882,7 @@ export function TextField(props: TextFieldProps) {
           onSubmit={({ text }) => props.onSubmit?.(text)}
           submitBehavior={props.multiline ? undefined : props.submitBehavior}
           onKeyPress={props.onKeyPress ? ({ key }) => props.onKeyPress?.(key) : undefined}
+          onCompositionChange={props.onCompositionChange ? ({ composing }) => props.onCompositionChange?.(composing) : undefined}
           onFocus={props.onFocus}
           onBlur={props.onBlur}
           placeholder={props.placeholder}
@@ -1076,6 +1080,8 @@ export function SelectField(props: {
   value: string | null;
   onChange?: (value: string) => void;
   label?: string;
+  /** Its name where no label is drawn: for screen readers, and over the list on phones. */
+  accessibilityLabel?: string;
   hint?: string;
   placeholder?: string;
   disabled?: boolean;
@@ -1086,6 +1092,7 @@ export function SelectField(props: {
   testID?: string;
 }) {
   const current = () => props.items.find((item) => item.value === props.value);
+  const name = () => props.accessibilityLabel || props.label || props.placeholder;
   const height = () => ({ md: "h-11", sm: "h-9.5", xs: "h-8" })[props.size ?? "md"];
   const triggerClass = () =>
     `${height()} flex-row items-center justify-between gap-2 ${CONTROL_CORNERS} border bg-field ${
@@ -1118,7 +1125,7 @@ export function SelectField(props: {
     <PopupList
       open={sheetOpen() && !props.disabled}
       onClose={() => sheetOpen.set(false)}
-      label={props.label || props.placeholder}
+      label={name()}
       items={props.items.map((item) => ({ value: item.value, title: item.label, note: item.description, disabled: item.disabled }))}
       value={props.value ?? ""}
       onChoose={(value) => props.onChange?.(value)}
@@ -1142,7 +1149,7 @@ export function SelectField(props: {
       trigger={
         <View
           testID={props.testID}
-          accessibilityLabel={props.label || props.placeholder}
+          accessibilityLabel={name()}
           accessibilityValue={{ text: current()?.label ?? "" }}
           onLayout={(event) => triggerWidth.set(event.bounds.size.width)}
           class={`${triggerClass()} group ${open() ? "border-ring" : "border-input"}`}
@@ -1195,7 +1202,7 @@ export function SelectField(props: {
         open={popupSheets() ? false : undefined}
         disabled={props.disabled}
         searchable={props.searchable}
-        accessibilityLabel={props.label || props.placeholder}
+        accessibilityLabel={name()}
         onChange={({ value }) => value !== null && props.onChange?.(value)}
         onOpenChange={({ open: next }) => openChange(next)}
         testID={props.testID}
@@ -2252,34 +2259,9 @@ export function Tabs(props: {
 // opacity and transform alone; the panel stays drawn until it is out.
 const dialogShadow = () => `0 12px 24px ${shadowColor(0.14)}`;
 
-/** Below this window width every popup takes the phone's presentation, whatever points at it. */
-export const DIALOG_SHEET_WIDTH = 720;
-
-/**
- * Whether popups take the phone's presentation (design/mobile-popups.md): the floating paper of
- * More and the agent switcher, for every dialog, menu, select, date picker and picker bubble. A
- * window narrower than DIALOG_SHEET_WIDTH (a phone upright, a narrow browser window), or a touch
- * screen within the phone layout's width (a phone on its side: lib/shell.ts MOBILE_BREAKPOINT).
- * Wider windows keep the desktops' dialogs and dropdowns. Reactive.
- */
-export function mobilePopups() {
-  const width = windowSize().width;
-  return width < DIALOG_SHEET_WIDTH || (!platform.desktop && width <= MOBILE_BREAKPOINT);
-}
-
-/**
- * Whether a dropdown (a menu, a select, a date picker) is a `PopupSheet`: on phones, and on every
- * other touch screen, where nsh/base cannot anchor it to its trigger and would draw a sheet flush
- * with the screen's bottom edge, sliding up. Reactive.
- */
-export function popupSheets() {
-  return !platform.desktop || mobilePopups();
-}
-
-/** Whether dialogs are the phone's floating paper (`mobilePopups`). Reactive. */
-export function dialogIsSheet() {
-  return mobilePopups();
-}
+// The phone-popup predicates live in lib/layout.ts, beside the layout's breakpoint, so the shared
+// parts below this file (PickerList) can read them; handed on here for the pages.
+export { DIALOG_SHEET_WIDTH, dialogIsSheet, mobilePopups, popupSheets };
 
 // Headless tests draw no software keyboard: a fixture stands one in (its height over the foot of
 // the window), and every phone paper then stands on it as on a real one.

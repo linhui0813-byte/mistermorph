@@ -56,7 +56,7 @@ Edit the config in the Console's settings, or:
 
 LLM request failures retry the same profile up to five times after the initial attempt. This includes request timeouts, all HTTP 5xx responses, HTTP 400, EOF, connection failures, and otherwise unclassified request errors. HTTP 401, 403, 404, 415, 422, and 429, plus recognized rate-limit errors, switch directly to fallback without same-profile retries.
 
-Retry delays use exponential backoff with jitter: 0.5–1, 1–2, 2–4, 4–8, and 8–16 seconds. Each attempt uses that profile's `request_timeout`. Once retries are exhausted, the client tries the next fallback candidate, which follows the same retry rules. Without another candidate, the last error is returned. Retry logs use `llm_request_retry` with the profile, model, retry number, delay, and error reason.
+Retry delays use exponential backoff with jitter: 0.5–1, 1–2, 2–4, 4–8, and 8–16 seconds. Each attempt uses that profile's `request_timeout`. The context-compaction request is the exception: each attempt gets at least 300 seconds, and a profile is tried at most three times. Once retries are exhausted, the client tries the next fallback candidate, which follows the same retry rules. Without another candidate, the last error is returned. Retry logs use `llm_request_retry` with the profile, model, retry number, delay, and error reason.
 
 Explicit cancellation, an expired task context, and stream-consumer callback failures stop retries and fallback. Task deadline conclusions are handled separately below.
 
@@ -357,6 +357,7 @@ For `run` and `chat`, workspace selection uses `--no-workspace`, then `--workspa
 - `MISTER_MORPH_LLM_ENDPOINT`
 - `MISTER_MORPH_LLM_MODEL`
 - `MISTER_MORPH_LLM_API_KEY`
+- `MISTER_MORPH_LLM_SUPPORTS_IMAGE_PARTS`
 - `MISTER_MORPH_LLM_CACHE_KEY_PREFIX`
 - `MISTER_MORPH_LLM_REQUEST_TIMEOUT`
 - `MISTER_MORPH_LOGGING_LEVEL`
@@ -377,6 +378,8 @@ Provider-specific values use the same mapping. Examples:
 - `llm.bedrock.model_arn` -> `MISTER_MORPH_LLM_BEDROCK_MODEL_ARN`
 - `llm.bedrock.aws_profile` -> `MISTER_MORPH_LLM_BEDROCK_AWS_PROFILE`
 - `llm.bedrock.aws_session_token` -> `MISTER_MORPH_LLM_BEDROCK_AWS_SESSION_TOKEN`
+
+`llm.supports_image_parts` (`MISTER_MORPH_LLM_SUPPORTS_IMAGE_PARTS`) is optional and says whether the top-level `llm` model takes image message parts: `true` or `false`. Unset or empty detects it from the model name, so set it when `llm.model` is a gateway alias or a custom name. Any other value is a config error. It applies to the default profile only; a named profile sets its own `llm.profiles.<name>.supports_image_parts`.
 
 ## Key Config Areas
 
@@ -458,10 +461,16 @@ Tools:
   dialog (`enabled`, default true; `approval_timeout`, default `2m`; bash also `dialog`, `askpass`,
   `approver` (`auto`, `client`, `dialog`; default `auto`)). See [Elevated commands](tools.md#elevated-commands).
 - `tools.agent_name_set` picks the names new `spawn` subagents and `coder` workers get, shared by
-  both tools: `scientists` (default), `musicians` or `artists`. A missing or unknown value means
-  `scientists`. It applies to tasks started after the change; workers already named, and a task
-  resumed after an approval pause, keep the set they were named from. The Console sets it on the
-  Tools page (Agent name set).
+  both tools: `scientists` (default), `musicians`, `artists` or `rare` (two-part names, as rare items
+  have in Diablo II: "Frost Fox"). A missing or unknown value means `scientists`. It must not be
+  `avatars.name_set`: a settings save that would make them the same is refused. It applies to tasks
+  started after the change; workers already named, and a task resumed after an approval pause, keep
+  the set they were named from. The Console sets it on the Persona page (Agent names: Subagents).
+- `avatars.name_set` picks the names the avatars at work in topics get ([Agents](agents.md)), from
+  the same sets: `rare` (default), `scientists`, `musicians` or `artists`, never the subagents' set.
+  A missing or unknown value means `rare`. A topic's avatar is named when the topic comes into being,
+  so a change names later topics' avatars and leaves the others as they are. The Console sets it on
+  the Persona page (Agent names: Avatars).
 
 Console:
 
@@ -529,6 +538,7 @@ llm:
   provider: openai
   model: gpt-5.4
   api_key: "${OPENAI_API_KEY}"
+  # supports_image_parts: true # optional; overrides model-name capability detection for the default profile
   profiles:
     cheap:
       inference_provider: openai

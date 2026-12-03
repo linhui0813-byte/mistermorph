@@ -21,15 +21,15 @@ import { SetupPickerDialog } from "../../components/settings/SetupPickerDialog";
 import { MarkdownEditor } from "../../components/shared/MarkdownEditor";
 import { withAlpha } from "../../components/motion/color";
 import { boundsFrame, type LayoutBounds, type PartLayoutListener } from "../../components/shared/partProbe";
-import { Button, Icon, TextField, Tip, TipButton, type IconName } from "../../components/ui";
+import { BackButton, Button, Icon, TextField, Tip, TipButton, type IconName } from "../../components/ui";
 import { textEnlarged, textScale } from "../../lib/stores/index.js";
 import { isNetworkErrorMessage } from "../../lib/core/notices.js";
 import {
-  PERSONA_AVATAR_MAX_SOURCE_BYTES,
-  PERSONA_AVATAR_SIZE,
-  PERSONA_AVATAR_SOURCE_TYPES,
+  PERSONA_PROFILE_IMAGE_MAX_SOURCE_BYTES,
+  PERSONA_PROFILE_IMAGE_SIZE,
+  PERSONA_PROFILE_IMAGE_SOURCE_TYPES,
 } from "../../lib/core/persona-profile.js";
-import { DEFAULT_AVATAR_MARKUP } from "./default-avatar";
+import { DEFAULT_PROFILE_IMAGE_MARKUP } from "./default-profile-image";
 import { InlineNotice } from "./InlineNotice";
 import { t, useSetup, type LLMFormField, type SetupStage, type SetupState, type SoulCard } from "./setup-state";
 import { CARD_CORNERS, CONTROL_CORNERS } from "../../components/corners";
@@ -472,37 +472,37 @@ function PersonaStage(props: { s: SetupState }) {
   );
   return (
     <View class="gap-2.5 p-2" testID="setup-form-persona">
-      <Field label={t("settings_persona_avatar_title")}>
+      <Field label={t("settings_persona_profile_image_title")}>
         <View style={{ maxWidth: 520 }}>
           <ImageUploadField
-            previewUrl={s.personaAvatarURL()}
-            defaultMarkup={DEFAULT_AVATAR_MARKUP}
-            disabled={s.locked() || s.avatarUnknown()}
-            busy={s.personaAvatarBusy()}
+            previewUrl={s.personaProfileImageURL()}
+            defaultMarkup={DEFAULT_PROFILE_IMAGE_MARKUP}
+            disabled={s.locked() || s.profileImageUnknown()}
+            busy={s.personaProfileImageBusy()}
             crop
-            outputSize={PERSONA_AVATAR_SIZE}
+            outputSize={PERSONA_PROFILE_IMAGE_SIZE}
             outputType="image/webp"
             outputQuality={0.9}
             accept="image/png,image/jpeg,image/webp"
-            allowedTypes={Array.from(PERSONA_AVATAR_SOURCE_TYPES as Set<string>)}
-            maxBytes={PERSONA_AVATAR_MAX_SOURCE_BYTES}
-            dialogTitle={t("settings_persona_avatar_title")}
-            onSave={(image) => void s.savePersonaAvatar(image)}
-            onDelete={() => void s.deletePersonaAvatar()}
-            testID="setup-avatar"
+            allowedTypes={Array.from(PERSONA_PROFILE_IMAGE_SOURCE_TYPES as Set<string>)}
+            maxBytes={PERSONA_PROFILE_IMAGE_MAX_SOURCE_BYTES}
+            dialogTitle={t("settings_persona_profile_image_title")}
+            onSave={(image) => void s.savePersonaProfileImage(image)}
+            onDelete={() => void s.deletePersonaProfileImage()}
+            testID="setup-profile-image"
           />
         </View>
         {/* The picture alone did not load: it is not replaced unseen, and the rest can go on. */}
-        <If when={s.avatarUnknown() && !s.loading()}>
-          <View class="flex-row flex-wrap items-center gap-2" testID="setup-avatar-unknown">
+        <If when={s.profileImageUnknown() && !s.loading()}>
+          <View class="flex-row flex-wrap items-center gap-2" testID="setup-profile-image-unknown">
             <Text class="min-w-0 shrink text-sm text-(--text-sm) text-danger">{t("msg_load_failed")}</Text>
             <Button
               variant="outlined"
               size="xs"
               label={t("setup_action_retry")}
-              disabled={s.locked() || s.personaAvatarBusy()}
-              onPress={() => void s.reloadPersonaAvatar()}
-              testID="setup-avatar-retry"
+              disabled={s.locked() || s.personaProfileImageBusy()}
+              onPress={() => void s.reloadPersonaProfileImage()}
+              testID="setup-profile-image-retry"
             />
           </View>
         </If>
@@ -793,25 +793,22 @@ export function SetupPage() {
   return (
     <View class="flex-1" testID="setup-page">
       <Scroll class="flex-1" contentClass={`grow items-center justify-center ${narrow() ? "p-4" : "p-6"}`}>
+        {/* Opened again from Settings: the way back, above the panel and as wide as it. */}
+        <If when={s.inReentryMode()}>
+          <View class="mb-3 w-full flex-row" style={{ maxWidth: 640 }} testID="setup-reentry">
+            <BackButton
+              title={t("setup_action_back_to_settings")}
+              onPress={() => void s.backToSettings()}
+              testID="setup-back-to-settings"
+            />
+          </View>
+        </If>
         <View
           // Vue's boxed AppSection: paper at 70%, the page's grid faintly through it.
           class={`w-full ${CARD_CORNERS} border border-line-faint bg-paper/70 ${narrow() ? "p-3" : "p-4.5"}`}
           style={{ maxWidth: 640 }}
           testID={`setup-stage-${s.routeStage()}`}
         >
-          {/* Opened again from Settings: the way back, and what leaving keeps. */}
-          <If when={s.inReentryMode()}>
-            <View class="gap-1 px-2 pt-2" testID="setup-reentry">
-              <Button
-                variant="outlined"
-                size="xs"
-                label={t("setup_action_back_to_settings")}
-                onPress={() => void s.backToSettings()}
-                testID="setup-back-to-settings"
-              />
-              <Text class="text-xs text-(--text-xs) text-muted-foreground">{t("setup_reentry_note")}</Text>
-            </View>
-          </If>
           <View class="gap-2 p-2">
             {/* The desktop app's network proxy, at the card's top right on every step (nothing
                 there in a browser or the phone app): the steps that reach a model provider may

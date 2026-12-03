@@ -24,7 +24,7 @@ a provider's logo.
 
 ## Rules
 
-1. **Circles stay circles.** Round buttons (`CircleButton`, `circleButtonClass`), avatars, status
+1. **Circles stay circles.** Round buttons (`CircleButton`, `circleButtonClass`), profile images, status
    dots, pills and the composer keep `rounded-full` or their own pill radius. A continuous corner
    with no room for its curve is drawn circular by every nsh backend, so nothing round changes.
 2. **Nested corners are derived, not chosen.** A box inside another, near its corner, takes the
@@ -76,6 +76,11 @@ Checked on nsh 0.6.0 (5541637):
   `borderCurve: "continuous"` (documented in `desktop/nsh/vendor/nsh-platform-gpui/src/decor.rs`).
   The radii change there; the curve does not.
 - **Android**: not checked (the nsh 0.6.0 Android runtime is not installed here).
+
+Read again in the nsh 0.8.0 sources (FT248, no new probe): `nsh.js` still draws
+`corner-shape: superellipse()` at the scaled reach, and `nsh-platform-gpui` 0.8.0's `decor.rs`
+still says `borderCurve: "continuous"` draws circular corners. Android was not checked on 0.8.0
+either.
 
 ## Checking
 

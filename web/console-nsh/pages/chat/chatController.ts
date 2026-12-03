@@ -5,6 +5,7 @@
 // questions and password requests, the topic and workspace panel, and the mobile split.
 //
 // It runs in the ChatPage component's body: its effects, timers and sockets go with the page.
+import { avatarDisplayName, avatarProfileImageStyle, topicAvatar } from "../../lib/core/avatar-identity.js";
 import { batch, cleanup, computed, effect, LayoutAnimation, platform, reduceMotion, signal, untracked } from "nsh";
 import { MOTION_SLOW, motionMs } from "../../components/motion/tokens";
 import type { ListRef } from "nsh";
@@ -105,7 +106,7 @@ import {
   safeJSON,
   supportsConsoleTaskStream,
 } from "../../lib/core/context.js";
-import { agentLinkAvatarURL, agentLinkInstanceID } from "../../lib/core/agent-link-avatar.js";
+import { agentLinkProfileImageURL, agentLinkInstanceID } from "../../lib/core/agent-link-profile-image.js";
 import { pushNotice } from "../../lib/core/notices.js";
 import { createTopicRename, type TopicRenameSession } from "./topicRename";
 import {
@@ -176,7 +177,7 @@ import { createTodoJobControl } from "../../components/chat/todoJob";
 import { attentionWaits, attentionWorks, isPinnedTopic, SOLO_THREAD_GROUPS, topicAttention } from "../../lib/core/solo-overview.js";
 import { acknowledgeViewedTopic, refreshTopicActivity, topicActivity, useTopicActivity } from "../../lib/topicActivity";
 import { SystemBackScope } from "../../lib/systemBack";
-import { beginTopicsPage, type SoloThreadGroup } from "../solo/soloWork";
+import { beginTopicsPage, soloThreads as soloThreadsOfGroup, type SoloThreadGroup } from "../solo/soloWork";
 
 const POLL_INTERVAL_MS = 1200;
 const POLL_RETRY_MAX_MS = 15000;
@@ -550,8 +551,8 @@ export function createChatController() {
   });
   const filePreview = preview.state;
   const topicContext = signal<any>(null);
-  // The workspace panel's open state is remembered across visits (only the toggle changes what is
-  // remembered); the detail panel is never restored.
+  // The workspace panel's open state is remembered across visits (the toggles and the sheet's closing
+  // change what is remembered, and a phone coming to Solo shuts it); the detail panel is never restored.
   const rightPanel = signal<RightPanel>(localStore.getItem(WORKSPACE_SIDEBAR_OPEN_STORAGE_KEY) === "true" ? RIGHT_PANEL_WORKSPACE : RIGHT_PANEL_NONE);
   const workspaceSidebarOpen = () => rightPanel().kind === "workspace";
   // The temporary detail panel: in the frame's workbench, docked under the window and sliding up
@@ -822,14 +823,28 @@ export function createChatController() {
       setSoloDashboardWanted(open);
     });
   }
-  // Which groups of its threads the dashboard has open: every one at first, then the reader's choice
-  // for as long as Solo's conversation is the one shown, the sheet shut and opened or the window
-  // resized meanwhile.
-  const soloGroupsOpen = signal<SoloThreadGroup[]>([...SOLO_THREAD_GROUPS] as SoloThreadGroup[]);
+  // Which groups of its threads the dashboard has open. `soloGroupsOpen`: those the reader opened
+  // (true) or shut (false), for as long as Solo's conversation is the one shown, the sheet shut and
+  // opened or the window resized meanwhile. A group not chosen about is shut, but the one that waits
+  // for the reader is open while a thread is in it.
+  const soloGroupsOpen = signal<Partial<Record<SoloThreadGroup, boolean>>>({});
+  const soloGroupsDerived = computed(() =>
+    (SOLO_THREAD_GROUPS as SoloThreadGroup[]).filter((id) => soloGroupsOpen()[id] ?? (id === "waiting" && soloThreadsOfGroup(id).length > 0)),
+  );
+  /** The accordion's answer to a press: only what the press changed is the reader's choice. */
+  function chooseSoloGroups(open: readonly SoloThreadGroup[]) {
+    const now = untracked(soloGroupsDerived);
+    const choice = { ...untracked(soloGroupsOpen) };
+    for (const id of SOLO_THREAD_GROUPS as SoloThreadGroup[]) {
+      if (open.includes(id) !== now.includes(id)) choice[id] = open.includes(id);
+    }
+    soloGroupsOpen.set(choice);
+  }
   const soloGroupsScope = computed(() => (soloConversationShown() ? `agent ${submitEndpointRef()}` : ""));
+  // Another agent or conversation: the choice is forgotten.
   effect(() => {
     void soloGroupsScope();
-    untracked(() => soloGroupsOpen.set([...SOLO_THREAD_GROUPS] as SoloThreadGroup[]));
+    untracked(() => soloGroupsOpen.set({}));
   });
   // Solo mode has Solo's own page whatever threads there are.
   const hasSidebarTopics = () => (soloMode() ? true : hasVisibleTopics() || cronTopics().length > 0);
@@ -850,6 +865,15 @@ export function createChatController() {
     return { id, title: "", created_at: "", updated_at: "" };
   });
   const hasSelectedTopic = () => normalizeTopicID(selectedTopicID()) !== "";
+  // Who the conversation's replies are from (the line above each reply), when it is not the agent
+  // itself: in Solo mode a topic's replies are its avatar's, the one at work there
+  // (avatar-identity.js). Solo's own replies, and every reply outside Solo mode, are the agent's, and
+  // say nothing of who wrote them.
+  const replyAuthor = computed(() => {
+    const topic = selectedTopic();
+    const avatar = soloMode() && topic && !isSoloTopicID(normalizeTopicID(topic.id)) ? topicAvatar(topic) : null;
+    return avatar ? { name: avatarDisplayName(avatar, currentLocale()), profileImageStyle: avatarProfileImageStyle(avatar) } : null;
+  });
   const showChatPlaceholder = () => consoleTopicsEnabled() && !hasSelectedTopic() && chatHistoryItems().length === 0;
   const autoPreviewHistoryID = computed(() => {
     const items = chatHistoryItems();
@@ -1070,7 +1094,7 @@ export function createChatController() {
   }
 
   const topicAgentContact = (topic: any) => ({ contact_id: agentLinkTopicContactID(normalizeTopicID(topic?.id)) });
-  const topicAgentAvatar = (topic: any) => agentLinkAvatarURL(topicAgentContact(topic), endpointState.items);
+  const topicAgentProfileImage = (topic: any) => agentLinkProfileImageURL(topicAgentContact(topic), endpointState.items);
   const findTopic = (id: string) => untracked(topics).find((topic) => normalizeTopicID(topic?.id) === id) || null;
 
   // Saves a topic's whole tag list: shown at once, back if the save fails; one save per topic. With
@@ -2313,10 +2337,13 @@ export function createChatController() {
     });
   }
 
-  function closeMobileWorkspaceSidebar() {
-    if (!untracked(workspaceSidebarOpen)) return;
+  function shutWorkspaceSidebar() {
     setRightPanel(RIGHT_PANEL_NONE);
     rememberWorkspaceSidebarOpen(false);
+  }
+
+  function closeMobileWorkspaceSidebar() {
+    if (untracked(workspaceSidebarOpen)) shutWorkspaceSidebar();
   }
 
   /**
@@ -4789,6 +4816,8 @@ export function createChatController() {
       const thread = soloThreadOfSource(source, chatHistoryItems());
       return thread ? soloThreadRoster(thread) : null;
     },
+    replyAuthor: () => replyAuthor(),
+    topicAvatarOf: (topicID) => topicAvatar(topics().find((topic) => normalizeTopicID(topic?.id) === normalizeTopicID(topicID))),
   };
 
   /* ---------- lifetimes ---------- */
@@ -4926,6 +4955,18 @@ export function createChatController() {
       const topicID = routeTopicID();
       void refreshChatData({ preferredTopicID: topicID, preserveSelection: Boolean(topicID) }).finally(focusComposerOnDesktop);
       void requestComposerLLMProfiles();
+    });
+  });
+
+  // On a phone Solo always comes without the workspace panel's sheet: each time its conversation
+  // becomes the one shown, whichever way it was reached (Back from a thread, the history, its
+  // address, the mode), the panel is shut and kept as shut. Only as Solo comes: the sheet opens over
+  // it as over any conversation, and a window becoming narrow is not a way in.
+  const soloEntry = computed(() => (soloConversation() && showChatPane() ? `agent ${submitEndpointRef()}` : ""));
+  effect(() => {
+    const entered = soloEntry() !== "";
+    untracked(() => {
+      if (entered && mobileMode()) shutWorkspaceSidebar();
     });
   });
 
@@ -5169,7 +5210,8 @@ export function createChatController() {
     soloDashboardAvailable,
     soloDashboardToggleLabel,
     toggleSoloDashboard,
-    soloGroupsOpen,
+    soloGroupsDerived,
+    chooseSoloGroups,
     openSoloOverview,
     soloThreadNote,
     showTopicSidebar,
@@ -5245,7 +5287,7 @@ export function createChatController() {
     topicActivityLabel,
     topicIsActive,
     topicAgentContact,
-    topicAgentAvatar,
+    topicAgentProfileImage,
     cronTopicModel,
     isCronTopicID,
     isSoloTopicID,

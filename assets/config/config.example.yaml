@@ -54,6 +54,10 @@ llm:
   # abilities: ["text"]
   # Optional model context window, in tokens. Empty or 0 uses the built-in catalog when known.
   # context_window_tokens: 100000
+  # Optional: whether this model takes image message parts. Unset detects it from the model
+  # name; set it for a gateway alias or custom model name the detection does not know.
+  # Not inherited by named profiles, which have their own supports_image_parts.
+  # supports_image_parts: true
   # API Base. Required for *_compatible inference providers. For openai_codex,
   # this is an optional override; empty uses the default Codex endpoint.
   # For magpie, empty uses http://127.0.0.1:3425/v1 (OpenAI Responses protocol).
@@ -371,7 +375,9 @@ tools:
     #
     # Their PATH, in order: path_extra below, tools.bash.path_extra, the service's PATH, and, only
     # while path_extra is empty, the CLIs' default install locations that exist:
-    #   ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, /home/linuxbrew/.linuxbrew/bin
+    #   ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, /home/linuxbrew/.linuxbrew/bin,
+    #   then <nvm dir>/versions/node/v*/bin for every Node version nvm has installed, newest
+    #   first (the nvm dir is $NVM_DIR when set, else ~/.nvm; npm global installs land there)
     #   Windows: %USERPROFILE%\.local\bin, %LOCALAPPDATA%\Programs\OpenAI\Codex\bin,
     #            %LOCALAPPDATA%\agy\bin
     # (The Antigravity installer puts agy in ~/.local/bin, on Windows %LOCALAPPDATA%\agy\bin;
@@ -379,7 +385,7 @@ tools:
     # They come last, so they never replace a CLI the PATH already finds.
     #
     # Extra directories prepended to that PATH, for the coder only. Use this when the CLIs are
-    # somewhere else, such as an npm global directory under a version manager. Setting it turns
+    # somewhere else, such as an npm global directory under a version manager other than nvm. Setting it turns
     # the default install locations off.
     # path_extra:
     #   - "/opt/coder/bin"
@@ -398,9 +404,11 @@ tools:
       # Grok Build `grok agent --always-approve stdio`. Its plan is then approved without asking.
       grok: false
   # The names new spawn subagents and coder workers get, shared by both tools:
-  # "scientists" (Einstein, Curie, ...), "musicians" (Bach, Mozart, ...) or "artists"
-  # (Leonardo, Michelangelo, ...). A missing or unknown value means "scientists". Changing it
-  # affects only workers started by later tasks; workers already named keep their names.
+  # "scientists" (Einstein, Curie, ...), "musicians" (Bach, Mozart, ...), "artists"
+  # (Leonardo, Michelangelo, ...) or "rare" (two-part names as rare items have in Diablo II:
+  # "Frost Fox", "Amber Crane", ...). A missing or unknown value means "scientists". It must not be
+  # avatars.name_set. Changing it affects only workers started by later tasks; workers already
+  # named keep their names.
   agent_name_set: "scientists"
   contacts_send:
     # Enable contacts_send tool. Awareness runs (heartbeat, cron) see it; ordinary runs
@@ -419,7 +427,7 @@ tools:
     # memory_forget, journal_search, journal_read, Console's send_file and skill install tools,
     # the Console owner's workspace_list, workspace_use, topic_search and topic_read, config_get,
     # config_set, and contacts_send outside awareness runs) are found with tool_search. A found tool stays
-    # visible for the rest of the conversation (/reset forgets it). A search may connect an
+    # visible for the rest of the conversation (/clear forgets it). A search may connect an
     # enabled on-demand server. tool_search is offered only when there is something to find;
     # otherwise nothing changes. Set false to send every MCP tool's definition with every
     # request; ordinary runs then have no contacts_send, config_get or config_set.
@@ -658,6 +666,13 @@ contacts:
 # own contacts as the owner with `owner: true` in their entry (Console > Contacts > Edit YAML).
 memories:
   enabled: true
+
+# The avatars: the agent at work in each topic (docs/agents.md). Each topic's avatar gets a name
+# when the topic comes into being, from name_set: one of the sets tools.agent_name_set takes
+# ("scientists", "musicians", "artists", "rare"), and not the one it takes. A missing or unknown
+# value means "rare". Changing it names later topics' avatars; those already named keep their names.
+avatars:
+  name_set: "rare"
 
 # Usage statistics.
 stats:

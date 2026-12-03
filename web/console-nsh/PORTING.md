@@ -1,6 +1,6 @@
 # The Mister Morph console in nsh
 
-One TSX app (nsh 0.6.0, Native Shell) that builds as the web console (`scripts/build-web.sh`, served by
+One TSX app (nsh 0.8.0, Native Shell) that builds as the web console (`scripts/build-web.sh`, served by
 `console serve --console-static-dir`), as the desktop app (`desktop/nsh`, a GPUI shell that embeds
 it and runs the backend) and as the Android app (`scripts/build-android.sh`, a client of a console
 server elsewhere). It reimplements `web/console` (Vue) screen for screen; `web/console/src`
@@ -14,7 +14,7 @@ stays the reference for behaviour, states and copy until the cutover.
 | `host.js` | The web page's host: answers `morph.*` in the browser (address bar, storage, files, notifications) |
 | `lib/platform.ts` | The `morph.*` host contract. The only file that knows a host exists |
 | `lib/mobileHost.ts` | The contract answered inside the app on Android (no embedding app): saved values, the server address, the pickers (Gallery: the photo picker; File: the document picker), voice input and task notifications through the native part |
-| `android/src` | The Android app's own Java, built into the APK's classes.dex (`scripts/android-host.sh`): the microphone behind `morph.voice.*` (`MorphApplication`, `VoiceController`), the background task notifications behind `morph.notify.*` (`TaskNotifier`, `TaskNotifierJob`) saving files behind `morph.file.save` (`FileSaver`, `SaveDocumentActivity`) and whether a hardware keyboard is connected behind `morph.keyboard.state` (`HardwareKeyboard`, `AndroidHardwareKeyboard`), which the keyboard shortcuts need on a phone (`lib/shortcutPolicy.ts`); and nsh 0.6.0's `ScrollBox` patched so a scroll view no longer cancels a drag a scroll view inside it takes (`ScrollClaim`) |
+| `android/src` | The Android app's own Java, built into the APK's classes.dex (`scripts/android-host.sh`): the microphone behind `morph.voice.*` (`MorphApplication`, `VoiceController`), the background task notifications behind `morph.notify.*` (`TaskNotifier`, `TaskNotifierJob`) saving files behind `morph.file.save` (`FileSaver`, `SaveDocumentActivity`) and whether a hardware keyboard is connected behind `morph.keyboard.state` (`HardwareKeyboard`, `AndroidHardwareKeyboard`), which the keyboard shortcuts need on a phone (`lib/shortcutPolicy.ts`); and nsh 0.8.0's field (`InputBox`) patched to read a pasted image within the Console's limits (`PasteReads`, `PasteNotices`) |
 | `pages/login/ServerDialog.tsx` | The Android app's console server: typed on the login page or read from a QR code, checked before it is saved |
 | `pages/login/QrScanner.tsx`, `lib/qrScan.ts`, `lib/qrScannerPage.js` | The QR scanner: a web view whose page has the camera and the decoder, the app's side of a scan, and the page |
 | `lib/core/*.js` | Logic from `web/console/src/core`, nearly verbatim. Change as little as possible |
@@ -65,7 +65,7 @@ stays the reference for behaviour, states and copy until the cutover.
    from `lib/core/context.js`) so auth, proxying and 401 handling stay as they were. WebSocket URLs come
    from `buildConsoleStreamURL`; `WebSocket` is a global.
 10. **Do not swallow errors** silently: `console.warn` at least, and show what the Vue page showed.
-11. **Copy is the Vue page's:** reuse its `t(...)` keys. Add a key to all three locales in
+11. **Copy is the Vue page's:** reuse its `t(...)` keys. Add a key to every language's table in
     `lib/i18n/index.js` only when no key fits (tell the integrator).
 12. **If something cannot be ported, say so in your report.** Never leave a control that looks done
     and does nothing.
@@ -156,7 +156,7 @@ Headless tests prove behaviour, not the look.
 - Masks (`maskImage`): the web draws them; upstream GPUI ignores them, and the desktop shell's
   patched copy (`desktop/nsh/patches/nsh-gpui-masks.patch`) fades text glyphs under a linear mask
   (not fills or images). For a cut-out of anything but text, draw on a `Canvas`
-  (`components/shared/CutoutAvatar.tsx`).
+  (`components/shared/CutoutProfileImage.tsx`).
 - Android draws no masks at all: its prebuilt runtime parses `maskImage` but never passes it to the
   Java views that draw, and no blend mode erases. `FadeText` fades there by drawing the letters
   under the fade as texts of their own at the mask's alpha (`components/motion/glyphFade.ts`); a
@@ -231,25 +231,40 @@ Headless tests prove behaviour, not the look.
 - Headless screenshots catch compositor fades part-way (a tooltip looks half transparent): run a
   `frames` step before the shot.
 - A multiline `Input` draws its first line at the top of its content box, and the height
-  `onContentSizeChange` reports is the platform's measure (headless runs ignore `lineHeight`: 17pt
-  for a 22.12pt line). A field that must centre one line beside other controls gets a fixed box
+  `onContentSizeChange` reports is the platform's measure (headless runs ignore `lineHeight`: 20pt
+  for a 27.2pt line). A field that must centre one line beside other controls gets a fixed box
   with the line placed from `lineHeight`, not padding around the measured height
   (`components/chat/composerField.ts`).
 - A layout decided from an `Input`'s measured height must not change the width it was measured at,
-  or it feeds back on itself. Measure at the widths the layout can take with hidden copies of the
-  input instead (`components/chat/ComposerMeasure.tsx`). Hide them with `invisible`: on the web,
-  `focusable={false}`, `readonly` and `disabled` leave the `textarea` in the browser's Tab order
-  (Shift+Tab reached them), while `visibility: hidden` keeps the layout and drops the focus. Two
-  inputs laid out together report `onContentSizeChange` one after the other (a microtask between
-  them does not merge them), before the next frame is drawn. Headless runs measure a line break
-  as no break. `onContentSizeChange` fires only when the size changes, so a report alone cannot
-  say which value it measured: tag each with the value, take the heights as current a couple of
-  frames after a value that reported nothing, and keep the layout while they are older than the
-  value (`composerRows.ts`). Two inputs measuring one value report it one after the other: the
-  first report is not the value's last, so treat the value as settled only after those frames.
+  or it feeds back on itself. The composer's rows come from the draft being empty and the composer
+  being in use alone: one row only while both the draft is empty and nothing has the focus (no menu,
+  voice or edit under way either), else two, the field above the controls, one line tall at least
+  (`components/chat/composerRows.ts`). Its height there is measured at the width it takes there, with
+  a hidden copy of the input (`components/chat/ComposerMeasure.tsx`) in the same row and slot classes
+  as the field's (`COMPOSER_TWO_ROW_FIELD`): another width is another height. Hide it with
+  `invisible`: on the web, `focusable={false}`, `readonly` and `disabled` leave the `textarea` in the
+  browser's Tab order (Shift+Tab reached them), while `visibility: hidden` keeps the layout and drops
+  the focus. Headless runs measure a line break as no break. `onContentSizeChange` fires only when
+  the size changes, so a report alone cannot say which value it measured: tag each with the value,
+  take the height as current a couple of frames after a value that reported nothing, and keep the
+  layout while it is older than the value (`composerRows.ts`). Two inputs measuring one value report
+  it one after the other (a microtask between them does not merge them), before the next frame is
+  drawn: the first report is not the value's last.
+- `w-full` with side margins runs past the end of a padded column by the margins (100% is of the
+  column's whole content width): a child with margins is stretched instead (`self-stretch ml-3 mr-2`).
+- A layout that changes as a field loses the focus must not make again the control that took it
+  (Tab out of the empty composer): the control goes, and the focus with it. The composer's add button
+  and actions are the same views in both layouts, in the same order around the field
+  (`composerLeadClass`, `composerActionsClass`). And a field that gets the focus back a moment later
+  (a menu closed) must not collapse in between: the composer waits 100 ms (`COLLAPSE_DELAY_MS`).
 - `LayoutAnimation.configureNext` on the web eases each view's `left`/`top`/`width`/`height`, so an
   `Input` whose width eases reflows its text on the way (it shows the widths in between). Let a
-  change of width snap and ease only heights. The ease takes every frame change of the next commit,
+  change of width snap and ease only heights. Where one change makes both, make it two: a commit that
+  takes the width alone while the rest is held in its old shape, and, once that has been drawn, an
+  eased one that lets the shape go (the composer's rows: `held` in `components/chat/composerRows.ts`).
+  There is no scoping it to one view: the web runtime's refs have no `animateLayout`, and no class
+  transitions a height. A `textarea` takes its last height at once under its view's easing one: clip
+  the view around it, or its lines lie over what is below. The ease takes every frame change of the next commit,
   including ones the code did not mean to animate: a layout the core has not drawn yet (a snapped
   change made a frame earlier), or a resize's widths when the eased change answers a resize. Ease
   only changes an edit made, once the previous change has been drawn (`followComposerLayout` in
@@ -370,9 +385,9 @@ Headless tests prove behaviour, not the look.
   import of `lib/shell` is not the app's state): the frame's bottom padding is readable as the
   `app-frame.bottom-<pt>` testID.
 - On the web, an `Image` inside a `Scroll` adds its own pixels to the scroll's content size, not
-  its styled size: a 512px avatar drawn at 24pt made the agent picker's list (177pt of rows)
+  its styled size: a 512px profile image drawn at 24pt made the agent picker's list (177pt of rows)
   scroll to 656pt, and 532pt across (the runtime's `nsh-spacer` is sized from the core's content
-  size). Put such an image in a View of its size with `overflow-hidden` (`AgentAvatar`). It is the
+  size). Put such an image in a View of its size with `overflow-hidden` (`AgentProfileImage`). It is the
   layout's doing, not the browser's: an `Image` whose natural size is known counts that size as
   its overflow whatever its styled size, and overflow passes up through every view that does not
   clip. So an `Icon` does it too (the SVGs are 256pt: a 16pt icon reaches 240pt right and down),
@@ -381,9 +396,12 @@ Headless tests prove behaviour, not the look.
   near their end still get the extra room. Headless tests show it for bundled images (their size
   is known at build time), not for loaded ones: read `contentSize` from the scroll's `onScroll`
   (tests/picker-popups.test.tsx), or the `nsh-spacer` in a browser.
+- A multiline `Input` as tall as its text does the same on the web: its text's height counts again as
+  overflow, so a long text in a `Scroll` scrolls on past the field into blank room, and an autofocused
+  one opens there. Clip the input (`overflow-hidden`, `SettingText`).
 - On the web, what a `ShaderEffect` draws through its shader (`sample_content`) loses the masks
   inside it: an `Icon` (a tinted mask) comes out as a solid square of its colour. The Contacts
-  panel's avatar resolves through one (`PixelResolve`) with its kind badge kept outside it, over
+  panel's profile image resolves through one (`PixelResolve`) with its kind badge kept outside it, over
   it. Headless tests draw no shaders (`shadersAvailable()` is false there): look in a browser.
 - A slot prop (`props.search`, `props.top`: JSX passed as a prop) is drawn again each time it is
   read. A second read in the same component makes a second, unmounted copy whose `ref` and key
@@ -540,7 +558,7 @@ Headless tests prove behaviour, not the look.
 - 0.4.0 had the photo picker but no `Picker.pickFiles`; 0.5.0 has both (`pickFiles` is Android's
   `ACTION_OPEN_DOCUMENT`), so the phone's Upload files asks Gallery or File (`AttachSourceSheet`)
   and `lib/mobileHost.ts` takes the matching picker. Headless tests answer either with
-  `app.onPick` (`pick.kind` says which). There are still no `Notifications`. Avatars (crop and re-encode) are not available there yet;
+  `app.onPick` (`pick.kind` says which). There are still no `Notifications`. Profile images (crop and re-encode) are not available there yet;
   they say so.
 - nsh 0.5.1 has no save dialog for apps on Android: its `SaveDialog` is Rust-only and desktop-only
   (iOS, Android and the web answer every file request with an error), and `fs/promises` reaches only
@@ -566,19 +584,17 @@ Headless tests prove behaviour, not the look.
   software keyboard: its root is the window's height less the keyboard's. `keyboardFrame()` still
   reports the keyboard there, so a layer that also pads by it stands a keyboard's height too high
   (`popupFrame`'s `layerAboveKeyboard`, lib/mobilePopup.ts). And as the keyboard comes up,
-  nsh pads the scroll view around the focused field by what the keyboard covers before the window
-  shrinks, and keeps it until the keyboard goes down: an empty band under the field, the body
-  scrolled into it. The app's native part takes that room back in dialog windows
-  (android/src/com/longbridge/nsh/ModalKeyboardRoom.java, in nsh's package for its
-  package-private parts); headless tests draw no keyboard and cannot show either.
-- On Android a scroll view (`ScrollBox`) decides at the first move past the slop whether it keeps
-  the drag, and one that does not cancels everything inside it, before the scroll view inside sees
-  the move: a sideways drag on a wide table or code block in the chat, or a vertical drag on the
-  Jobs graph once it is wider than the view, scrolled nothing. The app builds a patched copy in
-  place of the runtime's (android/src/com/longbridge/nsh/ScrollBox.java and ScrollClaim.java; the
-  outer scroll view stands aside when one inside takes the drag); `scripts/android-host.sh` refuses
-  any other nsh version. Headless and browser runs never use that code: the JDK test
-  (`ScrollClaimTest`) drives the decision through a model of Android's dispatch. See
+  nsh 0.6.0 padded the scroll view around the focused field by what the keyboard covers before the
+  window shrank, and kept it until the keyboard went down: an empty band under the field, the body
+  scrolled into it. The app's native part took that room back in dialog windows
+  (`ModalKeyboardRoom`) until nsh 0.8.0, which pads no scroll view in another window than the app's
+  root; headless tests draw no keyboard and cannot show either.
+- On Android nsh 0.6.0's scroll view (`ScrollBox`) decided at the first move past the slop whether
+  it kept the drag, and one that did not cancelled everything inside it, before the scroll view
+  inside saw the move: a sideways drag on a wide table or code block in the chat, or a vertical drag
+  on the Jobs graph once it is wider than the view, scrolled nothing. The app built a patched copy
+  (`ScrollBox`, `ScrollClaim`) until nsh 0.8.0, whose scroll view stands aside once a scroll view
+  inside has claimed the drag (`childClaimed`). See
   `docs/feat/feat_20261125_android_nested_scroll.md`.
 - The desktop runtime's parts are cargo features of `nsh-platform-gpui`, on by default: `net`
   (fetch), `websocket`, `svg`, `shader`, `crypto`, `zlib` and the base components. 0.5.0 built
@@ -594,7 +610,8 @@ Headless tests prove behaviour, not the look.
   file that came without a name `image.png`, whatever it is. Android's runtime read a pasted image's content URI
   whole, logged a failed read and went on, and before Android 12 its menu Paste left the URI to
   TextView's own paste: the app builds a patched InputBox
-  (android/src/com/longbridge/nsh/InputBox.java). `nsh test --target web` runs `app.paste` as a
+  (android/src/com/longbridge/nsh/InputBox.java, nsh 0.8.0's since the upgrade; `scripts/android-host.sh`
+  refuses any other nsh version). `nsh test --target web` runs `app.paste` as a
   real ClipboardEvent in Chrome; Chrome refuses to start under a long TMPDIR (its socket path), a
   short or relative one works. See `docs/feat/feat_20261128_composer_image_paste.md`.
 - The web runtime reads a paste's files before it raises `onPaste`, to the handler of the time of the
@@ -613,6 +630,42 @@ Headless tests prove behaviour, not the look.
   whose header is whole, so it says nothing about whether a picture can be drawn; an Image's `onLoad`
   does (`components/shared/usableImage.tsx`), except that browsers also send it for a damaged PNG,
   which paints nothing.
+
+### nsh 0.8.0
+
+- `Speech` is no longer in `nsh`: it is the nshm nsh-extra's (`nsh add nsh-extra --features speech`,
+  `import { Speech } from "nsh-extra"`), and its headless fake is `app.fake("nsh-extra/speech",
+  "hear", [text])` (`app.hear` is gone). nsh-extra has Rust: an app that links it builds its own
+  runtime for the web (Rust, clang, wasm-bindgen) and its own runner for Android (the NDK). The
+  Console records with the host there, so `nsh.json` links nsh-extra only on iOS and the desktops
+  (`targets`) and `resolve.alias` makes the module `lib/speechStandIn.ts` elsewhere (no recognizer).
+  `nsh test` runs as a desktop, so the fake is there. `Share`, `SegmentedControl`, `Switch` and
+  `DateTimePicker` left `nsh` too (nsh-extra, nsh-system-controls); the Console's `Switch` is
+  `nsh/base`'s and it shares nothing.
+- `nsh package` builds the app's own runner (only the native features it uses) whenever `cargo` is
+  on `PATH`, and keeps the prebuilt one only when there is no `cargo` or that build fails ("no cargo
+  here", "kept the prebuilt runner"). `scripts/build-android.sh` puts a failing `cargo` first on
+  `PATH`, so the APK keeps the prebuilt runner, as before, which the patched InputBox is built
+  against. A web package without an nshm that has Rust there keeps the prebuilt runtime.
+- On the desktops and the web a press outside the focused field ends its editing (a page's click);
+  a press in a view inside `focusable={false}` leaves the focus where it is (a toolbar, a completion
+  list). The chat page's columns and the composer's frame are `focusable={false}`, so pressing the
+  add button, the model picker, an entry of a reply, a fold of Solo's dashboard or a topic leaves
+  the composer focused, as before. `focusable` is the view's own: the buttons inside are still
+  stops of Tab. Android keeps the focus on a press anywhere.
+- A dialog opens with its first control focused on the desktops (the close button of ours): one
+  Tab fewer to reach a card (tests/paste-intent-dialog.test.tsx). A field a press left keeps no
+  focus, so a Tab after it goes to the first stop, which may be that field again.
+- Headless `drag` on a desktop or the web is the mouse, which scroll views do not follow (they
+  scroll with a finger): scroll them with `app.scroll` (tests/workspace-dir-picker.test.tsx).
+- A one-line field's content size is a whole point, rounded up (28 for the composer's 27.2 line);
+  text measures a little taller on the phones (a long reply in tests/chat-scroll-anchor.test.tsx).
+- A paste has `tooLarge` (files over a field's `pasteMaxSize`, which Input takes now). The Console
+  sets no `pasteMaxSize`: it checks sizes itself (components/chat/filePaste.ts, imagePaste.ts), and
+  on Android the patched InputBox reads within its limits only for a field without one.
+- The desktop app's `build.rs` runs `nsh build`, which builds nsh-extra's declarations with Cargo:
+  a `CARGO_TARGET_DIR` set for the outer build would make that Cargo wait for the outer build's
+  lock, so `build.rs` removes it (desktop/nsh/README.md).
 
 ## The QR scanner (the phone app's server address)
 

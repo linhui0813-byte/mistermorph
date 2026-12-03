@@ -132,7 +132,7 @@ test("the draft, its selection and Send are as they were; Enter still sends and 
   expect(posts).toEqual(["half a thoughts"]);
   // The steered message's own reply is part of the running task: still one target, t1.
   await app.waitFor("text:half a thoughts");
-  await app.waitUntil(() => app.enabled("id:chat-composer-voice-send") !== false && app.value(INPUT) === "");
+  await app.waitUntil(() => app.count("id:chat-composer-send >> id:chat-composer-send-icon.PhPaperPlaneTilt.empty") === 1 && app.value(INPUT) === "");
   await focus(app);
   await escape(app);
   await app.waitUntil(() => rt.stops.length === 2);
@@ -319,7 +319,7 @@ test("the focus elsewhere: the topic search, the worker's message field, the pag
   const worker = {
     activity: {
       history: [{ id: "spawn-1", kind: "tool", name: "spawn", status: "running", args: { task: "look" } }],
-      workers: [{ id: "worker-1", name: "Curie", name_index: 1, avatar_index: 0, kind: "subagent", status: "running", activity_id: "spawn-1" }],
+      workers: [{ id: "worker-1", name: "Curie", name_index: 1, profile_image_index: 0, kind: "subagent", status: "running", activity_id: "spawn-1" }],
     },
   };
   const rt = runtime({ "topic-1": [task("t1", { result: worker })] });

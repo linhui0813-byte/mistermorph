@@ -113,11 +113,11 @@ func runDiscordLoop(ctx context.Context, d Dependencies, opts RunOptions) error 
 		return err
 	}
 	contactsService := contacts.NewService(contactsStore)
-	avatarRefresher, err := contacts.NewContactAvatarRefresher(ctx, contactsStore, logger.With("channel", "discord"))
+	profileImageRefresher, err := contacts.NewContactProfileImageRefresher(ctx, contactsStore, logger.With("channel", "discord"))
 	if err != nil {
 		return err
 	}
-	defer avatarRefresher.Close()
+	defer profileImageRefresher.Close()
 	chatInfoStore := chatinfo.NewStore(d.RuntimePaths.ContactsDir)
 	var savedChatProfiles sync.Map
 	adminValues := []string(nil)
@@ -349,8 +349,8 @@ func runDiscordLoop(ctx context.Context, d Dependencies, opts RunOptions) error 
 					}
 					return botName
 				},
-				AgentAvatarURL: bot.AvatarURL(),
-				TaskTopic:      daemonruntime.TaskTopicRoutes{TaskReader: daemonStore},
+				AgentProfileImageURL: bot.ProfileImageURL(),
+				TaskTopic:            daemonruntime.TaskTopicRoutes{TaskReader: daemonStore},
 				Approvals: daemonruntime.ApprovalRoutes{
 					List: approvals.listApprovals, Get: approvals.getApproval,
 					Approve: approvals.approve, Deny: approvals.deny,
@@ -497,7 +497,7 @@ func runDiscordLoop(ctx context.Context, d Dependencies, opts RunOptions) error 
 				return publishDiscordBusOutbound(handlerCtx, bus, inbound.ChannelID, response, replyTo, "discord:approval-result:"+approvalID)
 			}
 			handled, replied, commandErr := maybeHandleDiscordCommand(handlerCtx, d, bus, workspaceStore, conversationKey, inbound, replyTo, currentSkills, func(resetCtx context.Context) error {
-				runControl.Stop("discord", conversationKey, "/reset")
+				runControl.Stop("discord", conversationKey, chatcommands.CommandClear)
 				generation, captureErr := generations.Capture()
 				if captureErr != nil {
 					return captureErr
@@ -774,9 +774,9 @@ func runDiscordLoop(ctx context.Context, d Dependencies, opts RunOptions) error 
 				logger.Warn("discord_chat_profile_write_failed", "channel_id", inbound.ChannelID, "error", profileErr.Error())
 			}
 		}
-		if avatarURL := msg.Author.AvatarURL(); avatarURL != "" {
-			avatarRefresher.Enqueue("discord_user:"+inbound.UserID, func(fetchCtx context.Context) ([]byte, bool, error) {
-				return contacts.FetchContactAvatarURL(fetchCtx, nil, avatarURL)
+		if profileImageURL := msg.Author.ProfileImageURL(); profileImageURL != "" {
+			profileImageRefresher.Enqueue("discord_user:"+inbound.UserID, func(fetchCtx context.Context) ([]byte, bool, error) {
+				return contacts.FetchContactProfileImageURL(fetchCtx, nil, profileImageURL)
 			})
 		}
 		accepted, publishErr := inboundAdapter.HandleInboundMessage(messageCtx, inbound)

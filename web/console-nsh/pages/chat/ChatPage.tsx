@@ -789,7 +789,11 @@ export function ChatPage() {
           </View>
         }
       >
-        <View class="flex-1 flex-row" onLayout={({ bounds }) => rowWidth.set(bounds.size.width)}>
+        {/* focusable={false}: a press in the page's columns (an entry of a reply, a fold of Solo's
+            dashboard, a topic) leaves the keyboard focus where it is, so typing goes on in the
+            composer. Since nsh 0.7 a press elsewhere ends a field's editing on the desktops and
+            the web; the views in the columns are still stops of Tab, each by its own `focusable`. */}
+        <View class="flex-1 flex-row" focusable={false} onLayout={({ bounds }) => rowWidth.set(bounds.size.width)}>
           <If when={panes.shown(0, c.showTopicSidebar()) && !c.soloThreadsAtRight()}>
             <TopicSidebar
               c={c}
@@ -805,8 +809,8 @@ export function ChatPage() {
               `easeRightColumns`). */}
           <If when={c.showTopicSidebar() && c.soloThreadsAtRight()}>
             <SoloDashboard
-              open={c.soloGroupsOpen()}
-              onOpenChange={(open) => c.soloGroupsOpen.set(open)}
+              open={c.soloGroupsDerived()}
+              onOpenChange={(open) => c.chooseSoloGroups(open)}
               onOpenTopic={(id, topic) => c.openTopicFromSolo(id, topic)}
               onSeeAll={(page) => c.openSoloOverview(page)}
               mobile={false}
@@ -843,8 +847,8 @@ export function ChatPage() {
         <WorkspaceSheet open={threadsOpen() && threadsButton()} onClose={() => threadsOpen.set(false)}>
           <View class="flex-1" accessibilityLabel={t("solo_dashboard_title")} testID="chat-solo-threads">
             <SoloDashboard
-              open={c.soloGroupsOpen()}
-              onOpenChange={(open) => c.soloGroupsOpen.set(open)}
+              open={c.soloGroupsDerived()}
+              onOpenChange={(open) => c.chooseSoloGroups(open)}
               onOpenTopic={(id, topic) => goFromSheet(() => c.openTopicFromSolo(id, topic))}
               onSeeAll={(page) => goFromSheet(() => c.openSoloOverview(page))}
               mobile

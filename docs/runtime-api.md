@@ -125,7 +125,7 @@ can follow different execution paths. There is no separate HTTP steer route.
 
 Send supported slash commands through the same `task` field. `GET /commands`
 lists shared suggestions; runtime support can differ. For example, Console
-accepts `/models set <profile>` to change the topic's model profile and `/reset`
+accepts `/models set <profile>` to change the topic's model profile and `/clear`
 to clear model context while retaining chat history.
 
 In Console, `POST /tasks/{task_id}/replace` with `{"task": "...", "topic_id": "..."}`
@@ -313,7 +313,7 @@ Task submission, workspace mutations and approval JSON decoding read up to
 1 MiB; text-file and schedule replacement read up to 4 MiB. These decoder
 limits are not a promise of a 413 response: invalid or truncated JSON usually
 returns 400. Upload enforces 128 MiB per file and 129 MiB per request (with a
-413), persona avatar writes enforce 2 MiB, and
+413), persona profile image writes enforce 2 MiB, and
 `/poke` enforces 10 KiB. `/poke` accepts nonblank textual content rather than
 a task envelope, returns 202, and does not return a task ID.
 

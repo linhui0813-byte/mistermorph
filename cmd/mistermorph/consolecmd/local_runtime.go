@@ -235,6 +235,12 @@ func newConsoleLocalRuntime(cfg serveConfig, reader *viper.Viper) (*consoleLocal
 		JournalDir:           gen.paths.JournalDir,
 		RotateMaxBytes:       gen.reader.GetInt64("tasks.rotate_max_bytes"),
 		TopicsProjectionPath: gen.paths.TopicsProjectionPath,
+		AvatarNameSet: func() string {
+			if reader := out.currentConfigReader(); reader != nil {
+				return reader.GetString("avatars.name_set")
+			}
+			return ""
+		},
 	})
 	if err != nil {
 		_ = inspectors.Close()
@@ -1735,7 +1741,7 @@ func (r *consoleLocalRuntime) submitTaskWithGeneration(ctx context.Context, gene
 	if hasJobReferences && r.runControl != nil && r.runControl.Steerable("console", runKey) {
 		return daemonruntime.SubmitTaskResponse{}, daemonruntime.BadRequest(consoleSteerJobReferenceRefusal)
 	}
-	if r.runControl != nil && !hasJobReferences && !contextCompactionOnly && command != "/reset" && command != "/init" && command != "/update" && len(req.FileReferences) == 0 {
+	if r.runControl != nil && !hasJobReferences && !contextCompactionOnly && !chatcommands.IsClearCommand(command) && command != "/init" && command != "/update" && len(req.FileReferences) == 0 {
 		if result := r.runControl.Steer("console", runKey, task); result.Found {
 			resp, err := r.submitSteerTask(
 				generation,
@@ -2389,6 +2395,8 @@ func (r *consoleLocalRuntime) handleConsoleRuntimeCommand(generation *consoleLoc
 		WorkspaceKey:        conversationKey,
 		DefaultWorkspaceDir: strings.TrimSpace(generation.reader.GetString("workspace_dir")),
 	})
+	// Listed here; the topic's queue runs it, in order with the topic's other tasks.
+	reg.Register(chatcommands.CommandClear, "clear the conversation history", nil)
 	result, handled, err := reg.Dispatch(context.Background(), task)
 	if !handled {
 		return daemonruntime.SubmitTaskResponse{}, false, nil
@@ -2912,7 +2920,7 @@ func (r *consoleLocalRuntime) runTask(ctx context.Context, conversationKey strin
 	task := strings.TrimSpace(job.Task)
 	command, _ := chatcommands.ParseCommand(task)
 	command = chatcommands.NormalizeCommand(command)
-	if command == "/reset" {
+	if chatcommands.IsClearCommand(command) {
 		for _, pending := range r.store.List(daemonruntime.TaskListOptions{TopicID: job.TopicID, Status: daemonruntime.TaskPending, Limit: 200}) {
 			if pending.ApprovalRequestID != "" {
 				return nil, nil, fmt.Errorf("resolve the pending approval before resetting this conversation")

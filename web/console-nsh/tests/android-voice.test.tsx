@@ -57,7 +57,7 @@ const shows = (app: { texts(): string[] }, start: string) => app.texts().some((t
 
 test("the native part records, the agent transcribes, and the words fill the draft without sending it", async () => {
   const { app, calls } = await openPhone(nativeHost());
-  // The mic is there while the composer is empty (with a draft, the row's end is Send).
+  // The mic is there whenever the route is ready, beside Send.
   await app.press("label:Voice input");
   await app.waitFor("id:chat-composer-voice-strip");
   expect(named(app, "morph.voice.start").length).toBe(1);
@@ -70,7 +70,8 @@ test("the native part records, the agent transcribes, and the words fill the dra
   expect(named(app, "morph.voice.upload").length).toBe(1);
   expect(calls.some((call) => call.method === "POST" && call.uri === "/voice/transcribe")).toBe(false);
   expect(calls.some((call) => call.method === "POST" && String(call.uri || "").startsWith("/tasks"))).toBe(false);
-  // With the words in the draft the row's end is Send; emptied, the mic is back for the next one.
+  // The mic is there for the next one, with the words in the draft and without.
+  await app.waitFor("label:Voice input");
   await app.clear("id:chat-composer-input");
   await app.waitFor("label:Voice input");
 });
@@ -121,11 +122,12 @@ test("a phone without a microphone says so instead of recording; a busy one says
 });
 
 test("without the native part, or without a ready route, there is no recording mic", async () => {
-  // An APK built without android/src: the host call fails, so the app does not record. Only nsh's
-  // speech recognizer is left, which the headless engine has and a real Android does not (no mic).
+  // An APK built without android/src: the host call fails, so the app does not record. Only
+  // nsh-extra's speech recognizer is left, whose fake the headless engine has and a real Android
+  // does not (no mic).
   const bare = await openPhone(undefined);
   await bare.app.press("label:Voice input");
-  await bare.app.hear("hello");
+  await bare.app.fake("nsh-extra/speech", "hear", ["hello"]);
   await bare.app.press("label:Discard recording");
   await bare.app.waitFor("id:chat-composer-voice-strip", { state: "gone" });
   // The route unset: nothing to transcribe with.
@@ -198,8 +200,8 @@ test("another conversation ends the recording; the words go into the draft they 
   expect(app.value("id:chat-composer-input")).toBe("");
 });
 
-test("the mic button is red only while recording: a refused microphone leaves it primary", async () => {
-  const MIC = "id:chat-composer-voice-icon.PhMicrophone.primary.primary-foreground";
+test("the mic button is red only while recording: a refused microphone leaves it outlined", async () => {
+  const MIC = "id:chat-composer-voice-icon.PhMicrophone.idle.subtle";
   const RED_MIC = "id:chat-composer-voice-icon.PhMicrophone.recording.on-accent";
   const answers = [{ ok: false, error: "permission-denied" }, { ok: false, error: "permission-blocked" }, { ok: true }];
   const { app } = await openPhone(nativeHost({ "morph.voice.start": () => answers.shift() ?? { ok: true } }));
@@ -222,7 +224,7 @@ test("the mic button is red only while recording: a refused microphone leaves it
   await app.waitUntil(() => app.value("id:chat-composer-input") === "book a table");
   await looks(MIC);
   expect(app.count(RED_MIC)).toBe(0);
-  // Ended by the native part with an error (the draft emptied first: the mic shows only then).
+  // Ended by the native part with an error (the draft emptied first).
   await app.clear("id:chat-composer-input");
   await app.press("label:Voice input");
   await looks(RED_MIC);

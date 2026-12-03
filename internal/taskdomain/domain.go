@@ -106,8 +106,11 @@ type TopicInfo struct {
 	JobID string `json:"job_id,omitempty"`
 	// StartedFrom is the topic whose run started this one as a work thread (the Solo topic,
 	// "_solo"), and "" for a topic a person started.
-	StartedFrom string   `json:"started_from,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
+	StartedFrom string `json:"started_from,omitempty"`
+	// Avatar is who works in the topic: the agent's avatar there, with its name and profile image
+	// (topic_avatar.go). A topic recorded before avatars gets the one its ID gives.
+	Avatar *TopicAvatar `json:"avatar,omitempty"`
+	Tags   []string     `json:"tags,omitempty"`
 	// Generation separates restarts of this conversation. Generation zero includes legacy tasks.
 	Generation          uint64     `json:"generation,omitempty"`
 	LastLLMProfile      string     `json:"last_llm_profile,omitempty"`
