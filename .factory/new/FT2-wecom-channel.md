@@ -43,3 +43,6 @@ notes:
 - gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. The affected packages passed. macOS installer failures also reproduced on origin/master.
 - nsh check passed. The Console suite failed only todo-calendar.test.tsx, with the same six failures on origin/master. Both new WeCom UI tests and the headless Chrome checks passed.
 - Live WeCom delivery and native keyring persistence were not checked.
+
+## caesar · 2026-12-03 20:08
+Keep FT2 in `new/`. The next build should add two regression tests: saving and removing a webhook between polls must not restart the runtime when all other settings are unchanged, and a sender whose old keyring entry was deleted during rotation must re-read the current webhook reference before its first POST.
