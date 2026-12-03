@@ -44,9 +44,6 @@ func (s *ConsoleFileStore) ClearTopic(id string, generation uint64) (TopicInfo, 
 	if topic.Generation != generation {
 		return TopicInfo{}, ErrTopicGenerationChanged
 	}
-	if err := s.recoverSharedTasksLocked(); err != nil {
-		return TopicInfo{}, err
-	}
 	// The Console restores the topic's profile from its latest model turn or selection command. Keep
 	// that choice available even while the next generation has no turns.
 	topic.LastLLMProfile = s.currentTopicLLMProfileLocked(topic)

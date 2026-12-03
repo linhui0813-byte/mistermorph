@@ -229,7 +229,6 @@ func newConsoleLocalRuntime(cfg serveConfig, reader *viper.Viper) (*consoleLocal
 			out.notificationHub.PublishTaskCompletion(previous, next, trigger)
 			out.observeSoloThreadTask(previous, next, trigger)
 		},
-		OnArchivedTaskUpdate: out.observeSoloThreadTask,
 		RootDir:              gen.paths.TaskTargetDir("console"),
 		Persist:              persistTasks,
 		JournalDir:           gen.paths.JournalDir,

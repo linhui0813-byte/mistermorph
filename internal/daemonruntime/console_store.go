@@ -553,12 +553,19 @@ func (s *ConsoleFileStore) UpdateWithTrigger(id string, trigger TaskTrigger, fn 
 	}
 	now := time.Now().UTC()
 
-	unlock, err := s.lockShared()
+	unlock, err := s.lockSharedProjection()
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
+	// Finishing an archived run is part of retiring that topic's previous conversation.
+	// Keep it independent of recovery in other topics, just like the clear itself.
+	if task, ok := s.items[id]; !ok || task.TopicGeneration == s.topics[task.TopicID].Generation {
+		if err := s.recoverSharedTasksLocked(); err != nil {
+			return err
+		}
+	}
 	item, ok := s.items[id]
 	if !ok {
 		return nil
@@ -630,23 +637,33 @@ func (s *ConsoleFileStore) Get(id string) (*TaskInfo, bool) {
 
 // GetTaskWithTopic reads a retained task and its current topic under the same lock.
 func (s *ConsoleFileStore) GetTaskWithTopic(id string) (*TaskInfo, TopicInfo) {
+	task, topic, _ := s.getTaskWithTopic(id, s.lockShared)
+	return task, topic
+}
+
+// PeekTaskWithTopic reads the journal projection without mutating other tasks through recovery.
+func (s *ConsoleFileStore) PeekTaskWithTopic(id string) (*TaskInfo, TopicInfo, error) {
+	return s.getTaskWithTopic(id, s.lockSharedProjection)
+}
+
+func (s *ConsoleFileStore) getTaskWithTopic(id string, lock func() (func(), error)) (*TaskInfo, TopicInfo, error) {
 	if s == nil {
-		return nil, TopicInfo{}
+		return nil, TopicInfo{}, nil
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, TopicInfo{}
+		return nil, TopicInfo{}, nil
 	}
-	unlock, err := s.lockShared()
+	unlock, err := lock()
 	if err != nil {
-		return nil, TopicInfo{}
+		return nil, TopicInfo{}, err
 	}
 	defer unlock()
 	item, ok := s.items[id]
 	if !ok {
-		return nil, TopicInfo{}
+		return nil, TopicInfo{}, nil
 	}
-	return &item, s.topics[item.TopicID]
+	return &item, s.topics[item.TopicID], nil
 }
 
 // TopicStartedFromSolo reports whether the stored topic id is a work thread Solo started.

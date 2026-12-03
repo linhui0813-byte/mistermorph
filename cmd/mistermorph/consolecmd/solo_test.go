@@ -527,8 +527,9 @@ func TestSoloStartsWorkThreadThatRunsWhileSoloAnswers(t *testing.T) {
 	}
 }
 
-func TestClearWorkThreadUpdatesLinkedSoloCard(t *testing.T) {
-	h := newSoloHarness(t)
+func TestClearWorkThreadPreservesSoloTranscript(t *testing.T) {
+	state, cache, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	h := newSoloHarnessAt(t, state, cache, workspace)
 	dispatch := h.chat(daemonruntime.ConsoleSoloTopicID, "solo-dispatch "+t.TempDir()+" please build the report")
 	h.client.wait(dispatch.ID, daemonruntime.TaskDone)
 	select {
@@ -541,19 +542,38 @@ func TestClearWorkThreadUpdatesLinkedSoloCard(t *testing.T) {
 		t.Fatalf("running Solo card = %+v", records)
 	}
 	thread := records[0]
+	before := h.soloTasks()
+	if len(before) != 2 {
+		t.Fatalf("Solo transcript before clear has %d records, want the dispatch and card", len(before))
+	}
+	assertSoloUnchanged := func(stage string, client soloHarness) {
+		t.Helper()
+		if card, ok := client.record(daemonruntime.SoloThreadCardID(thread.TaskID)); !ok || !reflect.DeepEqual(card, thread) {
+			t.Errorf("%s: Solo card changed from %+v to %+v", stage, thread, card)
+		}
+		if summary, ok := client.record(daemonruntime.SoloThreadSummaryID(thread.TaskID)); ok {
+			t.Errorf("%s: unexpected Solo summary with state %q", stage, summary.State)
+		}
+		if after := client.soloTasks(); !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: Solo transcript changed from %d to %d records", stage, len(before), len(after))
+		}
+	}
 	var cleared daemonruntime.TopicInfo
 	h.client.ok("POST", "/topics/"+thread.TopicID+"/clear", map[string]uint64{"topic_generation": 0}, &cleared)
 	h.client.wait(thread.TaskID, daemonruntime.TaskCanceled)
-	card := h.waitRecord(t, daemonruntime.SoloThreadCardID(thread.TaskID), daemonruntime.SoloThreadCanceled)
-	if cleared.Generation != 1 || card.FinishedAt == "" || len(h.rt.store.List(daemonruntime.TaskListOptions{TopicID: thread.TopicID})) != 0 {
-		t.Fatalf("clear = %+v, canceled Solo card = %+v", cleared, card)
+	h.rt.soloSyncs.Wait()
+	if cleared.Generation != 1 || len(h.rt.store.List(daemonruntime.TaskListOptions{TopicID: thread.TopicID})) != 0 {
+		t.Fatalf("clear did not archive the work thread: %+v", cleared)
 	}
+	assertSoloUnchanged("after cancellation", h)
+	h.rt.Close()
+	assertSoloUnchanged("after restart", newSoloHarnessAt(t, state, cache, workspace))
 }
 
-func TestClearedWorkThreadPublishesOnlyTerminalStatusToSolo(t *testing.T) {
+func TestClearedWorkThreadIgnoresLateSoloUpdates(t *testing.T) {
 	for _, status := range []daemonruntime.TaskStatus{daemonruntime.TaskDone, daemonruntime.TaskCanceled} {
 		t.Run(string(status), func(t *testing.T) {
-			rt := &consoleLocalRuntime{}
+			rt := &consoleLocalRuntime{notificationHub: newConsoleNotificationHub()}
 			store, err := daemonruntime.NewConsoleFileStore(daemonruntime.ConsoleFileStoreOptions{
 				OnArchivedTaskUpdate: rt.observeSoloThreadTask,
 			})
@@ -580,8 +600,19 @@ func TestClearedWorkThreadPublishesOnlyTerminalStatusToSolo(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rt.store.ClearTopic(thread.ID, thread.Generation); err != nil {
+			opts := daemonruntime.TaskListOptions{TopicID: daemonruntime.ConsoleSoloTopicID}
+			before := store.List(opts)
+			if len(before) != 1 {
+				t.Fatalf("Solo transcript before clear = %+v, want one card", before)
+			}
+			if _, err := rt.clearTopic(thread.ID, thread.Generation); err != nil {
 				t.Fatal(err)
+			}
+			rt.writeSoloThreadParticipants(taskID, func() ([]daemonruntime.SoloParticipant, int) {
+				return []daemonruntime.SoloParticipant{{ID: "late-worker", Kind: "subagent", Status: "running"}}, 0
+			})
+			if after := store.List(opts); !reflect.DeepEqual(after, before) {
+				t.Errorf("late worker activity changed the Solo transcript: %+v", after)
 			}
 			const archived = "archived work-thread reply"
 			const canceled = "archived cancellation details"
@@ -595,18 +626,10 @@ func TestClearedWorkThreadPublishesOnlyTerminalStatusToSolo(t *testing.T) {
 				t.Fatal(err)
 			}
 			rt.soloSyncs.Wait()
-			for _, id := range []string{daemonruntime.SoloThreadCardID(taskID), daemonruntime.SoloThreadSummaryID(taskID)} {
-				task, ok := rt.store.Get(id)
-				if !ok {
-					t.Fatalf("missing Solo record %q", id)
-				}
-				rec, ok := solo.ThreadOf(*task)
-				if !ok || rec.State != daemonruntime.SoloThreadStateOf(status) || rec.FinishedAt == "" || rec.Summary != "" {
-					t.Fatalf("Solo record = %+v", rec)
-				}
-				if output := fmt.Sprint(task.Result); strings.Contains(output, archived) || strings.Contains(output, canceled) {
-					t.Fatalf("archived text leaked into Solo: %s", output)
-				}
+			// Startup reconciliation may see a terminal update even when there was no live observer.
+			rt.reconcileSoloThreads()
+			if after := store.List(opts); !reflect.DeepEqual(after, before) {
+				t.Errorf("late %s changed Solo transcript from %d to %d records", status, len(before), len(after))
 			}
 			if retained, ok := rt.store.Get(taskID); !ok || !strings.Contains(fmt.Sprint(retained.Result), archived) {
 				t.Fatalf("original task was not retained: %+v", retained)

@@ -244,6 +244,13 @@ func soloCardText(rec daemonruntime.SoloThread) string {
 func (r *consoleLocalRuntime) writeSoloThreadCard(rec daemonruntime.SoloThread) error {
 	r.soloMu.Lock()
 	defer r.soloMu.Unlock()
+	task, topic, err := r.store.PeekTaskWithTopic(rec.TaskID)
+	if err != nil {
+		return err
+	}
+	if task != nil && task.TopicGeneration != topic.Generation {
+		return nil
+	}
 	info := soloRecordInfo(daemonruntime.SoloThreadCardID(rec.TaskID), rec, soloCardText(rec), time.Now(), r.consoleUserDisplayName())
 	return r.store.UpsertDerivedTask(info, daemonruntime.TaskTrigger{Source: "ui", Event: "solo_thread_card", Ref: rec.TopicID}, rec.OriginTaskID)
 }
@@ -272,6 +279,11 @@ func (r *consoleLocalRuntime) syncSoloThread(taskID string) {
 	taskID = strings.TrimSpace(taskID)
 	r.soloMu.Lock()
 	defer r.soloMu.Unlock()
+	// A delayed update or startup reconciliation may be reading an archived run.
+	task, topic, err := r.store.PeekTaskWithTopic(taskID)
+	if err != nil || (task != nil && task.TopicGeneration != topic.Generation) {
+		return
+	}
 	cardID := daemonruntime.SoloThreadCardID(taskID)
 	card, ok := r.store.Get(cardID)
 	if !ok || card == nil || card.TopicID != daemonruntime.ConsoleSoloTopicID {
@@ -281,14 +293,13 @@ func (r *consoleLocalRuntime) syncSoloThread(taskID string) {
 	if !ok {
 		return
 	}
-	task, topic := r.store.GetTaskWithTopic(taskID)
 	state := daemonruntime.SoloThreadFailed
 	if task != nil {
 		state = daemonruntime.SoloThreadStateOf(task.Status)
 	}
 	ended := daemonruntime.SoloThreadStateEnded(state)
 	outcome := ""
-	if ended && (task == nil || task.TopicGeneration == topic.Generation) {
+	if ended {
 		outcome = soloThreadOutcome(task)
 	}
 	// What the task's result kept of its workers (at a pause or its end) joins what the card has;
@@ -421,6 +432,10 @@ func (f *soloParticipantFeed) activityUpdated(progress *consoleActivityProgress)
 func (r *consoleLocalRuntime) writeSoloThreadParticipants(taskID string, reading func() ([]daemonruntime.SoloParticipant, int)) {
 	r.soloMu.Lock()
 	defer r.soloMu.Unlock()
+	task, topic, err := r.store.PeekTaskWithTopic(taskID)
+	if err != nil || task == nil || task.TopicGeneration != topic.Generation {
+		return
+	}
 	cardID := daemonruntime.SoloThreadCardID(taskID)
 	card, ok := r.store.Get(cardID)
 	if !ok || card == nil || card.TopicID != daemonruntime.ConsoleSoloTopicID {

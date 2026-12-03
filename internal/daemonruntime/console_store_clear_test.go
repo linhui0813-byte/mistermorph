@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -337,6 +338,74 @@ func TestClearTopicSerializesRequestsAcrossStores(t *testing.T) {
 		second.topics[topic.ID].LastLLMProfile != "" || second.items[fresh.ID].Status != TaskRunning {
 		t.Fatalf("delayed clear changed journal, topic or task: cursor = %+v, topic = %+v, task = %+v",
 			second.projectionCursor, second.topics[topic.ID], second.items[fresh.ID])
+	}
+}
+
+func TestClearTopicPreservesInterruptedTaskInOtherTopic(t *testing.T) {
+	root := t.TempDir()
+	opts := ConsoleFileStoreOptions{RootDir: root, Persist: true, JournalDir: filepath.Join(root, "journal"), SkipRecovery: true}
+	open := func() *ConsoleFileStore {
+		t.Helper()
+		store, err := NewConsoleFileStore(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	chat, console := open(), open()
+	selected, err := chat.CreateNamedTopic("Selected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := chat.CreateNamedTopic("Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const selectedTaskID = "selected-turn"
+	if err := chat.Upsert(TaskInfo{ID: selectedTaskID, TopicID: selected.ID, Status: TaskRunning}); err != nil {
+		t.Fatal(err)
+	}
+	session, release, err := chat.AcquireChatSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted := TaskInfo{
+		ID: "interrupted-chat", TopicID: other.ID, Status: TaskRunning,
+		Result: map[string]any{"final": map[string]any{"output": "recorded before interruption"}},
+	}
+	err = chat.AdmitTask(&interrupted, TaskTrigger{Source: "chat", Ref: session}, "")
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cleared, err := console.ClearTopic(selected.ID, selected.Generation); err != nil || cleared.Generation != selected.Generation+1 {
+		t.Fatalf("clear = %+v, %v", cleared, err)
+	}
+	assertOtherTaskUnchanged := func(stage string, replayed *ConsoleFileStore) {
+		t.Helper()
+		// Reading Get or List here would itself trigger store-wide recovery.
+		got := replayed.items[interrupted.ID]
+		if got.Status != interrupted.Status || !reflect.DeepEqual(got.Result, interrupted.Result) {
+			t.Errorf("%s: other task status=%q result=%v, want status=%q result=%v",
+				stage, got.Status, got.Result, interrupted.Status, interrupted.Result)
+		}
+	}
+	replayed := open()
+	assertOtherTaskUnchanged("after clear", replayed)
+	if replayed.topics[selected.ID].Generation != selected.Generation+1 || replayed.topics[other.ID].Generation != other.Generation {
+		t.Errorf("replayed generations: selected=%d other=%d",
+			replayed.topics[selected.ID].Generation, replayed.topics[other.ID].Generation)
+	}
+
+	// The stopped run still records its cancellation in the old generation.
+	if err := chat.Update(selectedTaskID, func(task *TaskInfo) { task.Status = TaskCanceled }); err != nil {
+		t.Fatal(err)
+	}
+	replayed = open()
+	assertOtherTaskUnchanged("after the archived run recorded its cancellation", replayed)
+	if archived := replayed.items[selectedTaskID]; archived.Status != TaskCanceled || archived.TopicGeneration != selected.Generation {
+		t.Errorf("retained task = %+v, want canceled in generation %d", archived, selected.Generation)
 	}
 }
 
