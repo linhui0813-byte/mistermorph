@@ -4144,7 +4144,7 @@ export function createChatController() {
     entryFocus.request(arrived, () => viewActive && untracked(creatingTopic) && !untracked(popupOpen) && !composer?.focused());
   }
 
-  const usesClearCommand = (text: string) => text === "/clear" && untracked(consoleTopicsEnabled);
+  const usesClearCommand = (text: string) => (text === "/clear" || text === "/reset") && untracked(consoleTopicsEnabled);
 
   async function submitClear(endpointRef: string, scope: string, draftText: string) {
     const topicID = untracked(consoleTopicsEnabled) && !untracked(creatingTopic) ? normalizeTopicID(untracked(selectedTopicID)) : "";

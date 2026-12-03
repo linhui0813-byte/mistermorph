@@ -91,8 +91,8 @@ async function clearFrame(app: App, generation: number) {
   await socketFrame(app, NOTIFICATIONS, { type: "topic_cleared", topic_id: "studio", generation });
 }
 
-for (const initiator of ["desktop", "tablet"] as const) {
-  test(`/clear from the ${initiator} removes the shared transcript and keeps its topic`, async () => {
+for (const [command, initiator] of [["/clear", "desktop"], ["/clear", "tablet"], ["/reset", "desktop"]] as const) {
+  test(`${command} from the ${initiator} removes the shared transcript and keeps its topic`, async () => {
     const r = runtime();
     const { app: desktop } = await openConsole({ location: CHAT, api: r.api, runtime: "desktop", clearTopicSockets: true });
     const { app: tablet } = await openConsole({ location: CHAT, api: r.api, platform: "ios", width: 820, height: 1180, clearTopicSockets: true });
@@ -102,7 +102,7 @@ for (const initiator of ["desktop", "tablet"] as const) {
       await app.waitFor("Previous command output");
       await socketReady(app, NOTIFICATIONS);
     }
-    await send(from, "/clear");
+    await send(from, command);
     await from.waitFor(EMPTY);
     await clearFrame(peer, r.generation());
     await peer.waitFor(EMPTY, { timeout: 2000 });

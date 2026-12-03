@@ -13,6 +13,9 @@ func TestCommandsRouteReturnsRuntimeCommandSuggestions(t *testing.T) {
 	RegisterRoutes(mux, RoutesOptions{
 		Mode:      "console",
 		AuthToken: "token",
+		TaskTopic: TaskTopicRoutes{
+			ClearTopic: func(string) (TopicInfo, error) { return TopicInfo{}, nil },
+		},
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/commands", nil)
@@ -36,11 +39,18 @@ func TestCommandsRouteReturnsRuntimeCommandSuggestions(t *testing.T) {
 		t.Fatalf("json.Unmarshal() error = %v", err)
 	}
 	values := make([]string, 0, len(payload.Items))
+	clearCount := 0
 	for _, item := range payload.Items {
 		values = append(values, item.Value)
+		if item.Value == "/clear" {
+			clearCount++
+		}
 		if !strings.HasSuffix(item.InsertText, " ") {
 			t.Fatalf("item %q insert_text = %q, want trailing space", item.Value, item.InsertText)
 		}
+	}
+	if clearCount != 1 {
+		t.Fatalf("found %d /clear suggestions, want 1", clearCount)
 	}
 	if !containsRuntimeCommandValue(values, "/help") {
 		t.Fatalf("values = %v, want /help", values)

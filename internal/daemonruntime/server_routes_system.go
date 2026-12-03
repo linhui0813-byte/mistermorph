@@ -118,12 +118,8 @@ func (routes *routeRegistration) registerSystemRoutes() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		items := runtimecommands.Suggestions()
-		if opts.TaskTopic.ClearTopic != nil {
-			items = runtimecommands.ConsoleSuggestions()
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"items": items,
+			"items": runtimecommands.Suggestions(),
 		})
 	})
 
