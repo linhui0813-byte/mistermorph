@@ -54,3 +54,6 @@ notes:
 - gofmt passed. go test ./... failed only the three macOS installer subtests, also on origin/master. The WeCom package tests passed.
 - nsh check passed with pinned nsh 0.8.0. The focused settings tests passed, 21 of them. The full Console suite was not run. The calendar fixture failed the same way on this head and on origin/master.
 - No live WeCom smoke test. No unpinned installs.
+
+## factory · 2026-12-03 22:14
+Scheduled ship did not push FT3. It merged cleanly into `master` at base `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the required Go gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same failure reproduced on unmerged `master`; it is not an FT3 regression. `go test ./...` did not run because vet failed. Rolled back the local merge and returned the item to review.
