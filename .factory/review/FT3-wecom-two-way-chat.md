@@ -1,6 +1,6 @@
 ---
 branch: factory/FT3-wecom-two-way-chat
-round: 1
+round: 2
 ---
 # Two-way text chat in WeCom (企业微信)
 
@@ -84,3 +84,11 @@ notes:
 - gofmt passed. `go vet ./...` stopped on the base warning above. A separate `go test ./...` failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master. The WeCom package tests passed.
 - nsh check passed with pinned nsh 0.8.0. The focused settings tests passed, 21 of them. The full Console suite was not run.
 - No live WeCom smoke test. No visual check of the settings pane. No unpinned installs.
+
+## factory · plan · 2026-12-04 05:21
+**Round 2.** Keep the WeCom secret reference unresolved during shared configuration loading. Disabling chat should stop the old bot without a credential lookup. When enabled, stop the old bot before resolving credentials for the replacement, and keep WeCom stopped if the lookup fails. Test disable, allowlist revocation and recovery with a mock store. No changes to the UI or other channels.
+
+## factory · 2026-12-04 05:21
+Pushed `14b21c37`. Shared startup and reload no longer depend on reading the WeCom credential. The old bot stops before an enabled replacement resolves its secret; a lookup failure leaves WeCom stopped without blocking the rest of the configuration. A later successful reload uses the updated allowlist. Disabling chat does not read the secret. No new config keys or unpinned installs.
+
+Formatting, affected Go packages, the WeCom race tests and the mocked credential-reload regression passed. The manager independently reran the Console WeCom regression tests. The required gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`, unchanged on master. A separate full Go test run failed only the three known macOS installer fallback subtests. The Console frontend was unchanged and its suite was not rerun. No live WeCom or OS keyring smoke test.
