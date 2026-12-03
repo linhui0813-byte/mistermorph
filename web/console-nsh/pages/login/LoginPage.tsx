@@ -1,7 +1,7 @@
 // The login page: the console's password, then on to setup or the page that sent us here.
 // Without a password the console logs in by itself and this page only passes through.
 import type { InputRef } from "nsh";
-import { effect, Image, signal, Text, untracked, View, windowSize } from "nsh";
+import { effect, Image, platform, signal, Text, untracked, View, windowSize } from "nsh";
 // The brand's 128px drawing (design/brand/icons/aojashin/icon-circle-128.svg): the logo here is
 // 48pt, 96 device pixels on most screens, where the app's 64px drawing looks coarse.
 import loginLogo from "../../assets/images/app_logo_128.svg";
@@ -178,10 +178,11 @@ export function LoginPage() {
             class="overflow-hidden"
             src={loginLogo}
             role="header"
-            accessibilityLabel="Mister Morph"
+            accessibilityLabel={platform.os === "android" ? "MorphHui" : "Mister Morph"}
             testID="login-logo"
             style={{ width: 48, height: 48 }}
           />
+          <If when={platform.os === "android"}><Text class="mt-1 text-sm font-medium text-foreground">MorphHui</Text></If>
         </View>
         {/* On the card's fill, as the settings panels are, not the page's paper. */}
         <ObserveSection variant="boxed" class="bg-card" title={t("login_subtitle")} gap={0}>

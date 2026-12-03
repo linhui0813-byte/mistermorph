@@ -17,7 +17,7 @@ pub struct StartupError {
 impl StartupError {
     pub fn classify(detail: &str, log_path: Option<&std::path::Path>) -> StartupError {
         let detail = detail.trim().to_owned();
-        let (kind, message) = if detail.contains("cannot find runnable mistermorph backend binary") {
+        let (kind, message) = if detail.contains("missing or non-executable bundled MorphHui backend") || detail.contains("cannot find runnable mistermorph backend binary") {
             ("backend_missing", "The bundled backend binary was not found or is not executable.")
         } else if detail.contains("exited before readiness") {
             ("backend_exited", "The backend process exited before it became ready.")
@@ -34,7 +34,7 @@ impl StartupError {
         };
         StartupError {
             kind,
-            title: "MisterMorph could not start".to_owned(),
+            title: format!("{} could not start", crate::shell::TITLE),
             message: message.to_owned(),
             detail,
             log_path: log_path.map(|p| p.display().to_string()).unwrap_or_default(),

@@ -25,6 +25,9 @@ mod system {
 
     use keyring_core::{CredentialStore, Entry, Error};
 
+    #[cfg(target_os = "macos")]
+    const SERVICE: &str = "io.github.linhui0813byte.morphhui.desktop";
+    #[cfg(not(target_os = "macos"))]
     const SERVICE: &str = "com.mistermorph.desktop";
     const ACCOUNT: &str = "network-proxy";
 

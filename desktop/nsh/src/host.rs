@@ -34,9 +34,10 @@ use crate::{
 /// asked for, and the window can hold a paste's text and put it in later (nsh-platform-gpui's
 /// `insertText` and `set_paste_gate`). `vmStats`: Settings › Status shows the app's JS VM, its limits
 /// and what it holds (`morph.vm`).
-pub const FEATURES: [&str; 14] = [
+pub const FEATURES: &[&str] = &[
     "notifications",
     "pickDirectory",
+    #[cfg(not(target_os = "macos"))]
     "checkUpdate",
     "restart",
     "quit",
@@ -176,7 +177,7 @@ impl Desktop {
             "kv": lock(&self.kv).values().clone(),
             "session": lock(&self.session).clone(),
             "languages": languages(sys_locale::get_locales()),
-            "desktopVersion": crate::update::DESKTOP_VERSION,
+            "desktopVersion": option_env!("MISTERMORPH_DESKTOP_VERSION").unwrap_or("dev"),
             "features": FEATURES,
         })
     }
@@ -529,7 +530,11 @@ pub fn install(host: &HostChannel, desktop: &Arc<Desktop>) {
         }
     });
 
+    #[cfg(target_os = "macos")]
+    host.handle("morph.desktop.checkUpdate", |call| call.reject(crate::macos_rehearsal::UPDATE_DISABLED));
+    #[cfg(not(target_os = "macos"))]
     let d = desktop.clone();
+    #[cfg(not(target_os = "macos"))]
     host.handle("morph.desktop.checkUpdate", move |call| {
         let d = d.clone();
         on_thread(call, move |data| {
@@ -717,6 +722,7 @@ mod tests {
         for feature in [
             "notifications",
             "pickDirectory",
+            #[cfg(not(target_os = "macos"))]
             "checkUpdate",
             "restart",
             "quit",
