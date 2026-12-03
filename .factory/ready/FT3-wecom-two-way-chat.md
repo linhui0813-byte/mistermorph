@@ -41,3 +41,16 @@ notes:
 
 ## factory · 2026-12-03 21:13
 Scheduled ship did not push FT3. It merged cleanly into `master` at base `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the required Go gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same failure reproduced on unmerged `master`; this is not a regression from FT3. Rolled back the local merge and returned the item to review.
+
+## factory · review · 2026-12-03 21:45
+head: 80aa766472417f4156f052d2ee643e43d0f9052e
+verdict: pass
+notes:
+- [P2] internal/channelruntime/wecom/runtime.go:182: Duplicate callbacks take a worker slot before deduplication and hold it while the original turn runs. Seven redeliveries dropped a valid DM in another chat. Filter duplicates before they enter the worker queue.
+- [P2] internal/channelruntime/wecom/protocol.go:165: A missing receipt for one reply closes the shared socket and cancels unrelated turns. Abandon only the affected reply without replaying it, and let heartbeat or transport failures drive reconnection.
+- [P3] web/console-nsh/pages/settings/store.ts:1167: The WeCom tile shows "Running in Console" from saved settings even when credentials are rejected. Use the reported runtime state, or label the badge "Enabled."
+- [P3] internal/channelruntime/wecom/runtime_test.go:82: The mock encodes callbacks with the same structs the runtime decodes, so a wrong JSON field name can pass both sides. Use fixed WeCom wire fixtures for the DM and group mention.
+- The branch still merges cleanly into master. The ship failure is not a regression: go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer on this head and on origin/master.
+- gofmt passed. go test ./... failed only the three macOS installer subtests, also on origin/master. The WeCom package tests passed.
+- nsh check passed with pinned nsh 0.8.0. The focused settings tests passed, 21 of them. The full Console suite was not run. The calendar fixture failed the same way on this head and on origin/master.
+- No live WeCom smoke test. No unpinned installs.
