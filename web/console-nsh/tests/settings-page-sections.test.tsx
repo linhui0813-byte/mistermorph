@@ -527,7 +527,7 @@ test("WeCom is separate from WeChat and stores a write-only webhook", async () =
   await app.press("id:settings-channel-wecom");
   await app.waitFor("Outbound only");
   await app.waitFor("id:settings-wecom-webhook");
-  await app.waitFor("Save webhook");
+  await app.waitFor("text:Save webhook");
   expect(app.shows("id:settings-wecom-test")).toBe(false);
   expect(app.shows("id:settings-channel-menu")).toBe(false);
 
@@ -535,8 +535,8 @@ test("WeCom is separate from WeChat and stores a write-only webhook", async () =
   const second = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=second-fixture";
   await app.type("id:settings-wecom-webhook", first);
   await app.press("id:settings-wecom-save");
-  await app.waitFor("Send test message");
-  await app.waitFor("Replace webhook");
+  await app.waitFor("text:Send test message");
+  await app.waitFor("text:Replace webhook");
   expect(app.value("id:settings-wecom-webhook")).toBe("");
   await app.press("id:settings-wecom-test");
   await app.waitFor("Test message sent.");

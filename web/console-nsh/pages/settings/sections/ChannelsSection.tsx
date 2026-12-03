@@ -103,7 +103,7 @@ const CHANNEL_FIELDS: Record<string, { metaKey: string; fields: Field[] }> = {
     ],
   },
   wechat: { metaKey: "settings_console_wechat_note", fields: [{ kind: "wechat" }] },
-  wecom: { metaKey: "settings_console_wecom_note", fields: [{ kind: "wecom" }] },
+  wecom: { metaKey: "settings_console_wecom_outbound", fields: [{ kind: "wecom" }] },
   whatsapp: {
     metaKey: "settings_console_whatsapp_note",
     fields: [{ kind: "secret", field: "api_token", key: "settings_console_whatsapp_api_token", note: true }],
@@ -162,7 +162,7 @@ function ChannelTile(props: { s: SettingsStore; item: { id: string; titleKey: st
         <View class="items-center">
           <Text class="max-w-full text-center text-xs text-(--text-xs) leading-(--leading-16-2) text-subtle">{t(props.item.titleKey)}</Text>
           <If when={props.item.id === "wecom"}>
-            <Text class="text-xs text-muted-foreground">{t("settings_console_wecom_outbound")}</Text>
+            <Text class="text-xs text-(--text-xs) text-muted-foreground">{t("settings_console_wecom_outbound")}</Text>
           </If>
         </View>
         <If when={props.item.running}>
@@ -359,10 +359,10 @@ function WeComPanel(props: { s: SettingsStore }) {
   }
   return (
     <View class="gap-4">
-      <Text class="text-sm text-subtle" testID="settings-wecom-status">
+      <Text class="text-sm text-(--text-sm) text-subtle" testID="settings-wecom-status">
         {t(configured() ? "settings_channel_group_configured" : "settings_channel_group_unconfigured")}
       </Text>
-      <SettingField label={t("settings_console_wecom_webhook")}>
+      <SettingField label={t("settings_console_wecom_webhook")} note={t("settings_console_wecom_note")}>
         <TextField
           masked
           value={webhook()}
@@ -376,14 +376,14 @@ function WeComPanel(props: { s: SettingsStore }) {
       </SettingField>
       <View class="flex-row flex-wrap gap-2">
         <Button
-          title={t(configured() ? "settings_console_wecom_replace" : "settings_console_wecom_save")}
+          label={t(configured() ? "settings_console_wecom_replace" : "settings_console_wecom_save")}
           disabled={busy() || !hasDraft()}
           onPress={() => save(webhook())}
           testID="settings-wecom-save"
         />
         <If when={configured()}>
           <Button
-            title={t("settings_console_wecom_test")}
+            label={t("settings_console_wecom_test")}
             variant="outlined"
             loading={testing()}
             disabled={busy() || hasDraft()}
@@ -391,7 +391,7 @@ function WeComPanel(props: { s: SettingsStore }) {
             testID="settings-wecom-test"
           />
           <Button
-            title={t("settings_console_wecom_remove")}
+            label={t("settings_console_wecom_remove")}
             variant="plain"
             disabled={busy()}
             onPress={() => save("")}
@@ -400,7 +400,7 @@ function WeComPanel(props: { s: SettingsStore }) {
         </If>
       </View>
       <If when={result()}>
-        <Text class="text-sm text-subtle" testID="settings-wecom-test-result">{result()}</Text>
+        <Text class="text-sm text-(--text-sm) text-subtle" testID="settings-wecom-test-result">{result()}</Text>
       </If>
     </View>
   );
