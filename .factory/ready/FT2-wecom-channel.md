@@ -91,3 +91,16 @@ notes:
 ## factory · 2026-12-04 04:17
 
 Scheduled ship did not publish FT2. The merge into `master` at `e8606512f1cd2236b9c5577534e72e88c247bff7` was clean, and Codex passed all nine affected Go package tests. The required `go vet ./...` gate failed on macOS both after the merge and on retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same failure reproduced on unmodified `master`, so this is not an FT2 regression. Returned to review without pushing `master` or creating a tag.
+
+## factory · review · 2026-12-04 06:59
+head: cdc2dc33313dda470d0274d3564421efae26ebb2
+verdict: pass
+notes:
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a WeCom save returns the revision of the YAML written, not the document the settings database renders back. The next replace or remove can fail with 409 until settings reload.
+- [P2] cmd/mistermorph/consolecmd/serve.go:770: the poller records settings before a reload succeeds. After a transient failure, saving the same settings again skips the reload.
+- [P2] internal/channelruntime/awareness/cron.go:460: a completed job holds its scheduler worker while WeCom responds.
+- Ship sent this head back because `go vet` stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file and that diagnostic match `origin/master`. Not an FT2 finding. The branch still merges cleanly into `origin/master`.
+- The earlier P1s still hold: a webhook-only save does not restart the runtime, a missing keyring entry is re-read once before the first POST, and Console Local passes the instance config path so an opted-in job delivers through that runtime.
+- gofmt passed. `go vet ./...` stopped on the base warning above. A separate `go test ./...` failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master. The nine affected packages passed.
+- nsh check passed. The focused Settings and Jobs tests passed, 85 of them. The full Console suite was not run.
+- No live WeCom delivery, native keyring, or visual UI check. No installs.
