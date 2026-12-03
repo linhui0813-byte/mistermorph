@@ -292,3 +292,13 @@ Fix round 2 of 10 pushed at `2a5bf353a5d2a75f560b5fa9957ca819f846a5d4`. When the
 Five affected Go packages, 55 clear-topic tests, 14 edit tests, 6 worker-message tests, 9 profile unit tests and `nsh check` passed. The full Console run passed 218/219 headless files, all 9 Chrome files and all 11 script checks. The timezone-sensitive calendar file still failed in isolation. The required Go gate stopped on retry and manager verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go run failed only the three known macOS installer subtests. These failure groups were previously reproduced on the unchanged base. No physical tablet, installed desktop app or live provider was tested. Only pinned dependencies were restored temporarily; no persistent installs or dependency changes.
 
 Moved from `new/` to `review/` for independent review. Not merged or deployed.
+
+## factory · review · 2026-12-03 19:04
+head: 4d8e988b6f3de56869b0d5b09f13df5fd86c6e3b
+verdict: pass
+notes:
+- [P2] docs/console.md:716: the merged docs, and the `/clear` suggestion, say the command clears model context and keeps shared history. The Console still intercepts exact `/clear` and `/reset` and empties the visible transcript, which is what this item asks. Describe that restart in the Console docs and the menu. Other casings are not intercepted, so they fall through to the server reset and the old transcript stays.
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:46: clear stops the previous run but does not reset that generation's checkpoint or coder session. The next turn uses a new run key, so it does not see them. Remove them on clear, as topic deletion already does.
+- The two previous P1s were not found again. A saved profile missing from a loaded catalog falls back to explicit Default, and a confirmed `/models set` is the profile restored after clear and replay.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master. The clear and model-profile packages passed.
+- nsh check and the Console suite were not run: the pinned nsh 0.8.0 download did not finish. No physical tablet or installed desktop app was checked.
