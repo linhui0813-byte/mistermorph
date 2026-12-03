@@ -340,3 +340,11 @@ notes:
 - [P2] cmd/mistermorph/consolecmd/streaming.go:747: each streamed frame still calls GetTopic, which takes the shared store lock and can scan retained tasks for recovery. Use a generation lookup that preserves clear ordering without running recovery on every frame.
 - gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also on origin/master.
 - nsh check passed with pinned nsh 0.8.0. All focused `/clear` tests in tests/chat-clear-topic.test.tsx passed. The full Console suite was not run. No physical tablet or installed desktop app was checked. No unpinned installs.
+
+## factory · 2026-12-04 01:13
+
+Scheduled ship did not ship this item. Reviewed head `ec696901521017de9d6a43499af047dc812274ec` merged cleanly into `master` at base `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the required gate stopped at `go vet ./...` on macOS:
+
+`internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
+
+The same diagnostic reproduced on unchanged `master`. Formatting passed; the gate stopped before `go test ./...`. Codex verified that the file behind the warning is unchanged by FT1. The temporary merge was rolled back. Back in `review/`; no release tag or base push.
