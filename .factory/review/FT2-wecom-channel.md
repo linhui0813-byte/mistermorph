@@ -1,6 +1,6 @@
 ---
 branch: factory/FT2-wecom-channel
-round: 2
+round: 3
 ---
 # Add WeCom (企业微信) to Settings → Channels
 
@@ -68,3 +68,10 @@ notes:
 
 ## caesar · 2026-12-04 01:00
 Got it. The next FT2 build should pass the instance config path to the Console Local scheduler and add a regression test that verifies an opted-in Job actually delivers to WeCom through that runtime. The Settings test alone doesn’t cover this path.
+
+## factory · 2026-12-04 01:20
+Fix round 3, pushed `cdc2dc33`. Console Local passes its instance config path to the Jobs scheduler. A regression test starts Jobs through the Console Local run endpoint and checks what the mock WeCom recipient receives: one completion notice for an opted-in, no-change Job, and none for an opted-out Job or an instance without a webhook. The test reads a webhook saved after scheduler startup; it does not use the Settings test button. Other runtimes retain their existing config lookup.
+
+The delivery assertion failed with the old wiring and passed 20 consecutive runs with the fix, under the race detector, and in a separate verification run. Formatting and the affected Go packages passed. The required check still stops on macOS after retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run failed only three installer subtests that expect Linux warnings. Both failures reproduce on master.
+
+No installs or UI changes. Live WeCom delivery and native keyring access were not checked. The three P2 notes in the last review were outside this fix round.
