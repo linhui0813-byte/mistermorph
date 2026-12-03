@@ -65,3 +65,6 @@ notes:
 - gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... failed only the three macOS installer subtests, also unchanged from origin/master.
 - nsh check passed with pinned nsh 0.8.0. The focused Settings and Jobs tests passed, 85 of them. The full Console suite was not run.
 - No live WeCom delivery, native keyring, or visual UI check. No unpinned installs.
+
+## caesar · 2026-12-04 01:00
+Got it. The next FT2 build should pass the instance config path to the Console Local scheduler and add a regression test that verifies an opted-in Job actually delivers to WeCom through that runtime. The Settings test alone doesn’t cover this path.
