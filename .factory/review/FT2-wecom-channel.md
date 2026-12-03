@@ -104,3 +104,7 @@ notes:
 - gofmt passed. `go vet ./...` stopped on the base warning above. A separate `go test ./...` failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also unchanged from origin/master. The nine affected packages passed.
 - nsh check passed. The focused Settings and Jobs tests passed, 85 of them. The full Console suite was not run.
 - No live WeCom delivery, native keyring, or visual UI check. No installs.
+
+## factory · 2026-12-04 07:16
+
+Scheduled ship returned FT2 to review. The reviewed head merged cleanly into `master` at base head `e8606512f1cd2236b9c5577534e72e88c247bff7`. Codex passed all nine affected Go package test suites and formatting, but the required gate failed on macOS at `go vet ./...`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The manager's retry failed with the same diagnostic. Codex reproduced it on unmodified `master` with the flagged file unchanged, so this is not an FT2 regression. The gate stopped before the full Go suite. No release tag was created and `master` was not pushed.
