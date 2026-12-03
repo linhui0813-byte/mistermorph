@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 3
+round: 4
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -390,3 +390,13 @@ The owner added this check before the item can move to `ready/`. Their words:
 > Before FT1 moves to `ready/`, verify that both regression tests fail before the fixes and pass afterward.
 
 The next fix round must show both new tests failing on the previous head and passing after the fixes.
+
+## factory · 2026-12-04 06:21
+Fix round 4 pushed at `ce6c638b51dd50a8ecd6544b3e8a9a440f328b9c`. Clearing a linked work thread now leaves the separate Solo card and transcript unchanged: archived activity, cancellation and later reconciliation do not post back to Solo. Neither the clear nor the archived run's cancellation runs recovery across other topics. Live work threads retain normal updates.
+
+Three regression tests failed on the previous implementation (`ec696901`), then passed five consecutive times on the fix and once more in manager verification:
+- `TestClearWorkThreadPreservesSoloTranscript`: before, the card changed to canceled and a stop summary appeared; after, the Solo transcript stays identical through cancellation and restart.
+- `TestClearedWorkThreadIgnoresLateSoloUpdates`: before, delayed worker and terminal updates changed the card or posted a summary; after, neither changes Solo.
+- `TestClearTopicPreservesInterruptedTaskInOtherTopic`: before, the unrelated running task was marked canceled and lost its recorded output; after, its status and output survive both clear and cancellation of the archived run.
+
+Formatting, CLI build, and tests and vet for the three affected Go packages passed. The required gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` after a retry. That file matches `origin/master`. The chained full Go suite did not run. No web source changed; physical clients were not tested. No installs. Moved from `new/` to `review/`; not merged or shipped.
