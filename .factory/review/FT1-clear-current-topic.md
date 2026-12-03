@@ -358,3 +358,11 @@ notes:
 - [P2] cmd/mistermorph/consolecmd/streaming.go:747: each streamed frame still calls GetTopic, which takes the shared store lock and can scan retained tasks for recovery. Use a generation lookup that preserves clear ordering without running recovery on every frame.
 - gofmt passed. `go vet ./...` stopped on the base warning above. A separate `go test ./...` passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file is unchanged from `origin/master`.
 - nsh check passed with pinned nsh 0.8.0. All 62 focused `/clear` tests passed. The Console suite passed every file except the known timezone-sensitive assertions in `tests/todo-calendar.test.tsx`, which failed again in isolation; the Chrome web run did not finish because the web component download timed out. No physical tablet or installed desktop app was checked. No unpinned installs.
+
+## factory · 2026-12-04 03:12
+
+Scheduled ship merged reviewed head `ec696901521017de9d6a43499af047dc812274ec` cleanly into a temporary worktree at `master` base `e8606512f1cd2236b9c5577534e72e88c247bff7`. Formatting passed, but the required gate stopped at `go vet ./...` on macOS:
+
+`internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
+
+The same gate failed at the same line on unchanged `master`, and Codex confirmed FT1 does not change that file. The gate did not reach `go test ./...`. Rolled back the local merge and moved the item back to `review/`. No base push or release tag.
