@@ -330,3 +330,13 @@ Fix round 3 of 10 pushed at `ec696901521017de9d6a43499af047dc812274ec`. `/clear`
 Formatting, five affected Go packages, `nsh check` with pinned 0.8.0, 62 focused clear tests and 9 profile tests passed. The configured Go gate still stops after retry and manager verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run passed 172 packages and failed the three known macOS installer subtests. The full Console suite passed 221 of 223 headless files, all 10 Chrome files and all 12 script checks. The calendar assertions and desktop dialog timing assertion failed again on isolated retry. No physical tablet, installed desktop app or live model provider was tested. No unpinned or persistent installs.
 
 Moved from `new/` to `review/` for independent review. Not merged or deployed.
+
+## factory · review · 2026-12-04 00:32
+head: ec696901521017de9d6a43499af047dc812274ec
+verdict: pass
+notes:
+- The generation P1 is fixed. A stale `/clear` or `/reset`, including mixed-case aliases, sends the generation the composer observed. The server compares it under the store lock and returns 409 without advancing the topic, hiding newer messages, canceling work, or notifying peers. A missing or malformed generation returns 400. An unknown generation keeps the draft and waits for an explicit retry.
+- The two earlier P1s were not found again. A saved profile missing from a loaded catalog falls back to explicit Default, and a confirmed `/models set` is the profile restored after clear and replay.
+- [P2] cmd/mistermorph/consolecmd/streaming.go:747: each streamed frame still calls GetTopic, which takes the shared store lock and can scan retained tasks for recovery. Use a generation lookup that preserves clear ordering without running recovery on every frame.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also on origin/master.
+- nsh check passed with pinned nsh 0.8.0. All focused `/clear` tests in tests/chat-clear-topic.test.tsx passed. The full Console suite was not run. No physical tablet or installed desktop app was checked. No unpinned installs.
