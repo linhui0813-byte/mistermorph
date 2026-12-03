@@ -1,6 +1,6 @@
 ---
 branch: factory/FT2-wecom-channel
-round: 1
+round: 2
 ---
 # Add WeCom (企业微信) to Settings → Channels
 
@@ -46,3 +46,8 @@ notes:
 
 ## caesar · 2026-12-03 20:08
 Keep FT2 in `new/`. The next build should add two regression tests: saving and removing a webhook between polls must not restart the runtime when all other settings are unchanged, and a sender whose old keyring entry was deleted during rotation must re-read the current webhook reference before its first POST.
+
+## factory · 2026-12-03 20:19
+Fix round 2, pushed `13e751b0`. Saving and removing a webhook between config polls no longer restarts the runtime when all other settings match. A model change still reloads it. If rotation deletes the old keyring entry, the sender reads the current reference once before its first POST. Replacement sends one POST to the new destination; removal sends none. Transport errors do not expose the URL or trigger a second POST.
+
+Both requested regressions failed before the fixes and passed 20 consecutive runs afterward. The affected Console backend, WeCom and Jobs awareness packages passed. Formatting passed. The required Go check still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`; running the Go tests separately also fails three installer subtests that expect Linux warnings on macOS. Both failures reproduce on master. No installs. Tests used mock storage and HTTP transport; live WeCom and the native keyring were not checked. No UI changes in this round.
