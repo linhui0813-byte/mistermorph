@@ -1,6 +1,7 @@
 package daemonruntime
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
 
+var ErrTopicGenerationChanged = errors.New("the conversation has changed. Review the latest messages and try again.")
+
 // ConsoleRunKey identifies the conversation state of one topic generation.
 func ConsoleRunKey(conversationKey string, generation uint64) string {
 	if generation == 0 {
@@ -21,14 +24,14 @@ func ConsoleRunKey(conversationKey string, generation uint64) string {
 	return conversationKey + ":generation:" + strconv.FormatUint(generation, 10)
 }
 
-// ClearTopic starts a new conversation within an existing topic. A single journal event
-// advances the generation. The tasks, including unfinished work, stay in the journal.
-func (s *ConsoleFileStore) ClearTopic(id string) (TopicInfo, error) {
+// ClearTopic starts a new conversation only if the observed generation is still current.
+// A single journal event advances the generation. Its tasks stay in the journal.
+func (s *ConsoleFileStore) ClearTopic(id string, generation uint64) (TopicInfo, error) {
 	id = strings.TrimSpace(id)
 	if id == "" || IsCronTopicID(id) || IsAgentLinkTopicID(id) || id == ConsoleAwarenessTopicID {
 		return TopicInfo{}, BadRequest("this topic cannot be cleared")
 	}
-	unlock, err := s.lockShared()
+	unlock, err := s.lockSharedProjection()
 	if err != nil {
 		return TopicInfo{}, err
 	}
@@ -37,6 +40,12 @@ func (s *ConsoleFileStore) ClearTopic(id string) (TopicInfo, error) {
 	topic, ok := s.topics[id]
 	if !ok || topicDeleted(topic) {
 		return TopicInfo{}, ErrTopicNotFound
+	}
+	if topic.Generation != generation {
+		return TopicInfo{}, ErrTopicGenerationChanged
+	}
+	if err := s.recoverSharedTasksLocked(); err != nil {
+		return TopicInfo{}, err
 	}
 	// The Console restores the topic's profile from its latest model turn or selection command. Keep
 	// that choice available even while the next generation has no turns.

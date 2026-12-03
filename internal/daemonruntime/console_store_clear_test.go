@@ -1,11 +1,14 @@
 package daemonruntime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,7 +52,7 @@ func TestClearTopicKeepsRetainedTasksAndSurvivesReplay(t *testing.T) {
 	write(TaskInfo{ID: "command", TopicID: topic.ID, CreatedAt: now.Add(time.Second), Task: "/help", Status: TaskDone}, TaskTrigger{})
 	write(TaskInfo{ID: "pending", TopicID: topic.ID, CreatedAt: now.Add(2 * time.Second), Task: "steered", SteerTargetTaskID: "old", Status: TaskPending}, TaskTrigger{})
 	write(TaskInfo{ID: "other", TopicID: other.ID, CreatedAt: now, Task: "another topic", Status: TaskDone}, TaskTrigger{})
-	updated, err := store.ClearTopic(topic.ID)
+	updated, err := store.ClearTopic(topic.ID, topic.Generation)
 	if err != nil || updated.ID != topic.ID || updated.Title != topic.Title || updated.Generation != 1 || updated.LastLLMProfile != "chosen" {
 		t.Fatalf("clear = %+v, %v", updated, err)
 	}
@@ -94,7 +97,7 @@ func TestClearTopicKeepsRetainedTasksAndSurvivesReplay(t *testing.T) {
 		t.Fatalf("editing an archived turn: %v", err)
 	}
 	for _, generation := range []uint64{2, 3} {
-		if _, err := reloaded.ClearTopic(topic.ID); err != nil {
+		if _, err := reloaded.ClearTopic(topic.ID, generation-1); err != nil {
 			t.Fatal(err)
 		}
 		assertEmpty(reloaded, generation)
@@ -215,17 +218,17 @@ func TestClearTopicRouteRefusalsAndEmptyTranscript(t *testing.T) {
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, RoutesOptions{Mode: "console", AuthToken: "token", TaskTopic: TaskTopicRoutes{
 		TaskReader: store, TopicReader: store,
-		ClearTopic: func(id string) (TopicInfo, error) {
+		ClearTopic: func(id string, generation uint64) (TopicInfo, error) {
 			if refuse && id == topic.ID {
 				return TopicInfo{}, errors.New("journal unavailable")
 			}
-			return store.ClearTopic(id)
+			return store.ClearTopic(id, generation)
 		},
 	}})
-	request := func(method, path, token string, want int) *httptest.ResponseRecorder {
+	request := func(method, path, token string, want int, body ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(method, path, nil)
+		req := httptest.NewRequest(method, path, strings.NewReader(strings.Join(body, "")))
 		req.Header.Set("Authorization", "Bearer "+token)
 		mux.ServeHTTP(rec, req)
 		if rec.Code != want {
@@ -236,14 +239,34 @@ func TestClearTopicRouteRefusalsAndEmptyTranscript(t *testing.T) {
 	path := "/topics/" + topic.ID + "/clear"
 	request(http.MethodPost, path, "wrong", http.StatusUnauthorized)
 	request(http.MethodGet, path, "token", http.StatusMethodNotAllowed)
-	request(http.MethodPost, "/topics/missing/clear", "token", http.StatusNotFound)
-	request(http.MethodPost, path, "token", http.StatusServiceUnavailable)
+	request(http.MethodPost, "/topics/missing/clear", "token", http.StatusNotFound, `{"topic_generation":0}`)
+	for _, body := range []string{
+		"", `{}`, `{"topic_generation":null}`, `{"topic_generation":"0"}`, `{"topic_generation":-1}`,
+		`{"topic_generation":0.5}`, `{"topic_generation":18446744073709551616}`, `{"topic_generation":0`,
+		`{"topic_generation":0} {}`,
+	} {
+		request(http.MethodPost, path, "token", http.StatusBadRequest, body)
+	}
+	request(http.MethodPost, path, "token", http.StatusServiceUnavailable, `{"topic_generation":0}`)
 	if tasks := store.List(TaskListOptions{TopicID: topic.ID}); len(tasks) != 1 || tasks[0].ID != "old" {
 		t.Fatalf("failed clear changed history: %+v", tasks)
 	}
 	refuse = false
 	for i := uint64(1); i <= 2; i++ {
-		request(http.MethodPost, path, "token", http.StatusOK)
+		if i == 2 {
+			fresh := TaskInfo{ID: "fresh", TopicID: topic.ID, Task: "new conversation", Status: TaskDone, LLMProfile: "fresh-model"}
+			if err := store.Upsert(fresh); err != nil {
+				t.Fatal(err)
+			}
+			for _, body := range []string{`{"topic_generation":0}`, `{"topic_generation":2}`} {
+				request(http.MethodPost, path, "token", http.StatusConflict, body)
+			}
+			items, current := store.ListTopicTasks(TaskListOptions{TopicID: topic.ID})
+			if len(items) != 1 || items[0].ID != fresh.ID || current.Generation != 1 || current.LastLLMProfile != "" {
+				t.Fatalf("stale clear changed the current transcript or saved profile: %+v, %+v", items, current)
+			}
+		}
+		request(http.MethodPost, path, "token", http.StatusOK, fmt.Sprintf(`{"topic_generation":%d}`, i-1))
 		rec := request(http.MethodGet, "/tasks?topic_id="+topic.ID, "token", http.StatusOK)
 		var page struct {
 			Items      []TaskInfo `json:"items"`
@@ -261,6 +284,59 @@ func TestClearTopicRouteRefusalsAndEmptyTranscript(t *testing.T) {
 			detail.TopicGeneration != 0 || detail.CurrentTopicGeneration != i {
 			t.Fatalf("retained task detail = %+v, %v", detail, err)
 		}
+	}
+}
+
+func TestClearTopicSerializesRequestsAcrossStores(t *testing.T) {
+	root := t.TempDir()
+	opts := ConsoleFileStoreOptions{RootDir: root, Persist: true, JournalDir: filepath.Join(root, "journal")}
+	open := func() *ConsoleFileStore {
+		t.Helper()
+		store, err := NewConsoleFileStore(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	first, second := open(), open()
+	topic, err := first.CreateNamedTopic("Shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	result := make(chan error, 2)
+	for _, store := range []*ConsoleFileStore{first, second} {
+		go func() {
+			<-start
+			_, err := store.ClearTopic(topic.ID, 0)
+			result <- err
+		}()
+	}
+	close(start)
+	a, b := <-result, <-result
+	if !(a == nil && errors.Is(b, ErrTopicGenerationChanged)) && !(b == nil && errors.Is(a, ErrTopicGenerationChanged)) {
+		t.Fatalf("racing clears = %v and %v, want one success and one conflict", a, b)
+	}
+
+	// A stale clear must not append recovery events, even if refreshing discovers a dead session.
+	session, release, err := first.AcquireChatSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := TaskInfo{ID: "fresh", TopicID: topic.ID, Status: TaskRunning, LLMProfile: "fresh-model"}
+	err = first.AdmitTask(&fresh, TaskTrigger{Source: "chat", Ref: session}, "")
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := first.projectionCursor
+	if _, err := second.ClearTopic(topic.ID, 0); !errors.Is(err, ErrTopicGenerationChanged) {
+		t.Fatalf("delayed clear = %v", err)
+	}
+	if second.projectionCursor != written || second.topics[topic.ID].Generation != 1 ||
+		second.topics[topic.ID].LastLLMProfile != "" || second.items[fresh.ID].Status != TaskRunning {
+		t.Fatalf("delayed clear changed journal, topic or task: cursor = %+v, topic = %+v, task = %+v",
+			second.projectionCursor, second.topics[topic.ID], second.items[fresh.ID])
 	}
 }
 
@@ -300,7 +376,7 @@ func TestClearTopicSavesLatestModelProfile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cleared, err := store.ClearTopic(topic.ID)
+			cleared, err := store.ClearTopic(topic.ID, topic.Generation)
 			if err != nil || cleared.LastLLMProfile != tc.want {
 				t.Fatalf("cleared profile = %q, want %q, err = %v", cleared.LastLLMProfile, tc.want, err)
 			}
@@ -331,7 +407,8 @@ func TestTopicHistoryProfileLooksPastNonModelPages(t *testing.T) {
 				}
 			}
 			add(TaskInfo{ID: "old", TopicID: topic.ID, Task: "Old model turn", LLMProfile: "old-model", CreatedAt: now, Status: TaskDone})
-			if _, err := store.ClearTopic(topic.ID); err != nil {
+			topic, err = store.ClearTopic(topic.ID, topic.Generation)
+			if err != nil {
 				t.Fatal(err)
 			}
 			add(TaskInfo{ID: "latest-model", TopicID: topic.ID, Task: "New model turn", LLMProfile: profile, CreatedAt: now.Add(time.Second), Status: TaskDone})
@@ -370,7 +447,7 @@ func TestTopicHistoryProfileLooksPastNonModelPages(t *testing.T) {
 			rejected.CreatedAt, rejected.Status = now.Add(3*time.Second), TaskRunning
 			add(rejected)
 			checkPage("new-rejection")
-			cleared, err := store.ClearTopic(topic.ID)
+			cleared, err := store.ClearTopic(topic.ID, topic.Generation)
 			if err != nil || cleared.LastLLMProfile != profile {
 				t.Fatalf("cleared history = %+v, profile = %q, err = %v", cleared, profile, err)
 			}
@@ -394,7 +471,7 @@ func TestClearTopicRoutesLateUpdatesToArchivedObserver(t *testing.T) {
 	if err := store.Upsert(TaskInfo{ID: "thread", TopicID: topic.ID, Status: TaskRunning}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ClearTopic(topic.ID); err != nil {
+	if _, err := store.ClearTopic(topic.ID, topic.Generation); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Update("thread", func(task *TaskInfo) { task.Status = TaskFailed }); err != nil {

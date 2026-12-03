@@ -189,7 +189,7 @@ type TaskTopicRoutes struct {
 	TaskReader   TaskReader
 	TopicReader  TopicReader
 	TopicDeleter TopicDeleter
-	ClearTopic   func(string) (TopicInfo, error)
+	ClearTopic   func(string, uint64) (TopicInfo, error)
 	// CreateTopic creates an empty topic, so a client can hold its ID before the first task;
 	// nil when the runtime creates topics only through task submission.
 	CreateTopic func(title string) (TopicInfo, error)

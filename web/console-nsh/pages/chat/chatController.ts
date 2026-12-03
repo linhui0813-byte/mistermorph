@@ -4144,7 +4144,11 @@ export function createChatController() {
     entryFocus.request(arrived, () => viewActive && untracked(creatingTopic) && !untracked(popupOpen) && !composer?.focused());
   }
 
-  const usesClearCommand = (text: string) => (text === "/clear" || text === "/reset") && untracked(consoleTopicsEnabled);
+  function usesClearCommand(text: string) {
+    // Match the runtime's command word, including its case and optional bot suffix.
+    const command = text.split(/[ \n\t@]/u, 1)[0].trim().toLowerCase();
+    return (command === "/clear" || command === "/reset") && untracked(consoleTopicsEnabled);
+  }
 
   async function submitClear(endpointRef: string, scope: string, draftText: string) {
     const topicID = untracked(consoleTopicsEnabled) && !untracked(creatingTopic) ? normalizeTopicID(untracked(selectedTopicID)) : "";
@@ -4156,8 +4160,18 @@ export function createChatController() {
     clearingScope = scope;
     err.set("");
     try {
-      const topic = await runtimeApiFetchForEndpoint(endpointRef, `/topics/${encodeURIComponent(topicID)}/clear`, { method: "POST" });
-      if (topic?.id !== topicID || !Number.isSafeInteger(topic.generation) || topic.generation <= 0) {
+      const generation = historyGenerations.get(scope);
+      if (generation === undefined) {
+        // Show the authoritative history and leave the command in the composer for a new send.
+        err.set(t("chat_clear_failed"));
+        await loadHistory({ preserveCurrent: true, keepError: true });
+        return false;
+      }
+      const topic = await runtimeApiFetchForEndpoint(endpointRef, `/topics/${encodeURIComponent(topicID)}/clear`, {
+        method: "POST",
+        body: { topic_generation: generation },
+      });
+      if (topic?.id !== topicID || !Number.isSafeInteger(topic.generation) || topic.generation !== generation + 1) {
         throw new Error(t("chat_clear_failed"));
       }
       const change = observeHistoryGeneration(endpointRef, topicID, topic.generation);
@@ -4170,7 +4184,10 @@ export function createChatController() {
       }
       return true;
     } catch (error) {
-      if (viewActive && scope === historyScope()) err.set(errorMessage(error, t("chat_clear_failed")));
+      if (viewActive && scope === historyScope()) {
+        err.set(errorMessage(error, t("chat_clear_failed")));
+        if ((error as { status?: number })?.status === 409) await refreshHistory({ reconnect: true });
+      }
       return false;
     } finally {
       clearingScope = "";
@@ -4402,8 +4419,9 @@ export function createChatController() {
           observeHistoryGeneration(endpointRef, topicID, currentHistory?.topic_generation);
           reconcileHistoryProfile(historyScope(), currentHistory);
           void loadHistory();
-        } else if (submitted?.topic_generation !== undefined || !requestBody.topic_id) {
-          observeHistoryGeneration(endpointRef, topicID, generation);
+        } else {
+          // The fallback zero used to track legacy replies is not an observed generation.
+          observeHistoryGeneration(endpointRef, topicID, submitted?.topic_generation);
         }
         if (String(requestBody.workspace_dir || "").trim()) {
           applyWorkspacePayload({ topic_id: topicID, workspace_dir: requestBody.workspace_dir, source: "attachment" });

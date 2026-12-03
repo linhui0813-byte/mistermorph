@@ -542,7 +542,7 @@ func TestClearWorkThreadUpdatesLinkedSoloCard(t *testing.T) {
 	}
 	thread := records[0]
 	var cleared daemonruntime.TopicInfo
-	h.client.ok("POST", "/topics/"+thread.TopicID+"/clear", nil, &cleared)
+	h.client.ok("POST", "/topics/"+thread.TopicID+"/clear", map[string]uint64{"topic_generation": 0}, &cleared)
 	h.client.wait(thread.TaskID, daemonruntime.TaskCanceled)
 	card := h.waitRecord(t, daemonruntime.SoloThreadCardID(thread.TaskID), daemonruntime.SoloThreadCanceled)
 	if cleared.Generation != 1 || card.FinishedAt == "" || len(h.rt.store.List(daemonruntime.TaskListOptions{TopicID: thread.TopicID})) != 0 {
@@ -580,7 +580,7 @@ func TestClearedWorkThreadPublishesOnlyTerminalStatusToSolo(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rt.store.ClearTopic(thread.ID); err != nil {
+			if _, err := rt.store.ClearTopic(thread.ID, thread.Generation); err != nil {
 				t.Fatal(err)
 			}
 			const archived = "archived work-thread reply"

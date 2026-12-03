@@ -494,11 +494,21 @@ func (routes *routeRegistration) registerTaskRoutes() {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			topic, err := opts.ClearTopic(id)
+			var req struct {
+				TopicGeneration *uint64 `json:"topic_generation"`
+			}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+			if err := dec.Decode(&req); err != nil || req.TopicGeneration == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+				http.Error(w, "topic_generation must be a non-negative integer", http.StatusBadRequest)
+				return
+			}
+			topic, err := opts.ClearTopic(id, *req.TopicGeneration)
 			if err != nil {
 				switch {
 				case errors.Is(err, ErrTopicNotFound):
 					http.NotFound(w, r)
+				case errors.Is(err, ErrTopicGenerationChanged):
+					http.Error(w, err.Error(), http.StatusConflict)
 				default:
 					status := http.StatusServiceUnavailable
 					if _, ok := badRequestMessage(err); ok {

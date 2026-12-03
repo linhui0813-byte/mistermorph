@@ -418,7 +418,7 @@ func TestConsoleEditMessageRoute(t *testing.T) {
 
 func TestConsoleEditReturnsItsAdmissionGenerationAfterClear(t *testing.T) {
 	f := newEditRuntimeFixture(t)
-	topic, err := f.rt.clearTopic(f.topicID)
+	topic, err := f.rt.clearTopic(f.topicID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestConsoleEditReturnsItsAdmissionGenerationAfterClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.rt.beforeConsoleInboundPublish = func() {
-		if _, err := f.rt.clearTopic(f.topicID); err != nil {
+		if _, err := f.rt.clearTopic(f.topicID, topic.Generation); err != nil {
 			t.Fatal(err)
 		}
 	}

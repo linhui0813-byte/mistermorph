@@ -341,7 +341,7 @@ func TestClearArchivesRacingTerminalSteerAndRejectsNewSteering(t *testing.T) {
 	if !racing.Queued {
 		t.Fatalf("pre-clear steer = %+v", racing)
 	}
-	if _, err := sess.sharedTopics.ClearTopic(old.TopicID); err != nil {
+	if _, err := sess.sharedTopics.ClearTopic(old.TopicID, 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, result := range []runtimecontrol.SteerResult{racing, {Reason: runtimecontrol.SteerRejectedFinishing}} {

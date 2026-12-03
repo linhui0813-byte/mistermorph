@@ -181,7 +181,7 @@ func TestRejectedConsoleSteerKeepsTopicModel(t *testing.T) {
 	if len(f.requests) != 0 {
 		t.Fatalf("rejected steer made %d model requests", len(f.requests))
 	}
-	cleared, err := f.rt.clearTopic(f.topicID)
+	cleared, err := f.rt.clearTopic(f.topicID, 0)
 	if err != nil || cleared.LastLLMProfile != "chosen" {
 		t.Fatalf("cleared topic = %+v, err = %v", cleared, err)
 	}

@@ -31,6 +31,19 @@ func (s *ConsoleFileStore) ChatOwnsTask(id string) (bool, error) {
 // processes. Refresh before reading so a local projection never skips another
 // writer's events when advancing its journal cursor.
 func (s *ConsoleFileStore) lockShared() (func(), error) {
+	unlock, err := s.lockSharedProjection()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.recoverSharedTasksLocked(); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// lockSharedProjection refreshes the projection without writing recovery events.
+func (s *ConsoleFileStore) lockSharedProjection() (func(), error) {
 	unlock, err := s.lockState()
 	if err != nil {
 		return nil, err
@@ -47,13 +60,19 @@ func (s *ConsoleFileStore) lockShared() (func(), error) {
 			s.orderedIDsByTopic = groupOrderedTaskIDsByTopic(s.orderedIDs, s.items)
 			s.orderedTopicIDs = rebuildOrderedTopicIDs(s.topics)
 		}
-		if err := s.recoverNonTerminalTasksLocked(time.Now().UTC(), true); err != nil {
-			s.projectionErr = err
-			unlock()
-			return nil, err
-		}
 	}
 	return unlock, nil
+}
+
+func (s *ConsoleFileStore) recoverSharedTasksLocked() error {
+	if !s.persist {
+		return nil
+	}
+	if err := s.recoverNonTerminalTasksLocked(time.Now().UTC(), true); err != nil {
+		s.projectionErr = err
+		return err
+	}
+	return nil
 }
 
 func (s *ConsoleFileStore) lockState() (func(), error) {

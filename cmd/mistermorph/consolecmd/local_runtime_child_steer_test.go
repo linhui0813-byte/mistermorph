@@ -98,7 +98,7 @@ func TestConsoleChildSteerRouteRejectsRecycledWorker(t *testing.T) {
 	}
 	old := openWorker(f.lease, "old-worker")
 	defer old.Finish()
-	topic, err := f.rt.clearTopic(f.topicID)
+	topic, err := f.rt.clearTopic(f.topicID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

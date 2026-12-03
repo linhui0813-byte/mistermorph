@@ -14,7 +14,7 @@ func TestCommandsRouteReturnsRuntimeCommandSuggestions(t *testing.T) {
 		Mode:      "console",
 		AuthToken: "token",
 		TaskTopic: TaskTopicRoutes{
-			ClearTopic: func(string) (TopicInfo, error) { return TopicInfo{}, nil },
+			ClearTopic: func(string, uint64) (TopicInfo, error) { return TopicInfo{}, nil },
 		},
 	})
 

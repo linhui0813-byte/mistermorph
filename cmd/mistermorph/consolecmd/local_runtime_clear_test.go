@@ -3,6 +3,7 @@ package consolecmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -160,7 +161,7 @@ func testConsoleModelSelectionSurvivesClearAndReplay(t *testing.T, setAfterReset
 	replay()
 	savedProfile := profile(0)
 	var cleared daemonruntime.TopicInfo
-	request(http.MethodPost, "/topics/"+f.topicID+"/clear", "", &cleared)
+	request(http.MethodPost, "/topics/"+f.topicID+"/clear", `{"topic_generation":0}`, &cleared)
 	if cleared.Generation != 1 || cleared.LastLLMProfile != savedProfile {
 		t.Fatalf("clear = %+v", cleared)
 	}
@@ -205,7 +206,7 @@ func TestDeleteClearedTopicRemovesAllGenerationSnapshots(t *testing.T) {
 		}
 	}
 	for _, generation := range []uint64{1, 2} {
-		if topic, err := rt.clearTopic(old.TopicID); err != nil || topic.Generation != generation {
+		if topic, err := rt.clearTopic(old.TopicID, generation-1); err != nil || topic.Generation != generation {
 			t.Fatalf("clear = %+v, err = %v", topic, err)
 		}
 	}
@@ -284,7 +285,7 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	}
 	defer lease.Finish()
 
-	topic, err := rt.clearTopic(old.TopicID)
+	topic, err := rt.clearTopic(old.TopicID, 0)
 	if err != nil || topic.Generation != 1 || topic.LastLLMProfile != "previous-profile" || lease.Context.Err() == nil {
 		t.Fatalf("clear = %+v, err = %v, old lease = %v", topic, err, lease.Context.Err())
 	}
@@ -322,6 +323,26 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	}
 	if submitted.TopicGeneration != job.TopicGeneration {
 		t.Errorf("submission generation = %d, want %d", submitted.TopicGeneration, job.TopicGeneration)
+	}
+	freshLease, err := rt.runControl.StartLease(ctx, time.Minute, runtimecontrol.ActiveRun{
+		Runtime: "console", ConversationKey: job.runKey(), TopicID: job.TopicID, TaskID: job.TaskID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.notificationHub = newConsoleNotificationHub()
+	notifications, unsubscribe := rt.notificationHub.Subscribe()
+	defer unsubscribe()
+	_, err = rt.clearTopic(old.TopicID, 0)
+	freshRunErr := freshLease.Context.Err()
+	freshLease.Finish()
+	if !errors.Is(err, daemonruntime.ErrTopicGenerationChanged) || freshRunErr != nil {
+		t.Fatalf("stale clear = %v, fresh run = %v", err, freshRunErr)
+	}
+	select {
+	case event := <-notifications:
+		t.Fatalf("stale clear published %+v", event)
+	default:
 	}
 	var request llm.Request
 	job.Generation.bundle.taskRuntime.ClientDecorator = func(llm.Client, llmutil.ResolvedRoute) llm.Client {
@@ -369,7 +390,7 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 
 func TestConsoleClearArchivesLateAgentLinkReply(t *testing.T) {
 	f := newConsoleSteerFixture(t)
-	topic, err := f.rt.clearTopic(f.topicID)
+	topic, err := f.rt.clearTopic(f.topicID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +481,7 @@ func TestConsoleClearNotifiesDirectAndProxiedClientsFromEitherSide(t *testing.T)
 		// One request goes directly to the runtime. The other takes the endpoint client
 		// used by the Console's authenticated proxy.
 		if generation == 1 {
-			req, err := http.NewRequest(http.MethodPost, runtimeURL+clearPath, nil)
+			req, err := http.NewRequest(http.MethodPost, runtimeURL+clearPath, strings.NewReader(`{"topic_generation":0}`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -474,7 +495,7 @@ func TestConsoleClearNotifiesDirectAndProxiedClientsFromEitherSide(t *testing.T)
 				t.Fatalf("direct clear status = %d", resp.StatusCode)
 			}
 		} else {
-			status, body, err := client.Proxy(context.Background(), http.MethodPost, clearPath, nil, "")
+			status, body, err := client.Proxy(context.Background(), http.MethodPost, clearPath, []byte(`{"topic_generation":1}`), "application/json")
 			if err != nil || status != http.StatusOK {
 				t.Fatalf("proxied clear = %d, %s, %v", status, body, err)
 			}

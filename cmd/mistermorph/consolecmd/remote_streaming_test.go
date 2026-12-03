@@ -97,7 +97,7 @@ func TestConsoleTaskStreamProxiesRemoteConsoleEndpoint(t *testing.T) {
 	if frame.TopicID != topic.ID || frame.CurrentTopicGeneration == nil || *frame.CurrentTopicGeneration != 0 {
 		t.Fatalf("live frame generation = %+v", frame)
 	}
-	if _, err := store.ClearTopic(topic.ID); err != nil {
+	if _, err := store.ClearTopic(topic.ID, topic.Generation); err != nil {
 		t.Fatal(err)
 	}
 	remoteRuntime.streamHub.PublishFinal(taskID, "archived reply")
