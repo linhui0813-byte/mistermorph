@@ -58,6 +58,8 @@ type RunOptions struct {
 	// CronMaxConcurrency is how many TODO items may run at once (default 8).
 	CronMaxConcurrency int
 	CronPath           string
+	// WeCom can supply the instance config path when the runtime owns it directly.
+	WeCom wecom.Channel
 	// TopicContextScope, when set, says where a run recorded under a topic keeps its context usage,
 	// for a runtime that shows it per topic.
 	TopicContextScope func(topicID string) topiccontext.Scope
@@ -323,9 +325,13 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 
 	if opts.CronEnabled {
 		cronPath := strings.TrimSpace(opts.CronPath)
-		configPath := wecom.ConfigPath(d.AgentSettingsReader)
-		if d.RuntimeConfigSource != nil {
-			configPath = d.RuntimeConfigSource.ConfigPath()
+		wecomChannel := opts.WeCom
+		if wecomChannel.ConfigPath == "" {
+			if d.RuntimeConfigSource != nil {
+				wecomChannel.ConfigPath = d.RuntimeConfigSource.ConfigPath()
+			} else {
+				wecomChannel.ConfigPath = wecom.ConfigPath(d.AgentSettingsReader)
+			}
 		}
 		systemTasks := []cronstore.Task{}
 		if !opts.DisableHeartbeat && opts.Interval > 0 {
@@ -350,7 +356,7 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 				Requests:    opts.CronRequests,
 				// The heartbeat runs in its own lane beside these.
 				MaxConcurrency: opts.CronMaxConcurrency,
-				WeCom:          wecom.Channel{ConfigPath: configPath},
+				WeCom:          wecomChannel,
 				Run: func(ctx context.Context, due cronstore.DueTask) error {
 					task := due.Task
 					if strings.TrimSpace(task.ID) == cronstore.HeartbeatTaskID {

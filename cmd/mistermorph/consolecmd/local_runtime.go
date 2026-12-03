@@ -28,6 +28,7 @@ import (
 	runtimecore "github.com/quailyquaily/mistermorph/internal/channelruntime/core"
 	"github.com/quailyquaily/mistermorph/internal/channelruntime/depsutil"
 	"github.com/quailyquaily/mistermorph/internal/channelruntime/taskruntime"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/wecom"
 	"github.com/quailyquaily/mistermorph/internal/chatcommands"
 	"github.com/quailyquaily/mistermorph/internal/chathistory"
 	"github.com/quailyquaily/mistermorph/internal/chatinfo"
@@ -165,6 +166,7 @@ type consoleLocalRuntime struct {
 	awarenessCronRequests chan awarenessloop.CronRequest
 	awarenessCancel       context.CancelFunc
 	awarenessDone         chan struct{}
+	wecomChannel          wecom.Channel
 	agentLinkStop         func()
 	workspaceStore        *workspace.Store
 	runtimePaths          runtimepaths.Paths
@@ -208,6 +210,7 @@ func newConsoleLocalRuntime(cfg serveConfig, reader *viper.Viper) (*consoleLocal
 	out := &consoleLocalRuntime{
 		inspectors:            inspectors,
 		managedRuntimeRunning: map[string]bool{},
+		wecomChannel:          wecom.Channel{ConfigPath: cfg.configPath},
 	}
 	out.consoleExecutionState = newConsoleExecutionState(out.expirePendingApproval, out.closePendingApproval)
 	out.consoleExecutionState.onDrop = out.handleDroppedTaskJob
@@ -3476,6 +3479,7 @@ func (r *consoleLocalRuntime) reloadAwarenessLoop() {
 			CronEnabled:        cronCfg.Enabled,
 			CronMaxConcurrency: cronCfg.MaxConcurrency,
 			CronPath:           generation.paths.CronPath,
+			WeCom:              r.wecomChannel,
 			TopicContextScope: func(topicID string) topiccontext.Scope {
 				return topiccontext.Scope{Runtime: "console", ConversationKey: buildConsoleConversationKey(topicID), TopicID: topicID}
 			},
