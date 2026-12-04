@@ -156,3 +156,7 @@ notes:
 - nsh check passed with rustc 1.99. The pinned nsh 0.8.0 needs rustc 1.97; rustc 1.94 cannot run it.
 - The Console suite finished: 227 files, 12 failed. The WeCom settings and Jobs tests passed. The 12 failures are in files this branch does not change, including chat, dialog, and phone-layout tests.
 - No live WeCom delivery, native keyring, or visual UI check. No installs.
+
+## factory · 2026-12-05 06:16
+
+Scheduled ship returned FT2 to review. The reviewed head `13db5fd3a75319329bbdf8980f5ab6d3147b3a30` merged cleanly into `master` at `79e6a298df270b901b8eb42b47613e1376c956a4`. Formatting and all nine affected Go package tests passed with Codex. The required release gate failed on macOS for both Codex and the manager retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file is identical on the merge and the base. The gate did not reach the full Go suite. The Console recheck stopped before the tests because the installed nsh could not resolve `nsh-extra` offline. No release tag was created and `master` was not pushed.
