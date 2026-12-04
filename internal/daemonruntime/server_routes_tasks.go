@@ -77,7 +77,7 @@ func (routes *routeRegistration) registerTaskRoutes() {
 			var topic TopicInfo
 			var currentProfile string
 			if console, ok := reader.(*ConsoleFileStore); ok && listOpts.TopicID != "" {
-				items, topic = console.listTopicTasks(listOpts, &currentProfile)
+				items, topic, currentProfile = console.readTopicHistory(listOpts)
 			} else {
 				items = reader.List(listOpts)
 			}

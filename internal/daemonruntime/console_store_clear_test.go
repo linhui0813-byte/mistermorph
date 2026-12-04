@@ -15,6 +15,7 @@ import (
 
 	"github.com/quailyquaily/mistermorph/internal/llmselect"
 	"github.com/quailyquaily/mistermorph/internal/llmutil"
+	"github.com/quailyquaily/mistermorph/internal/pagination"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 )
 
@@ -190,8 +191,7 @@ func TestClearedTopicRecoversLegacyResetProfile(t *testing.T) {
 				t.Fatal(err)
 			}
 			replayed := open()
-			var profile string
-			items, tp := replayed.listTopicTasks(TaskListOptions{TopicID: topic.ID}, &profile)
+			items, tp, profile := replayed.readTopicHistory(TaskListOptions{TopicID: topic.ID})
 			want := llmutil.RouteProfileDefault
 			if inheritedTurn {
 				want = ""
@@ -352,7 +352,7 @@ func TestClearTopicPreservesInterruptedTaskInOtherTopic(t *testing.T) {
 		}
 		return store
 	}
-	chat, console := open(), open()
+	chat, console, history := open(), open(), open()
 	selected, err := chat.CreateNamedTopic("Selected")
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +362,8 @@ func TestClearTopicPreservesInterruptedTaskInOtherTopic(t *testing.T) {
 		t.Fatal(err)
 	}
 	const selectedTaskID = "selected-turn"
-	if err := chat.Upsert(TaskInfo{ID: selectedTaskID, TopicID: selected.ID, Status: TaskRunning}); err != nil {
+	const selectedProfile = "studio-model"
+	if err := chat.Upsert(TaskInfo{ID: selectedTaskID, TopicID: selected.ID, Status: TaskRunning, LLMProfile: selectedProfile}); err != nil {
 		t.Fatal(err)
 	}
 	session, release, err := chat.AcquireChatSession(context.Background())
@@ -407,6 +408,32 @@ func TestClearTopicPreservesInterruptedTaskInOtherTopic(t *testing.T) {
 	if archived := replayed.items[selectedTaskID]; archived.Status != TaskCanceled || archived.TopicGeneration != selected.Generation {
 		t.Errorf("retained task = %+v, want canceled in generation %d", archived, selected.Generation)
 	}
+
+	// The Console refreshes the first history page after clear. The history store
+	// was opened before the clear, so this page must also reflect journal replay.
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, RoutesOptions{Mode: "console", AuthToken: "token", TaskTopic: TaskTopicRoutes{TaskReader: history}})
+	req := httptest.NewRequest(http.MethodGet, "/tasks?limit=100&topic_id="+selected.ID, nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("history status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body)
+	}
+	var page struct {
+		pagination.Page[TaskInfo]
+		Generation     uint64 `json:"topic_generation"`
+		LastProfile    string `json:"last_llm_profile"`
+		CurrentProfile string `json:"current_llm_profile"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Items == nil || len(page.Items) != 0 || page.Limit != 100 || page.HasNext || page.NextCursor != "" ||
+		page.Generation != selected.Generation+1 || page.LastProfile != selectedProfile || page.CurrentProfile != selectedProfile {
+		t.Errorf("unexpected post-clear history page: %s", rec.Body)
+	}
+	assertOtherTaskUnchanged("after the Console refreshed history", open())
 }
 
 func TestClearTopicSavesLatestModelProfile(t *testing.T) {

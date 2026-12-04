@@ -720,10 +720,17 @@ func (s *ConsoleFileStore) List(opts TaskListOptions) []TaskInfo {
 
 // ListTopicTasks reads a transcript page and its generation under the same lock.
 func (s *ConsoleFileStore) ListTopicTasks(opts TaskListOptions) ([]TaskInfo, TopicInfo) {
-	return s.listTopicTasks(opts, nil)
+	return s.listTopicTasks(opts, nil, s.lockShared)
 }
 
-func (s *ConsoleFileStore) listTopicTasks(opts TaskListOptions, currentProfile *string) ([]TaskInfo, TopicInfo) {
+// readTopicHistory reads the page, generation, and profile together without recovering tasks.
+func (s *ConsoleFileStore) readTopicHistory(opts TaskListOptions) ([]TaskInfo, TopicInfo, string) {
+	var currentProfile string
+	items, topic := s.listTopicTasks(opts, &currentProfile, s.lockSharedProjection)
+	return items, topic, currentProfile
+}
+
+func (s *ConsoleFileStore) listTopicTasks(opts TaskListOptions, currentProfile *string, lock func() (func(), error)) ([]TaskInfo, TopicInfo) {
 	if s == nil {
 		return nil, TopicInfo{}
 	}
@@ -739,7 +746,7 @@ func (s *ConsoleFileStore) listTopicTasks(opts TaskListOptions, currentProfile *
 
 	cursor, cursorOK := pagination.ParseKeysetCursor(opts.Cursor)
 	useCursor := cursorOK && strings.TrimSpace(opts.Cursor) != ""
-	unlock, err := s.lockShared()
+	unlock, err := lock()
 	if err != nil {
 		return nil, TopicInfo{}
 	}
