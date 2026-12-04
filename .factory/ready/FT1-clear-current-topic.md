@@ -421,3 +421,14 @@ The extended `TestClearTopicPreservesInterruptedTaskInOtherTopic` failed on `ce6
 The required gate stopped after retry and manager verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`, the known warning on unchanged base. A separate `go test ./...` passed 172 packages and failed only the three known macOS installer subtests. No web source changed; the Console suite and physical clients were not checked in this round. No installs or manifest changes.
 
 Moved from `new/` to `review/` for independent review. Not merged or deployed.
+
+## factory · review · 2026-12-04 22:53
+head: 233e6f2a00604dcb6eb4e2d9a7409d769d804b4f
+verdict: pass
+notes:
+- The round-5 P1 is fixed. A topic-scoped GET /tasks reads the page, generation and saved model without recovering other tasks. The Console's history refresh after /clear no longer cancels an interrupted task in another topic or erases its recorded output. The extended isolation test covers that history request.
+- Clearing a linked work thread still leaves the Solo card and transcript unchanged, including late updates.
+- [P2] internal/daemonruntime/server_routes_tasks.go:804: GET /topics/activity still lists through List, which recovers dead chat sessions. The open chat page polls this every 5 seconds, so an interrupted task in another topic can still be canceled while the Console is open, with or without /clear. Read activity without recovery if that task must survive an open Console.
+- [P2] cmd/mistermorph/consolecmd/streaming.go:747: each streamed frame still calls GetTopic, which takes the shared store lock and can scan retained tasks for recovery. Use a generation lookup that preserves clear ordering without running recovery on every frame.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. go test ./... passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file matches origin/master.
+- nsh check was not required: this commit changes no Console sources. The full Console suite was not run. No physical tablet or installed desktop app was checked. No installs.
