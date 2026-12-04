@@ -1,5 +1,5 @@
 // The overview of every agent this console reaches (the Vue console's OverviewView): the console
-// itself on top, its agents below, each joined to it by a line drawn in like a pen plotter, with
+// or its primary agent on top, the other agents below, each joined by a line drawn in like a pen plotter, with
 // traffic running along the lines of the online ones. Each online agent has a small datasheet:
 // model, running channels, cost, requests, tokens, uptime and the prompt-cache hit rate. Addresses
 // are masked until the eye button shows them (remembered). Pressing an online agent opens its chat;
@@ -94,7 +94,7 @@ const QUAD_CORNER = 1.6232;
 
 export interface EndpointRow {
   endpoint_ref: string;
-  local: boolean;
+  primary: boolean;
   title: string;
   maskTitle: boolean;
   maskDetail: boolean;
@@ -106,9 +106,13 @@ export interface EndpointRow {
   route?: string;
 }
 
-/** The rows as the overview lists them: the console first, then online, checking, offline, by name. */
+/** Put the first configured agent at the top when the console hides its built-in agent. */
 export function overviewRows(items: unknown[]): EndpointRow[] {
-  return (visibleEndpoints(items, { includeHidden: true }) as Record<string, any>[])
+  const endpoints = visibleEndpoints(items, { includeHidden: true }) as Record<string, any>[];
+  const local = endpoints.find(isConsoleLocalEndpoint);
+  const primary = local?.hidden === true ? endpoints.find((item) => item.hidden !== true) ?? local : local;
+  return endpoints
+    .filter((item) => item === primary || item.hidden !== true)
     .map((item) => {
       const display = endpointDisplayItem(item, t);
       const connected = toBool(item.connected, false);
@@ -118,7 +122,7 @@ export function overviewRows(items: unknown[]): EndpointRow[] {
       const hasAddress = !local && Boolean(String(item.url || "").trim());
       return {
         endpoint_ref: String(item.endpoint_ref),
-        local,
+        primary: item === primary,
         title: item.hidden === true ? t("overview_current_console") : name || display.title,
         maskTitle: hasAddress && !name,
         maskDetail: hasAddress,
@@ -136,7 +140,7 @@ export function overviewRows(items: unknown[]): EndpointRow[] {
     })
     .sort(
       (left, right) =>
-        Number(right.local) - Number(left.local) ||
+        Number(right.primary) - Number(left.primary) ||
         Number(right.connected) - Number(left.connected) ||
         Number(right.pending) - Number(left.pending) ||
         left.title.localeCompare(right.title, undefined, { numeric: true, sensitivity: "base" }),
@@ -160,7 +164,7 @@ export interface Connection extends Target {
 }
 
 /**
- * The lines from the console's portrait to the others: the first row branches from a bar halfway
+ * The lines from the top portrait to the others: the first row branches from a bar halfway
  * down; later rows from an outer rail, clear of earlier profile images and labels. The lengths are exact
  * for the straight runs and the quadratic corners, for drawing them in.
  */
@@ -272,7 +276,7 @@ export function OverviewPage() {
   usePageError(() => err());
 
   const endpointRows = computed(() => overviewRows(endpointState.items));
-  const controller = () => endpointRows().find((item) => item.local) || null;
+  const controller = () => endpointState.items.find(isConsoleLocalEndpoint);
   const controllerSettingsLocation = () => {
     const local = controller();
     return local ? locationOf(endpointRoutePath(local.endpoint_ref, "/settings/console"), { add: "agent" }) : "";
@@ -388,18 +392,18 @@ export function OverviewPage() {
     if (disposed) return;
     const seq = ++measureSeq;
     const rows = untracked(endpointRows);
-    const local = rows.find((item) => item.local);
-    const controllerPortrait = local ? portraits.get(local.endpoint_ref) : undefined;
+    const primary = rows.find((item) => item.primary);
+    const primaryPortrait = primary ? portraits.get(primary.endpoint_ref) : undefined;
     const map = mapRef ? await mapRef.measure() : null;
-    if (!map || !local || !controllerPortrait) {
+    if (!map || !primaryPortrait) {
       if (seq === measureSeq) connections.set([]);
       return;
     }
     const others: { endpoint_ref: string; connected: boolean; pending: boolean; add: boolean }[] = [
-      ...rows.filter((item) => !item.local).map((item) => ({ ...item, add: false })),
+      ...rows.filter((item) => !item.primary).map((item) => ({ ...item, add: false })),
       { endpoint_ref: ADD_KEY, connected: false, pending: false, add: true },
     ];
-    const source = await controllerPortrait.measure();
+    const source = await primaryPortrait.measure();
     const measured = await Promise.all(others.map((item) => portraits.get(item.endpoint_ref)?.measure() ?? null));
     if (seq !== measureSeq || !source || disposed) return;
     const origin = map.pagePosition;
@@ -434,7 +438,7 @@ export function OverviewPage() {
     setTimeout(() => void updateConnections(), 0);
   }
 
-  // Readouts arrive after the first layout and can move the console's portrait.
+  // Readouts arrive after the first layout and can move the top portrait.
   effect(() => {
     void endpointRows();
     void readouts();
@@ -630,7 +634,7 @@ export function OverviewPage() {
           class={`text-center text-base text-(--text-base) font-semibold ${props.row.connected || props.row.pending ? "text-foreground" : "text-subtle"}`}
         />
         <If when={props.row.detail}>
-          <Private masked={detailMasked()} text={props.row.detail} class={`text-center text-xs text-(--text-xs) ${props.row.local ? "text-primary" : "text-subtle"}`} />
+          <Private masked={detailMasked()} text={props.row.detail} class={`text-center text-xs text-(--text-xs) ${props.row.primary ? "text-primary" : "text-subtle"}`} />
         </If>
       </View>
     );
@@ -777,11 +781,11 @@ export function OverviewPage() {
         onMouseEnter={() => hovered.set(props.row.endpoint_ref)}
         onMouseLeave={() => hovered.set("")}
         testID={`overview-node-${props.row.endpoint_ref}`}
-        class={`items-center gap-4 ${CARD_CORNERS} px-2 py-4 ${props.row.local ? "flex-col-reverse" : ""} ${props.row.connected ? "group" : ""}`}
+        class={`items-center gap-4 ${CARD_CORNERS} px-2 py-4 ${props.row.primary ? "flex-col-reverse" : ""} ${props.row.connected ? "group" : ""}`}
         style={{ cursor: props.row.connected ? "pointer" : "default" }}
       >
         <If
-          when={props.row.local}
+          when={props.row.primary}
           else={
             // Vue's outline: 2px, 5px clear of the profile image, taking no room (hence the negative margin).
             <View
@@ -793,7 +797,7 @@ export function OverviewPage() {
             </View>
           }
         >
-          {/* The console: a pale ring 5px clear of the profile image and an accent ring 9px out. */}
+          {/* The top node: a pale ring 5px clear of the profile image and an accent ring 9px out. */}
           <View class="-m-2.25 rounded-full border border-primary p-0.5">
             <View class="rounded-full border border-primary/35 p-1.25">
               <Portrait row={props.row} size={80} />
@@ -832,12 +836,12 @@ export function OverviewPage() {
   /** A node's and a readout's width, with the text in it. */
   const nodeStyle = () => ({ width: 208 * Math.max(1, textScale()), maxWidth: stacked() ? ("100%" as const) : ("45%" as const) });
 
-  /** A node, with its readout below it, or beside it for the console. */
+  /** A node, with its readout below it, or beside it for the top node. */
   function Node(props: { row: EndpointRow; index: number }) {
     const entrance = nodeEntrance(untracked(() => props.index));
     return (
       <If
-        when={props.row.local}
+        when={props.row.primary}
         else={
           <View
             style={{ ...entrance(), ...nodeStyle() }}
