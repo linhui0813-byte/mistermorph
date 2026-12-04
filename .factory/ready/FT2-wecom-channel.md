@@ -125,3 +125,16 @@ notes:
 ## factory · 2026-12-04 17:22
 
 Scheduled ship returned FT2 to review. The item merged cleanly into `master` at base head `e8606512f1cd2236b9c5577534e72e88c247bff7`. Formatting and all nine affected Go package tests passed with Codex. The required gate stopped at `go vet ./...` on macOS: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The manager reproduced the failure on the merge, and Codex reproduced it on unmodified `master` with the flagged file unchanged. The gate did not reach the full Go test suite. No release tag or `master` push.
+
+## factory · review · 2026-12-05 00:34
+head: 13db5fd3a75319329bbdf8980f5ab6d3147b3a30
+verdict: pass
+notes:
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a WeCom save returns the revision of the YAML written, not the document the settings database renders back. The next replace or remove can fail with 409 until settings reload.
+- [P2] cmd/mistermorph/consolecmd/serve.go:770: the poller records settings before a reload succeeds. After a transient failure, saving the same settings again skips the reload.
+- [P2] internal/channelruntime/awareness/cron.go:460: a completed job holds its scheduler worker while WeCom responds.
+- Ship sent the previous head back because go vet stops at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer. That file matches origin/master. Not an FT2 finding. origin/master did not merge cleanly: ChannelsSection.tsx conflicted. Merged it, kept the WeCom tile and the three-column phone grid, and restored master's iOS workflow, which the first merge had dropped. Reviewed head 13db5fd3.
+- The earlier P1s still hold: a webhook-only save does not restart the runtime, a missing keyring entry is re-read once before the first POST, and Console Local passes the instance config path so an opted-in job delivers through that runtime.
+- gofmt passed. go vet stopped at the base warning above. A separate go test ./... on the merge head failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file matches origin/master. The WeCom packages passed. The full suite was not rerun after the one-file workflow restore.
+- nsh check passed. The Channels grid tests passed, 22 of them, and the WeCom settings tests passed. The full Console suite was not finished. Chat and dialog failures in it reproduced on origin/master.
+- No live WeCom delivery, native keyring, or visual UI check. No installs.
