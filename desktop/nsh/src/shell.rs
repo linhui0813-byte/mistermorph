@@ -101,6 +101,8 @@ pub fn open(cx: &mut App, desktop: Arc<Desktop>, bundle: Bundle, assets: Option<
         asset_base: assets.map(AssetBase::Directory),
         data_dir: crate::paths::nsh_data_dir(),
         limits: vm_limits(),
+        // Mount the Console in the shell's window.
+        inline_root: true,
         ..Default::default()
     };
     let window_options = gpui::WindowOptions {
