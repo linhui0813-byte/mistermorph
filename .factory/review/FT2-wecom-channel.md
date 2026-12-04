@@ -138,3 +138,8 @@ notes:
 - gofmt passed. go vet stopped at the base warning above. A separate go test ./... on the merge head failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file matches origin/master. The WeCom packages passed. The full suite was not rerun after the one-file workflow restore.
 - nsh check passed. The Channels grid tests passed, 22 of them, and the WeCom settings tests passed. The full Console suite was not finished. Chat and dialog failures in it reproduced on origin/master.
 - No live WeCom delivery, native keyring, or visual UI check. No installs.
+
+
+## factory · 2026-12-05 01:18
+
+Scheduled ship returned FT2 to review. Reviewed head `13db5fd3a75319329bbdf8980f5ab6d3147b3a30` merged cleanly into `master` at base head `79e6a298df270b901b8eb42b47613e1376c956a4` (local merge `5a8cb71423c52cdc1b55dacbade0977eaa8fd553`). Formatting and all nine affected Go package suites passed with Codex. The required gate failed for Codex and on the manager retry at `go vet ./...` on macOS: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The flagged file is identical on base and in the merge. The gate did not reach `go test ./...`. The local Console recheck stopped before assertions because the `nsh-extra` build could not resolve conflicting `wasm-bindgen` versions. No release tag was created and `master` was not pushed.
