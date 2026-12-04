@@ -7,9 +7,9 @@ use std::{
 };
 
 pub const APP_ID: &str = "io.github.linhui0813byte.morphhui.work";
-pub const NAME: &str = "MorphHui Work";
+pub const NAME: &str = "MorphHui";
 pub const UPDATE_DISABLED: &str =
-    "MorphHui Work uses owner-installed updates, not the upstream updater.";
+    "MorphHui uses owner-installed updates, not the upstream updater.";
 
 pub fn bundled_backend(exe: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;

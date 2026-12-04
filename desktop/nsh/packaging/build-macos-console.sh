@@ -26,7 +26,7 @@ expected=$("${NODE:-node}" -p 'JSON.parse(require("fs").readFileSync(process.arg
 [[ -f ${archive[0]} && "sha256-$(shasum -a 256 "${archive[0]}" | cut -d' ' -f1)" == "$expected" ]] || { echo 'Missing locked nsh-extra crate in local Cargo cache' >&2; exit 1; }
 tar -xzf "${archive[0]}" -C "$module" --strip-components 1
 # Lock the staged app identity too; the capability list (including native Speech) is unchanged.
-"${NODE:-node}" -e 'const fs=require("fs"), f=process.argv[1], app=JSON.parse(fs.readFileSync(f)); app.name="MorphHui Work"; app.id="io.github.linhui0813byte.morphhui.work"; fs.writeFileSync(f,JSON.stringify(app));' "$app/nsh.json"
+"${NODE:-node}" -e 'const fs=require("fs"), f=process.argv[1], app=JSON.parse(fs.readFileSync(f)); app.name="MorphHui"; app.id="io.github.linhui0813byte.morphhui.work"; fs.writeFileSync(f,JSON.stringify(app));' "$app/nsh.json"
 # nsh generates a workspace for all supported hosts even though this command only
 # needs its declaration probe. Resolve just that probe against the shell lockfile;
 # do not fetch dependencies for unrelated platforms during a Mac rehearsal.

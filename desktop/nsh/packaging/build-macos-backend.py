@@ -17,7 +17,7 @@ changes = {
     'internal/secref/os_store_darwin.go': [('label := "MisterMorph"', 'label := "MorphHui"')],
     'internal/updatecheck/updatecheck.go': [
         ('return ManifestURL(DefaultBaseURL, channel), nil',
-         'return "", fmt.Errorf("MorphHui Work: manual updates only (%s)", channel)'),
+         'return "", fmt.Errorf("MorphHui: manual updates only (%s)", channel)'),
     ],
 }
 with tempfile.TemporaryDirectory(prefix='morphhui-go-') as tmp:
