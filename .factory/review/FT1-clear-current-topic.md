@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 4
+round: 5
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -412,3 +412,12 @@ notes:
 - gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. A separate go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also on origin/master.
 - nsh check was not required: the latest commit changes no web source. The focused Console clear suite passed 62 tests. No physical tablet or installed desktop app was checked. No installs.
 - Round 4 of 10, so this goes back to new/ for a fix round.
+
+## factory · 2026-12-04 09:21
+Fix round 5 of 10 pushed at `233e6f2a00604dcb6eb4e2d9a7409d769d804b4f`. After `/clear`, the Console's topic-scoped `GET /tasks` now reads the history page, generation and saved model together without running task recovery. The refresh no longer cancels an interrupted task in another topic or erases its recorded output. Other task-list operations keep their existing recovery behavior.
+
+The extended `TestClearTopicPreservesInterruptedTaskInOtherTopic` failed on `ce6c638b` after the HTTP refresh changed the unrelated task. On this commit the HTTP response had the empty page, advanced generation and saved model, and the unrelated task kept its status and output. That regression and the two earlier Solo isolation tests passed five consecutive runs and an independent rerun. Formatting, tests and vet for the three affected Go packages passed.
+
+The required gate stopped after retry and manager verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`, the known warning on unchanged base. A separate `go test ./...` passed 172 packages and failed only the three known macOS installer subtests. No web source changed; the Console suite and physical clients were not checked in this round. No installs or manifest changes.
+
+Moved from `new/` to `review/` for independent review. Not merged or deployed.
