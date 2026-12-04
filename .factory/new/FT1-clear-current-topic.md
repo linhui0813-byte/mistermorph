@@ -400,3 +400,15 @@ Three regression tests failed on the previous implementation (`ec696901`), then 
 - `TestClearTopicPreservesInterruptedTaskInOtherTopic`: before, the unrelated running task was marked canceled and lost its recorded output; after, its status and output survive both clear and cancellation of the archived run.
 
 Formatting, CLI build, and tests and vet for the three affected Go packages passed. The required gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` after a retry. That file matches `origin/master`. The chained full Go suite did not run. No web source changed; physical clients were not tested. No installs. Moved from `new/` to `review/`; not merged or shipped.
+
+## factory · review · 2026-12-04 08:57
+head: ce6c638b51dd50a8ecd6544b3e8a9a440f328b9c
+verdict: fix
+fix:
+- [P1] internal/daemonruntime/console_store.go:742: After `/clear`, the Console reloads the topic with GET /tasks. That read still runs store-wide recovery, so an interrupted task in another topic is canceled and its recorded output is erased. Read that refresh without recovery. Extend the isolation test through the history request the Console sends after clear.
+notes:
+- The two previous P1s are fixed on this head. Clearing a linked work thread leaves the Solo card and transcript unchanged, including late updates and restart reconciliation. Clear itself, and the archived run's cancellation, no longer recover other topics.
+- The owner gate holds for the three new tests: they failed on ec696901 and passed on this head.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. A separate go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, also on origin/master.
+- nsh check was not required: the latest commit changes no web source. The focused Console clear suite passed 62 tests. No physical tablet or installed desktop app was checked. No installs.
+- Round 4 of 10, so this goes back to new/ for a fix round.
