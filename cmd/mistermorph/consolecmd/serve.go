@@ -47,6 +47,7 @@ type serveConfig struct {
 	basePath         string
 	staticDir        string
 	staticFS         fs.FS
+	hideLocalAgent   bool
 	inspectPrompt    bool
 	inspectRequest   bool
 	sessionTTL       time.Duration
@@ -244,6 +245,7 @@ func loadServeConfig(cmd *cobra.Command, version ...string) (serveConfig, error)
 		basePath:         basePath,
 		staticDir:        staticDir,
 		staticFS:         consoleStaticFS,
+		hideLocalAgent:   viper.GetBool("console.hide_local_agent"),
 		inspectPrompt:    inspectPrompt,
 		inspectRequest:   inspectRequest,
 		sessionTTL:       sessionTTL,
@@ -975,6 +977,7 @@ func (s *server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 		ProfileImageURL   string
 		InstanceID        string
 		HealthPending     bool
+		Hidden            bool
 	}
 
 	s.ensureEndpointStates()
@@ -993,6 +996,7 @@ func (s *server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 			ProfileImageURL: state.ProfileImageURL,
 			InstanceID:      state.Health.InstanceID,
 			HealthPending:   !state.HealthReady,
+			Hidden:          s.cfg.hideLocalAgent && ep.Ref == consoleLocalEndpointRef && len(s.endpoints) > 1,
 		}
 	}
 	s.endpointStateMu.RUnlock()
@@ -1011,6 +1015,7 @@ func (s *server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 			"profile_image_url":   item.ProfileImageURL,
 			"instance_id":         item.InstanceID,
 			"health_pending":      item.HealthPending,
+			"hidden":              item.Hidden,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

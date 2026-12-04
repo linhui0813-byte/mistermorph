@@ -676,3 +676,38 @@ func TestHandleAttachmentSelectsOwningEndpoint(t *testing.T) {
 		t.Fatal("attachment request went to the wrong endpoint")
 	}
 }
+
+func TestHandleEndpointsHidesLocalAgentOnlyWhenRemotesAreConfigured(t *testing.T) {
+	s := &server{
+		cfg: serveConfig{hideLocalAgent: true},
+		endpoints: []runtimeEndpoint{
+			{Ref: consoleLocalEndpointRef},
+			{Ref: "ep_caesar"},
+			{Ref: "ep_antony"},
+		},
+	}
+	check := func(want ...bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.handleEndpoints(rec, httptest.NewRequest(http.MethodGet, "/api/endpoints", nil))
+		var body struct {
+			Items []struct {
+				Hidden bool `json:"hidden"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Items) != len(want) {
+			t.Fatalf("got %d endpoints, want %d", len(body.Items), len(want))
+		}
+		for i, hidden := range want {
+			if body.Items[i].Hidden != hidden {
+				t.Fatalf("endpoint %d hidden = %t, want %t", i, body.Items[i].Hidden, hidden)
+			}
+		}
+	}
+	check(true, false, false)
+	s.endpoints = s.endpoints[:1]
+	check(false)
+}

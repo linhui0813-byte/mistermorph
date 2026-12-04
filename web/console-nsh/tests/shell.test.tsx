@@ -313,3 +313,22 @@ test("an HTTPS page to a loopback runtime shows no banner", async () => {
   expect(app.shows("id:insecure-banner")).toBe(false);
   expect(LOCAL_REF).toBe("ep_console_local");
 });
+
+test("a hidden local agent is skipped in the switcher and old chat links open the connected agent", async () => {
+  const { app } = await openConsole({
+    location: "/e/default/chat",
+    endpoints: [
+      { ...localEndpoint(), agent_name: "Caesar", hidden: true },
+      { ...REMOTE, agent_name: "Caesar" },
+      { ...THIRD, agent_name: "Antony" },
+    ],
+  });
+  await app.waitUntil(() => lastLocation(app) === "/e/ep_remote/chat");
+  await app.press("id:agent-switcher-trigger");
+  await app.waitFor("id:agent-switcher-list");
+  expect(app.shows("id:agent-switcher-option-ep_console_local")).toBe(false);
+  expect(app.shows("id:agent-switcher-option-ep_remote")).toBe(true);
+  expect(app.shows("id:agent-switcher-option-ep_third")).toBe(true);
+  await app.press("id:agent-switcher-option-ep_third");
+  await app.waitUntil(() => lastLocation(app) === "/e/ep_third/chat");
+});

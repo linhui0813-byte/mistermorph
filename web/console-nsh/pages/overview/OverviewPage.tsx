@@ -108,7 +108,7 @@ export interface EndpointRow {
 
 /** The rows as the overview lists them: the console first, then online, checking, offline, by name. */
 export function overviewRows(items: unknown[]): EndpointRow[] {
-  return (visibleEndpoints(items) as Record<string, any>[])
+  return (visibleEndpoints(items, { includeHidden: true }) as Record<string, any>[])
     .map((item) => {
       const display = endpointDisplayItem(item, t);
       const connected = toBool(item.connected, false);
@@ -119,17 +119,19 @@ export function overviewRows(items: unknown[]): EndpointRow[] {
       return {
         endpoint_ref: String(item.endpoint_ref),
         local,
-        title: name || display.title,
+        title: item.hidden === true ? t("overview_current_console") : name || display.title,
         maskTitle: hasAddress && !name,
         maskDetail: hasAddress,
         detail: local ? t("overview_current_console") : display.meta,
-        profile_image_url: String(item.profile_image_url || "").trim(),
+        profile_image_url: item.hidden === true ? "" : String(item.profile_image_url || "").trim(),
         connected,
         pending,
         statusLabel: t(
           pending ? "overview_status_checking" : connected ? "endpoint_switcher_online" : "endpoint_switcher_offline",
         ),
-        route: connected ? endpointRoutePath(item.endpoint_ref, "/chat") : undefined,
+        route: connected
+          ? endpointRoutePath(item.endpoint_ref, item.hidden === true ? "/settings/console" : "/chat")
+          : undefined,
       };
     })
     .sort(

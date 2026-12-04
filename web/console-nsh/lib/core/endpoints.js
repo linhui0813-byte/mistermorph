@@ -22,7 +22,7 @@ function isEndpointSelectable(item) {
 function visibleEndpoints(items, options = {}) {
   const connectedOnly = Boolean(options.connectedOnly);
   const rows = Array.isArray(items)
-    ? items.filter((item) => normalizeEndpointRef(item?.endpoint_ref))
+    ? items.filter((item) => normalizeEndpointRef(item?.endpoint_ref) && (options.includeHidden || item.hidden !== true))
     : [];
   let visibleRows = rows;
   if (connectedOnly) {
@@ -31,15 +31,13 @@ function visibleEndpoints(items, options = {}) {
   return visibleRows;
 }
 
-// Where the Console opens at "/": the Console's own endpoint (its chat), however many other
-// endpoints there are, when it is there and selectable (connected, or its health check pending).
-// Null otherwise, and "/" goes on to the overview.
+// The built-in agent owns the root entry unless the Console explicitly hides it.
 function rootEntryEndpoint(items) {
-  const endpoint = visibleEndpoints(items).find(isConsoleLocalEndpoint);
-  if (!endpoint || !isEndpointSelectable(endpoint)) {
-    return null;
+  const local = visibleEndpoints(items, { includeHidden: true }).find(isConsoleLocalEndpoint);
+  if (local?.hidden === true) {
+    return visibleEndpoints(items).find(isEndpointSelectable) || null;
   }
-  return endpoint;
+  return isEndpointSelectable(local) ? local : null;
 }
 
 function endpointChannelLabel(mode, t) {
