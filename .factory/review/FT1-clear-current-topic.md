@@ -455,3 +455,11 @@ notes:
 - gofmt passed. `go vet ./...` stopped at the base warning above. A separate `go test ./...` failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. Those subtests also failed on `origin/master`.
 - nsh check passed with pinned nsh 0.8.0. All 62 focused `/clear` tests and 9 profile tests passed. The Console script ran 228 native files; its nine failing native files and the color-token check also failed on `origin/master`.
 - No physical tablet or installed desktop app was checked. No unpinned installs.
+
+## factory · 2026-12-05 05:13
+
+Scheduled ship merged reviewed head `29e7765a82a85859d01f8538f274a7f627a3edab` cleanly into a temporary worktree at `master` base `79e6a298df270b901b8eb42b47613e1376c956a4` (local merge `16f2f1f856fbf0aed0cd7c79871b5d0fd4ff0a09`). Formatting passed, but the configured gate stopped at `go vet ./...` on macOS:
+
+`internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
+
+The same gate failed identically on unchanged `master`; Codex independently verified the logs and that FT1 does not change the flagged file. The gate did not reach `go test ./...`. Rolled back the temporary merge and moved FT1 back to `review/`. No base push or release tag.
