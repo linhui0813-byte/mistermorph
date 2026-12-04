@@ -633,3 +633,46 @@ func TestHandleProxyDownloadRejectsNonFilesDownloadURI(t *testing.T) {
 		t.Fatalf("client download path = %q, want empty", client.lastDownloadPath)
 	}
 }
+
+func TestHandleAttachmentSelectsOwningEndpoint(t *testing.T) {
+	caesar := &stubRuntimeEndpointClient{
+		downloadStatus: http.StatusOK,
+		downloadHeader: http.Header{"Content-Type": {"image/png"}, "Content-Disposition": {"inline"}},
+		downloadRaw:    []byte("Caesar's file"),
+	}
+	antony := &stubRuntimeEndpointClient{downloadStatus: http.StatusNotFound}
+	s := &server{endpointByRef: map[string]runtimeEndpoint{
+		"caesar": {Client: caesar},
+		"antony": {Client: antony},
+	}}
+	query := "topic_id=topic&task_id=task&id=file&preview=1"
+	for _, tt := range []struct {
+		ref    string
+		status int
+	}{
+		{"caesar", http.StatusOK},
+		{"antony", http.StatusNotFound},
+		{"unknown", http.StatusBadRequest},
+	} {
+		t.Run(tt.ref, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/attachments?"+query+"&endpoint="+tt.ref, nil)
+			rec := httptest.NewRecorder()
+			s.handleEndpointAttachment(rec, req)
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.status)
+			}
+			if tt.status == http.StatusOK {
+				if rec.Body.String() != "Caesar's file" || rec.Header().Get("Content-Type") != "image/png" ||
+					rec.Header().Get("Content-Disposition") != "inline" ||
+					rec.Header().Get("Content-Security-Policy") == "" {
+					t.Fatal("attachment bytes or preview headers were lost")
+				}
+			}
+		})
+	}
+	wantPath := "/attachments?id=file&preview=1&task_id=task&topic_id=topic"
+	if caesar.downloadCalls != 1 || antony.downloadCalls != 1 ||
+		caesar.lastDownloadPath != wantPath || antony.lastDownloadPath != wantPath {
+		t.Fatal("attachment request went to the wrong endpoint")
+	}
+}

@@ -611,7 +611,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc(apiPrefix+"/system/restart", s.withAuth(s.handleSystemRestart))
 	mux.HandleFunc(apiPrefix+"/proxy", s.withAuth(s.handleProxy))
 	mux.HandleFunc(apiPrefix+"/proxy/download", s.withAuth(s.handleProxyDownload))
-	mux.HandleFunc(apiPrefix+"/attachments", s.withAuth(s.handleReceivedAttachment))
+	mux.HandleFunc(apiPrefix+"/attachments", s.withAuth(s.handleEndpointAttachment))
 	mux.HandleFunc(apiPrefix+"/artifacts/preview-ticket", s.withAuth(s.handleArtifactPreviewTicket))
 	mux.HandleFunc(apiPrefix+"/artifacts/preview-ticket/renew", s.withAuth(s.handleArtifactPreviewTicketRenew))
 	mux.HandleFunc(apiPrefix+"/artifacts/preview/", s.handleArtifactPreview)
@@ -646,6 +646,7 @@ func (s *server) handler() http.Handler {
 		runtimeHandler := http.NewServeMux()
 		registerConsoleOwnedSettings(runtimeHandler, "", runtimeAuthorize)
 		runtimeHandler.HandleFunc("/stream/ws", runtimeAuthorize(s.handleRuntimeStreamWebSocket))
+		runtimeHandler.HandleFunc("/attachments", runtimeAuthorize(s.handleReceivedAttachment))
 		if s.agentLink != nil {
 			// Served here rather than by the generation handler, which a long-lived stream would hold.
 			runtimeHandler.Handle(agentlink.WebSocketPath, s.agentLink.node.WebSocketHandler(func(r *http.Request) bool {

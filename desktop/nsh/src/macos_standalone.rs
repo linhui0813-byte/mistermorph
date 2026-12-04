@@ -62,7 +62,37 @@ pub fn prepare_child(command: &mut Command, base: crate::proxy::Env) -> Result<(
         .env("MISTER_MORPH_FILE_STATE_DIR", home.join(".morph"))
         .env("MISTER_MORPH_FILE_CACHE_DIR", cache)
         .current_dir(home);
+    if let Some(support) = root.parent() {
+        for (agent, name) in [
+            ("Caesar", "MORPHHUI_CAESAR_RUNTIME_TOKEN"),
+            ("Antony", "MORPHHUI_ANTONY_RUNTIME_TOKEN"),
+        ] {
+            let path = support.join("agents").join(agent).join("runtime-token");
+            if let Some(token) = private_runtime_token(&path)? {
+                command.env(name, token);
+            }
+        }
+    }
     Ok(())
+}
+
+fn private_runtime_token(path: &Path) -> Result<Option<String>, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("inspect MorphHui runtime token: {error}")),
+    };
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return Err("MorphHui runtime token must be a private regular file".into());
+    }
+    let token = fs::read_to_string(path)
+        .map_err(|error| format!("read MorphHui runtime token: {error}"))?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("MorphHui runtime token is empty".into());
+    }
+    Ok(Some(token.to_owned()))
 }
 
 #[cfg(test)]

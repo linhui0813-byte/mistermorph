@@ -2107,7 +2107,7 @@ export function createChatController() {
   async function fetchReceivedFile(item: any): Promise<Blob> {
     // The server previews text up to 2 MiB: a larger one is not fetched only to be refused.
     if (receivedFileTooLarge(item)) throw previewFailure("too_large");
-    return fetchConsoleBlob(receivedFileURL(String(item?.topicID || ""), String(item?.taskID || ""), String(item?.id || ""), true));
+    return fetchConsoleBlob(receivedFileURL(String(item?.topicID || ""), String(item?.taskID || ""), String(item?.id || ""), true, String(item?.endpointRef || "")));
   }
 
   function receivedPreviewError(reason: PreviewFailure | undefined) {
@@ -2126,14 +2126,14 @@ export function createChatController() {
   /** The download of the file the agent sent that the preview shows: its card's (busy, saved, failed). */
   function previewedReceivedFileState() {
     const item = previewedReceivedFile();
-    return item ? receivedFiles.state(receivedFileKey(item.topicID, item.taskID, item.id)) : null;
+    return item ? receivedFiles.state(receivedFileKey(item.topicID, item.taskID, item.id, item.endpointRef)) : null;
   }
 
   /** Saves the file the agent sent that the preview shows, as its card's download does. */
   function downloadPreviewedFile() {
     const item = untracked(previewedReceivedFile);
     if (!item) return;
-    void receivedFiles.download(receivedFileKey(item.topicID, item.taskID, item.id), item, item.topicID, item.taskID);
+    void receivedFiles.download(receivedFileKey(item.topicID, item.taskID, item.id, item.endpointRef), item, item.topicID, item.taskID, item.endpointRef);
   }
 
   function closeComposerFilePreview() {

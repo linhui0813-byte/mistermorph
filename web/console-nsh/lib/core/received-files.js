@@ -76,8 +76,9 @@ export function receivedFileTooLarge(file) {
   return receivedFilePreviewKind(file) === "text" && Number(file?.size_bytes) > RECEIVED_TEXT_PREVIEW_MAX_BYTES;
 }
 
-export function receivedFileURL(topicID, taskID, fileID, preview = false) {
+export function receivedFileURL(topicID, taskID, fileID, preview = false, endpointRef = "") {
   const query = new URLSearchParams({ topic_id: topicID, task_id: taskID, id: fileID });
   if (preview) query.set("preview", "1");
+  if (endpointRef) query.set("endpoint", endpointRef);
   return `/attachments?${query}`;
 }
