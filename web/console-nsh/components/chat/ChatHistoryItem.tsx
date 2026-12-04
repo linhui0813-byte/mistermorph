@@ -450,7 +450,8 @@ export function ChatHistoryItem(props: {
     const taskID = String(item()?.taskId || "").trim();
     const topicID = String(item()?.topicID || ctx.topicID() || "").trim();
     const files = (Array.isArray(item()?.attachments) ? item().attachments : []).filter(canOpenReceivedFile);
-    const previewItems = files.map((entry: any) => ({ ...entry, received: true, taskID, topicID, status: "ready" }));
+    const endpointRef = String(item()?.endpointRef || ctx.endpointRef() || "").trim();
+    const previewItems = files.map((entry: any) => ({ ...entry, received: true, taskID, topicID, endpointRef, status: "ready" }));
     const index = previewItems.findIndex((entry: any) => String(entry?.id || "") === String(file?.id || ""));
     if (!taskID || !topicID || index < 0) return;
     ctx.onPreviewFile({ ...previewItems[index], previewItems });
@@ -491,6 +492,7 @@ export function ChatHistoryItem(props: {
             taskID={item()?.taskId}
             topicID={item()?.topicID || ctx.topicID()}
             files={ctx.receivedFiles}
+            endpointRef={item()?.endpointRef || ctx.endpointRef()}
             downloadLabel={t("chat_workspace_action_download")}
             errorLabel={t("artifact_preview_error")}
             onPreview={previewReceivedFile}

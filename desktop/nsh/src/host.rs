@@ -531,7 +531,7 @@ pub fn install(host: &HostChannel, desktop: &Arc<Desktop>) {
     });
 
     #[cfg(target_os = "macos")]
-    host.handle("morph.desktop.checkUpdate", |call| call.reject(crate::macos_rehearsal::UPDATE_DISABLED));
+    host.handle("morph.desktop.checkUpdate", |call| call.reject(crate::macos_standalone::UPDATE_DISABLED));
     #[cfg(not(target_os = "macos"))]
     let d = desktop.clone();
     #[cfg(not(target_os = "macos"))]
@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn the_vm_report_has_the_limits_and_a_sample_once_there_is_one() {
         let desktop = test_desktop();
-        let limits = json!({ "memoryBytes": 268435456, "callBudgetMs": 2000, "maxNodes": 200000 });
+        let limits = json!({ "memoryBytes": 1073741824, "callBudgetMs": 3000, "maxNodes": 600000 });
         assert_eq!(desktop.vm_report(), json!({ "limits": limits, "usage": null }));
 
         // Installed, before the engine's first idle collection: no sample yet.

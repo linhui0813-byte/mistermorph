@@ -11,13 +11,13 @@ repo = Path(__file__).resolve().parents[3]
 # Fail on upstream drift rather than accidentally building with the official identity.
 changes = {
     'internal/secref/os_store.go': [
-        ('const osKeyringService = "com.mistermorph"', 'const osKeyringService = "io.github.linhui0813byte.morphhui.backend"'),
+        ('const osKeyringService = "com.mistermorph"', 'const osKeyringService = "io.github.linhui0813byte.morphhui.work.backend"'),
         ('label := "MisterMorph"', 'label := "MorphHui"'),
     ],
     'internal/secref/os_store_darwin.go': [('label := "MisterMorph"', 'label := "MorphHui"')],
     'internal/updatecheck/updatecheck.go': [
         ('return ManifestURL(DefaultBaseURL, channel), nil',
-         'return "", fmt.Errorf("MorphHui rehearsal: release checks disabled (%s)", channel)'),
+         'return "", fmt.Errorf("MorphHui: manual updates only (%s)", channel)'),
     ],
 }
 with tempfile.TemporaryDirectory(prefix='morphhui-go-') as tmp:

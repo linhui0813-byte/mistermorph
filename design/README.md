@@ -1,8 +1,8 @@
 # Mister Morph design
 
-The brand identity. [`DESIGN.md`](DESIGN.md) is the specification: the idea, how the
-mark is built, and the rules for colour, type, motion and the UI. The living design canvas, with every board and the
-exploration rounds, is at <https://claude.ai/artifact/6TyRi4ba7hmnEWbw75BuhM> (private until its owner shares it).
+The brand identity and the console's design. [`DESIGN.md`](DESIGN.md) is the specification: the idea, how the
+mark is built, and the rules for colour, type, motion and the UI. Every board and the exploration rounds are in
+[`boards/`](boards/) as PNGs, and the UI designs are plain HTML files here, to open in a browser.
 
 ![Brand · Identity](boards/01-brand-identity.png)
 
@@ -12,6 +12,8 @@ exploration rounds, is at <https://claude.ai/artifact/6TyRi4ba7hmnEWbw75BuhM> (p
 |---|---|
 | `DESIGN.md` | The design language and its rules |
 | `mobile-popups.md` | The shared mobile popup: all four corners round, gaps at the left, right and bottom, the entrance from the top, safe areas, and the inventory of popups that follow it (FT123) |
+| `floating-page-bar.md` | The phone's page bar as floating glass islands: the back circle, a middle island or a plain centred title, and the actions pill; sizes, glass, and what lies behind the bar |
+| `floating-page-bar.html` | Its frames (Today, Island, Plain, Top level, Solo, the islands' sizes), built with the console's values; open it in a browser from the repository |
 | `brand/icons/<colourway>/icon-<size>.{svg,png}` | The app icon in seven colourways, each drawn separately at six optical sizes |
 | `brand/icons/<colourway>/icon-circle-<size>.{svg,png}` | The circle alternative: a round panel, no field texture, the ghost at one proportion for every size |
 | `brand/marks/` | The mark without a background: `mark.svg` (five lines, `currentColor`), `mark-16.svg` (three lines), `mark-suimen.svg` (cyan and magenta split) |

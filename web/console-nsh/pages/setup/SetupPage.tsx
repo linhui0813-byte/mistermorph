@@ -8,8 +8,9 @@ import type { ImageAsset, InputRef, JSX } from "nsh";
 import { Image, Scroll, Text, token, View, windowSize } from "nsh";
 import { shadowColor } from "../../components/solidLook";
 import { Button as BaseButton } from "nsh/base";
+import { ChatModeCards } from "../../components/chat/ChatModeMenu";
 import { FontSizeControl } from "../../components/settings/FontSize";
-import { ThemeGroups } from "../../components/settings/ThemePicker";
+import { ThemeSetting } from "../../components/settings/ThemePicker";
 import { CodexAuthDialog, XAIAuthDialog } from "../../components/settings/AuthDialogs";
 import { EnvManagedField } from "../../components/settings/EnvManagedField";
 import { ImageUploadField } from "../../components/settings/ImageUploadField";
@@ -22,6 +23,8 @@ import { MarkdownEditor } from "../../components/shared/MarkdownEditor";
 import { withAlpha } from "../../components/motion/color";
 import { boundsFrame, type LayoutBounds, type PartLayoutListener } from "../../components/shared/partProbe";
 import { BackButton, Button, Icon, TextField, Tip, TipButton, type IconName } from "../../components/ui";
+import { PhoneBar, phoneBarRoom, underPageBar } from "../../components/frame/phoneBar";
+import { isMobile } from "../../lib/shell";
 import { textEnlarged, textScale } from "../../lib/stores/index.js";
 import { isNetworkErrorMessage } from "../../lib/core/notices.js";
 import {
@@ -436,7 +439,7 @@ function UserStage(props: { s: SetupState }) {
 
 /* ---------- the appearance ---------- */
 
-/** The theme and the font size, shown and kept as they are chosen: Next saves nothing. */
+/** The font size, the theme (one row that opens the Themes dialog, as in Settings) and the chat's mode, shown and kept as they are chosen: Next saves nothing. */
 function AppearanceStage(props: { s: SetupState }) {
   const s = props.s;
   return (
@@ -447,7 +450,11 @@ function AppearanceStage(props: { s: SetupState }) {
       </View>
       <View class="gap-2.5" testID="setup-appearance-theme">
         <FieldLabel>{t("settings_theme_title")}</FieldLabel>
-        <ThemeGroups />
+        <ThemeSetting field />
+      </View>
+      <View class="gap-2.5" testID="setup-appearance-chat-mode">
+        <FieldLabel>{t("settings_chat_mode_title")}</FieldLabel>
+        <ChatModeCards label={t("settings_chat_mode_title")} testID="setup-chat-mode" />
       </View>
       <StageError s={s} />
       <StageActions s={s} disabled={false} onPress={() => void s.continueFromAppearance()} />
@@ -792,9 +799,24 @@ export function SetupPage() {
   const narrow = () => windowSize().width <= NARROW;
   return (
     <View class="flex-1" testID="setup-page">
-      <Scroll class="flex-1" contentClass={`grow items-center justify-center ${narrow() ? "p-4" : "p-6"}`}>
-        {/* Opened again from Settings: the way back, above the panel and as wide as it. */}
-        <If when={s.inReentryMode()}>
+      {/* Opened again from Settings, on a phone: the way back is the floating bar's circle, and the
+          page scrolls on under it (components/frame/phoneBar.tsx). */}
+      <If when={s.inReentryMode() && isMobile()}>
+        <PhoneBar
+          testID="setup-reentry"
+          back={<BackButton title={t("setup_action_back_to_settings")} onPress={() => void s.backToSettings()} testID="setup-back-to-settings" />}
+        />
+      </If>
+      <Scroll
+        class="flex-1"
+        contentClass={`grow items-center justify-center ${narrow() ? "p-4" : "p-6"}`}
+        style={s.inReentryMode() && isMobile() ? underPageBar() : undefined}
+      >
+        <If when={s.inReentryMode() && isMobile()}>
+          <View class="self-stretch" style={{ height: Math.max(0, phoneBarRoom() - (narrow() ? 16 : 24)), marginBottom: 12 }} accessibilityElementsHidden />
+        </If>
+        {/* Opened again from Settings on a wide window: the way back, above the panel and as wide as it. */}
+        <If when={s.inReentryMode() && !isMobile()}>
           <View class="mb-3 w-full flex-row" style={{ maxWidth: 640 }} testID="setup-reentry">
             <BackButton
               title={t("setup_action_back_to_settings")}

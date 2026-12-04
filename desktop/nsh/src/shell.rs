@@ -25,7 +25,7 @@ use crate::{
 };
 
 #[cfg(target_os = "macos")]
-pub use crate::macos_rehearsal::{APP_ID, NAME as TITLE};
+pub use crate::macos_standalone::{APP_ID, NAME as TITLE};
 #[cfg(not(target_os = "macos"))]
 pub const APP_ID: &str = "com.mistermorph";
 #[cfg(not(target_os = "macos"))]
@@ -60,11 +60,17 @@ pub struct Shell {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The JS VM's limits: nsh's defaults for an embedded app (a 256 MB heap, 2 s a call, 200,000
-/// nodes). Named here so that the window sets them and Settings › Status reports them from one
-/// place (`morph.vm`).
+/// The JS VM's limits: a 1 GB heap, 3 s a call and 600,000 nodes, above nsh's defaults for an
+/// embedded app (a 256 MB heap, 2 s a call, 200,000 nodes); every other limit is nsh's default.
+/// Named here so that the window sets them and Settings › Status reports them from one place
+/// (`morph.vm`).
 pub fn vm_limits() -> Limits {
-    Limits::default()
+    Limits {
+        memory_bytes: 1 << 30,
+        call_budget: Duration::from_secs(3),
+        max_nodes: 600_000,
+        ..Limits::default()
+    }
 }
 
 /// Opens the main window where the Wails app left it.
@@ -101,6 +107,8 @@ pub fn open(cx: &mut App, desktop: Arc<Desktop>, bundle: Bundle, assets: Option<
         asset_base: assets.map(AssetBase::Directory),
         data_dir: crate::paths::nsh_data_dir(),
         limits: vm_limits(),
+        // Mount the Console in the shell's window.
+        inline_root: true,
         ..Default::default()
     };
     let window_options = gpui::WindowOptions {
@@ -578,5 +586,36 @@ impl Render for Shell {
                 None => div().size_full().into_any_element(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_vm_limits_are_1_gb_3_s_a_call_and_600_000_nodes_and_nsh_defaults_otherwise() {
+        let limits = vm_limits();
+        let defaults = Limits::default();
+        assert_eq!(limits.memory_bytes, 1 << 30);
+        assert_eq!(limits.memory_bytes, 1_073_741_824);
+        assert_eq!(limits.call_budget, Duration::from_secs(3));
+        assert_eq!(limits.max_nodes, 600_000);
+        // The rest stays nsh's: the interpreter stack above all, which must stay below the
+        // engine thread's stack.
+        assert_eq!(limits.stack_bytes, defaults.stack_bytes);
+        assert_eq!(limits.load_budget, defaults.load_budget);
+        assert_eq!(limits.max_op_values, defaults.max_op_values);
+        assert_eq!(limits.max_canvas_ops, defaults.max_canvas_ops);
+        // And any field a later nsh adds.
+        assert_eq!(
+            limits,
+            Limits {
+                memory_bytes: 1 << 30,
+                call_budget: Duration::from_secs(3),
+                max_nodes: 600_000,
+                ..defaults
+            }
+        );
     }
 }

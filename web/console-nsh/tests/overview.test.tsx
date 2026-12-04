@@ -82,6 +82,51 @@ test("Add Agent opens the console's endpoint settings", async () => {
   expect(lastLocation(app)).toContain("add=agent");
 });
 
+test("the first configured agent leads the map when the built-in agent is hidden", async () => {
+  const { app } = await openConsole({
+    location: "/overview",
+    endpoints: [
+      localEndpoint({ hidden: true }),
+      { ...REMOTE, endpoint_ref: "ep_caesar", agent_name: "Caesar" },
+      { ...REMOTE, endpoint_ref: "ep_antony", agent_name: "Antony" },
+    ],
+  });
+  await app.waitFor("id:overview-node-ep_caesar");
+  await app.waitFor("id:overview-node-ep_antony");
+  expect(app.shows("id:overview-node-ep_console_local")).toBe(false);
+  await app.waitFor("id:overview-item-ep_caesar >> id:overview-console-beside");
+  await app.press("id:overview-add");
+  await app.waitUntil(() => lastLocation(app).startsWith("/e/default/settings/console"));
+  expect(lastLocation(app)).toContain("add=agent");
+});
+
+test("the first configured agent leads the map even when the gateway omits the built-in agent", async () => {
+  const { app } = await openConsole({
+    location: "/overview",
+    endpoints: [
+      { ...REMOTE, endpoint_ref: "ep_caesar", name: "Caesar", agent_name: "Caesar" },
+      { ...REMOTE, endpoint_ref: "ep_antony", name: "Antony", agent_name: "Antony" },
+    ],
+  });
+  await app.waitFor("id:overview-item-ep_caesar >> id:overview-console-beside");
+  await app.waitFor("id:overview-node-ep_antony");
+  expect(app.shows("id:overview-item-ep_antony >> id:overview-console-beside")).toBe(false);
+  expect(app.shows("id:overview-add")).toBe(false);
+});
+
+test("large text keeps the primary readout off the connections on tablet and phone", async () => {
+  for (const [width, placement] of [[620, "beside"], [360, "above"]] as const) {
+    const { app } = await openConsole({
+      location: "/overview",
+      platform: "android",
+      width,
+      kv: { "mistermorph.fontSize": "4" },
+      endpoints: [REMOTE, OFFLINE],
+    });
+    await app.waitFor(`id:overview-item-ep_remote >> id:overview-console-${placement}`);
+  }
+});
+
 test("with no endpoints the overview says so", async () => {
   const { app } = await openConsole({ location: "/overview", endpoints: [] });
   await app.waitFor("id:overview-empty");

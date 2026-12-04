@@ -18,7 +18,7 @@ mod shell;
 mod startup_error;
 mod store;
 #[cfg(target_os = "macos")]
-mod macos_rehearsal;
+mod macos_standalone;
 #[cfg(not(target_os = "macos"))]
 mod update;
 mod voice;
@@ -41,7 +41,7 @@ const BUNDLE: &str = include_str!(concat!(env!("OUT_DIR"), "/app/bundle.js"));
 const SOURCE_MAP: &str = include_str!(concat!(env!("OUT_DIR"), "/app/bundle.js.map"));
 const CAPABILITIES: &str = include_str!(concat!(env!("OUT_DIR"), "/app/capabilities.json"));
 #[cfg(target_os = "macos")]
-const NSH_APP_ID: &str = macos_rehearsal::APP_ID;
+const NSH_APP_ID: &str = macos_standalone::APP_ID;
 #[cfg(not(target_os = "macos"))]
 const NSH_APP_ID: &str = "com.mistermorph.console";
 
@@ -54,7 +54,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     {
         if config::has_check_update_arg(&args) {
-            eprintln!("{}", macos_rehearsal::UPDATE_DISABLED);
+            eprintln!("{}", macos_standalone::UPDATE_DISABLED);
             return ExitCode::FAILURE;
         }
         if args.iter().any(|a| a == "--config" || a.starts_with("--config=")) {

@@ -93,7 +93,7 @@ pub fn show(
             // would send the notification a second time; a press only brings the app forward.
             let _ = (on_press, id);
             static IDENTITY: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-            if let Err(err) = IDENTITY.get_or_init(|| notify_rust::set_application(crate::macos_rehearsal::APP_ID).map_err(|e| e.to_string())) {
+            if let Err(err) = IDENTITY.get_or_init(|| notify_rust::set_application(crate::macos_standalone::APP_ID).map_err(|e| e.to_string())) {
                 done(Err(err.clone()));
                 return;
             }

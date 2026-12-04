@@ -345,6 +345,8 @@ scratch git repo, `git apply` each patch in order, and copy the result back.
 gpui-fast-macros uses a Rust feature the toolchain in `rust-toolchain.toml` does not have yet.
 `cargo update` moves them; `cargo update -p <crate> --precise 0.1.19` puts each back.
 
+- `nsh-websocket-transport.patch`: forward GPUI’s `websocket` feature to the engine so the desktop
+  JavaScript `WebSocket` has a native transport for live Console replies and notifications.
 - `nsh-wayland-touchpad.patch`: GPUI's Wayland client multiplies touchpad scroll amounts by 3 and
   reports a finger lift as an empty move, so without it scrolling runs about three times too far
   and never glides. The patch divides the amount back and treats the empty move as the lift, so

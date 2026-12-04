@@ -360,6 +360,10 @@ async function guard(to: Route): Promise<true | string> {
   }
   if (requestedEndpointRef) {
     const endpoint = endpointState.items.find((item: { endpoint_ref?: string }) => item?.endpoint_ref === requestedEndpointRef);
+    if (endpoint?.hidden === true && (toPagePath === "/chat" || toPagePath.startsWith("/chat/"))) {
+      const target = rootEntryEndpoint(endpointState.items);
+      return target ? endpointRoutePath(target.endpoint_ref, "/chat") : "/overview";
+    }
     if (!isEndpointSelectable(endpoint)) {
       return "/overview";
     }

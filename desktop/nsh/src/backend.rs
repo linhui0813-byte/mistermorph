@@ -75,7 +75,7 @@ impl Backend {
         let addr = reserve_loopback_addr()?;
         let exe = std::env::current_exe().map_err(|e| format!("resolve executable path: {e}"))?;
         #[cfg(target_os = "macos")]
-        let binary = crate::macos_rehearsal::bundled_backend(&exe)?;
+        let binary = crate::macos_standalone::bundled_backend(&exe)?;
         #[cfg(not(target_os = "macos"))]
         let binary = resolve_launcher(&exe, log)?;
         let args = serve_args(cfg, &addr);
@@ -87,7 +87,7 @@ impl Backend {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(target_os = "macos")]
-        crate::macos_rehearsal::prepare_child(&mut command, env)?;
+        crate::macos_standalone::prepare_child(&mut command, env)?;
         #[cfg(not(target_os = "macos"))]
         command.env_clear().envs(child_env(env));
         #[cfg(not(target_os = "macos"))]
