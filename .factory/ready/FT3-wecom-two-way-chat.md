@@ -92,3 +92,16 @@ notes:
 Pushed `14b21c37`. Shared startup and reload no longer depend on reading the WeCom credential. The old bot stops before an enabled replacement resolves its secret; a lookup failure leaves WeCom stopped without blocking the rest of the configuration. A later successful reload uses the updated allowlist. Disabling chat does not read the secret. No new config keys or unpinned installs.
 
 Formatting, affected Go packages, the WeCom race tests and the mocked credential-reload regression passed. The manager independently reran the Console WeCom regression tests. The required gate still stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`, unchanged on master. A separate full Go test run failed only the three known macOS installer fallback subtests. The Console frontend was unchanged and its suite was not rerun. No live WeCom or OS keyring smoke test.
+
+## factory · review · 2026-12-04 08:01
+head: 14b21c37b9d6880cd20ed1abb058084591bf8258
+verdict: pass
+notes:
+- [P2] internal/channelruntime/wecom/runtime.go:183: duplicate callbacks take a worker slot before the inbox claim and hold it while the original turn runs. A burst of redeliveries can fill the eight slots and drop an unrelated approved message. Claim, or reject a duplicate, before taking a slot.
+- [P2] internal/channelruntime/wecom/protocol.go:165: a missing acknowledgement for one reply closes the shared socket and cancels other chats' runs. Those messages are already claimed, so a reconnect cannot recover them. Leave a healthy socket open; keep the timed-out reply non-replayable.
+- [P3] web/console-nsh/pages/settings/store.ts:1167: the Channels tile says "Running in Console" when the opt-in is saved with credentials, including before the runtime applies it and after WeCom rejects them. Use the live runtime status, or label it "Enabled."
+- The round-2 P1 is fixed. Shared config load leaves the WeCom secret unresolved, so an unreadable keyring entry no longer aborts reload. The old bot stops before a replacement resolves its secret. A lookup failure sets WeCom to error, leaves that runtime stopped, and still applies the rest of the config, including an allowlist revocation. Disabling chat does not read the secret. A later successful reload starts with the saved allowlist.
+- The branch merges cleanly into origin/master. The ship vet failure is not an FT3 finding: internal/secref/os_store_darwin.go matches origin/master.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. A separate go test ./... passed 173 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file is unchanged from origin/master. The WeCom package and the Console WeCom settings tests passed, including the credential-reload regression.
+- nsh check did not finish: pinned nsh 0.8.0 tried to build nsh-extra, which requires rustc 1.97, and this machine has rustc 1.94. This round did not change Console sources. The full Console suite was not run.
+- No live WeCom smoke test, native keyring check, or visual check of the settings pane. No unpinned installs.
