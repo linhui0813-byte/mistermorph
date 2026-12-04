@@ -106,11 +106,12 @@ export interface EndpointRow {
   route?: string;
 }
 
-/** Put the first configured agent at the top when the console hides its built-in agent. */
+/** Lead with the built-in agent if visible, otherwise the first visible configured agent. */
 export function overviewRows(items: unknown[]): EndpointRow[] {
   const endpoints = visibleEndpoints(items, { includeHidden: true }) as Record<string, any>[];
   const local = endpoints.find(isConsoleLocalEndpoint);
-  const primary = local?.hidden === true ? endpoints.find((item) => item.hidden !== true) ?? local : local;
+  // Older gateways can omit the built-in agent entirely rather than return it marked hidden.
+  const primary = local && local.hidden !== true ? local : endpoints.find((item) => item.hidden !== true) ?? local;
   return endpoints
     .filter((item) => item === primary || item.hidden !== true)
     .map((item) => {
@@ -688,7 +689,7 @@ export function OverviewPage() {
     );
   }
 
-  function ReadoutCard(props: { readout: Readout; leader: "top" | "left"; short?: boolean }) {
+  function ReadoutCard(props: { readout: Readout; leader: "top" | "left" | "bottom"; short?: boolean }) {
     return (
       <View class={`relative w-full ${CARD_CORNERS} border border-line-soft bg-card`} testID="overview-readout">
         <View
@@ -696,9 +697,11 @@ export function OverviewPage() {
           class={
             props.leader === "top"
               ? "absolute -top-3.75 left-1/2 h-3.5 border-l border-dashed border-line"
-              : props.short
-                ? "absolute bottom-10 -left-4.25 w-4 border-t border-dashed border-line"
-                : "absolute bottom-10 -left-6.25 w-6 border-t border-dashed border-line"
+              : props.leader === "bottom"
+                ? "absolute -bottom-3.75 left-1/2 h-3.5 border-l border-dashed border-line"
+                : props.short
+                  ? "absolute bottom-10 -left-4.25 w-4 border-t border-dashed border-line"
+                  : "absolute bottom-10 -left-6.25 w-6 border-t border-dashed border-line"
           }
         />
         <View class="flex-row items-center gap-1.75 border-b border-line-soft px-2 py-1.5">
@@ -833,8 +836,13 @@ export function OverviewPage() {
   const narrow = () => windowSize().width <= 600;
   // Enlarged, a readout needs a row of its own on a phone: the nodes and their cards lie one under another.
   const stacked = () => textEnlarged() && isMobile();
+  const readoutWidth = () => 208 * Math.max(1, textScale());
   /** A node's and a readout's width, with the text in it. */
-  const nodeStyle = () => ({ width: 208 * Math.max(1, textScale()), maxWidth: stacked() ? ("100%" as const) : ("45%" as const) });
+  const nodeStyle = () => ({ width: readoutWidth(), maxWidth: stacked() ? ("100%" as const) : ("45%" as const) });
+  // Keep the primary card off the outgoing line. If it will not fit beside the portrait,
+  // put it above the portrait instead of between the two agents.
+  const primaryStacked = () => stacked() && windowSize().width < readoutWidth() + 216; // map padding (96), portrait (104), gap (16)
+  const primaryPaired = () => narrow() || stacked();
 
   /** A node, with its readout below it, or beside it for the top node. */
   function Node(props: { row: EndpointRow; index: number }) {
@@ -854,26 +862,26 @@ export function OverviewPage() {
         }
       >
         <View
-          class={`w-full ${stacked() ? "items-center" : `flex-row items-end justify-center ${narrow() ? "gap-4" : "gap-6"}`}`}
+          class={`w-full ${primaryStacked() ? "flex-col-reverse items-center gap-4" : `flex-row items-end justify-center ${primaryPaired() ? "gap-4" : "gap-6"}`}`}
           style={entrance()}
           onLayout={queueConnections}
           testID={`overview-item-${props.row.endpoint_ref}`}
         >
-          <If when={!narrow() && !stacked()}>
+          <If when={!primaryPaired()}>
             <View class="flex-1" />
           </If>
-          <View style={{ maxWidth: stacked() ? "100%" : 192 }}>
+          <View style={{ maxWidth: primaryStacked() ? "100%" : 192 }}>
             <NodeLink row={props.row} />
           </View>
           <View
-            testID={stacked() ? "overview-console-below" : "overview-console-beside"}
-            class={stacked() ? "max-w-full" : narrow() ? "shrink items-start" : "flex-1 items-start"}
-            style={narrow() && !stacked() ? { flexBasis: 208 } : undefined}
+            testID={primaryStacked() ? "overview-console-above" : "overview-console-beside"}
+            class={primaryStacked() ? "max-w-full" : primaryPaired() ? "shrink items-start" : "flex-1 items-start"}
+            style={primaryPaired() && !primaryStacked() ? { flexBasis: readoutWidth() } : undefined}
           >
             <If when={readoutFor(props.row)}>
               {(readout) => (
                 <View style={{ ...nodeStyle(), maxWidth: "100%" }}>
-                  <ReadoutCard readout={readout()} leader={stacked() ? "top" : "left"} short={narrow()} />
+                  <ReadoutCard readout={readout()} leader={primaryStacked() ? "bottom" : "left"} short={primaryPaired()} />
                 </View>
               )}
             </If>
