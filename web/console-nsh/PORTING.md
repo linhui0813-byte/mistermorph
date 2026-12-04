@@ -33,6 +33,7 @@ stays the reference for behaviour, states and copy until the cutover.
 | `components/ui.tsx` | The design system: Button, TextField, Toggle, SelectField, DropdownMenu, Modal, MessageDialog, confirm, Badge, Section, Page, Markdown, Icon, ... |
 | `components/icons.ts` | The Phosphor icons the console uses, by their Vue names (`PhChats`) |
 | `components/Shell.tsx` | Sidebar, mobile bottom nav, notice stack |
+| `components/frame/phoneBar.tsx` | The phone's page bar: floating glass islands over the page (design/floating-page-bar.md). `PageBar` with a `back` or an `island` draws it on a phone; the scroller under it takes `underPageBar()` and starts with `PageBarRoom`, glass or not |
 | `components/frame/PageStack.tsx` | The page host: a layer per page instance and the slide between two (docs/console/page-transitions.md) |
 | `pages/<area>/` | One folder per screen; `pages/routes.tsx` maps routes to pages |
 | `pages/ui-components/` | The UI component gallery, a testing page at `/__ui-components` with no navigation entry (its head's Logout is the way out, lib/logout.ts): every component from synthetic data (docs/console/ui-components.md). A new component goes in its `inventory.js` |
@@ -647,6 +648,12 @@ Headless tests prove behaviour, not the look.
   here", "kept the prebuilt runner"). `scripts/build-android.sh` puts a failing `cargo` first on
   `PATH`, so the APK keeps the prebuilt runner, as before, which the patched InputBox is built
   against. A web package without an nshm that has Rust there keeps the prebuilt runtime.
+- `nsh package --target android` compiles and links the app's `android/res` (next to `nsh.json`)
+  itself. `scripts/build-android.sh` no longer links it a second time (that defined every resource
+  twice: "conflicting value"); its aapt2 shim only patches the manifest.
+- The iOS runner is built on the machine (Cargo), against the selected Xcode's iOS SDK, where nsh
+  0.6 shipped a prebuilt one. App Store Connect takes only the iOS 26 SDK or later, so CI selects
+  Xcode 26.3 (`.github/workflows/build_ios.yml`); macos-15's default, 16.4, has iOS 18.5.
 - On the desktops and the web a press outside the focused field ends its editing (a page's click);
   a press in a view inside `focusable={false}` leaves the focus where it is (a toolbar, a completion
   list). The chat page's columns and the composer's frame are `focusable={false}`, so pressing the

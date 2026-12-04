@@ -288,7 +288,8 @@ once, in the window (`nsh-paste-intent.patch`). See `docs/feat/feat_20261130_com
 ## Patches to nsh-platform-gpui
 
 `vendor/nsh-platform-gpui` is nsh-platform-gpui 0.8.0 with the patches in `patches/` applied, wired
-in through `[patch.crates-io]` in Cargo.toml. Drop the vendored copy once nsh or GPUI Fast ship
+in through `[patch.crates-io]` in Cargo.toml. Which of them have gone to nsh, and the pull requests
+that carry them: [docs/trace-upstream.md](../../docs/trace-upstream.md). Drop the vendored copy once nsh or GPUI Fast ship
 these. To rebuild it: copy the crate from the cargo registry to `crates/gpui/nsh-platform-gpui` in a
 scratch git repo, `git apply` each patch in order, and copy the result back.
 
@@ -332,7 +333,15 @@ gpui-fast-macros uses a Rust feature the toolchain in `rust-toolchain.toml` does
   user's edit and one step of its undo (upstream only warns on GPUI), and an app can let some pastes
   of a field that only reports them go in at once (`set_paste_gate`, `src/paste_gate.rs`): its script
   hears such a paste marked, and what is typed right after it comes after it, as with any paste.
-  Applied last; its test is a GPUI window test of the crate (`tests.rs`).
+  Applied after `nsh-paste-paths.patch`; its test is a GPUI window test of the crate (`tests.rs`).
+- `nsh-perf-monitor.patch`: `AppView::set_perf_monitor` installs the embedding app's own
+  `PerfMonitor` in the running app's engine. Upstream installs one only for its frame statistics
+  and keeps no handle to it, so the app could not read what the engine samples after its idle
+  collections (the JS heap and objects, the live nodes): Settings › Status shows them, against
+  the VM's limits, while it is open (`morph.vm`, `src/host.rs`). The frame statistics
+  (`--fps`, `NSH_FPS=1`) measure into the app's monitor while it is installed, so neither stops the
+  other; the monitor goes with the app it was installed in. Applied last; its test is a GPUI window
+  test of the crate (`tests.rs`).
 
 `nsh-selection-copy.patch` (the copy keys copying a selected chat bubble's text while the composer
 had the focus) was dropped with nsh 0.5.1, which solves it its own way: selecting page text with
