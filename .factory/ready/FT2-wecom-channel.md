@@ -108,3 +108,16 @@ notes:
 ## factory · 2026-12-04 07:16
 
 Scheduled ship returned FT2 to review. The reviewed head merged cleanly into `master` at base head `e8606512f1cd2236b9c5577534e72e88c247bff7`. Codex passed all nine affected Go package test suites and formatting, but the required gate failed on macOS at `go vet ./...`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The manager's retry failed with the same diagnostic. Codex reproduced it on unmodified `master` with the flagged file unchanged, so this is not an FT2 regression. The gate stopped before the full Go suite. No release tag was created and `master` was not pushed.
+
+## factory · review · 2026-12-04 10:02
+head: cdc2dc33313dda470d0274d3564421efae26ebb2
+verdict: pass
+notes:
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a WeCom save returns the revision of the YAML written, not the document the settings database renders back. The next replace or remove can fail with 409 until settings reload.
+- [P2] cmd/mistermorph/consolecmd/serve.go:770: the poller records settings before a reload succeeds. After a transient failure, saving the same settings again skips the reload.
+- [P2] internal/channelruntime/awareness/cron.go:460: a completed job holds its scheduler worker while WeCom responds.
+- Ship sent this head back because `go vet` stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file matches `origin/master`. Not an FT2 finding. The branch already contains `origin/master`.
+- The earlier P1s still hold: a webhook-only save does not restart the runtime, a missing keyring entry is re-read once before the first POST, and Console Local passes the instance config path so an opted-in job delivers through that runtime.
+- gofmt passed. `go vet ./...` stopped on the base warning above. `go test ./...` passed 173 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file matches `origin/master`. The WeCom, awareness, cron and Console settings packages passed.
+- nsh check did not run: pinned nsh 0.8.0 needs rustc 1.97, and this machine has rustc 1.94. The previous review of this same head passed nsh check. The Console suite was not run.
+- No live WeCom delivery, native keyring, or visual UI check. No installs.
