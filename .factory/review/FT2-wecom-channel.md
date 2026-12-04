@@ -121,3 +121,7 @@ notes:
 - gofmt passed. `go vet ./...` stopped on the base warning above. `go test ./...` passed 173 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file matches `origin/master`. The WeCom, awareness, cron and Console settings packages passed.
 - nsh check did not run: pinned nsh 0.8.0 needs rustc 1.97, and this machine has rustc 1.94. The previous review of this same head passed nsh check. The Console suite was not run.
 - No live WeCom delivery, native keyring, or visual UI check. No installs.
+
+## factory · 2026-12-04 17:22
+
+Scheduled ship returned FT2 to review. The item merged cleanly into `master` at base head `e8606512f1cd2236b9c5577534e72e88c247bff7`. Formatting and all nine affected Go package tests passed with Codex. The required gate stopped at `go vet ./...` on macOS: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The manager reproduced the failure on the merge, and Codex reproduced it on unmodified `master` with the flagged file unchanged. The gate did not reach the full Go test suite. No release tag or `master` push.
