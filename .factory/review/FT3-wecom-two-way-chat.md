@@ -105,3 +105,7 @@ notes:
 - gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer, unchanged from origin/master. A separate go test ./... passed 173 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file is unchanged from origin/master. The WeCom package and the Console WeCom settings tests passed, including the credential-reload regression.
 - nsh check did not finish: pinned nsh 0.8.0 tried to build nsh-extra, which requires rustc 1.97, and this machine has rustc 1.94. This round did not change Console sources. The full Console suite was not run.
 - No live WeCom smoke test, native keyring check, or visual check of the settings pane. No unpinned installs.
+
+## factory · 2026-12-04 08:14
+
+Scheduled ship did not push FT3. It merged cleanly into `master` at base `e8606512f1cd2236b9c5577534e72e88c247bff7`, but the required Go gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same diagnostic reproduced on unmerged `master`; this was not introduced by FT3. Formatting passed; `go test ./...` did not run. The local merge was rolled back and the item returned to review.
