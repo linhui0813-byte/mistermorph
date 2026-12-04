@@ -25,7 +25,7 @@ use crate::{
 };
 
 #[cfg(target_os = "macos")]
-pub use crate::macos_rehearsal::{APP_ID, NAME as TITLE};
+pub use crate::macos_standalone::{APP_ID, NAME as TITLE};
 #[cfg(not(target_os = "macos"))]
 pub const APP_ID: &str = "com.mistermorph";
 #[cfg(not(target_os = "macos"))]

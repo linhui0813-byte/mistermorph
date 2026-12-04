@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $(uname -s) == Darwin ]]; then
-  exec "$(dirname "$0")/../desktop/nsh/packaging/build-macos.sh" "$@"
+  exec "$(dirname "$0")/../desktop/nsh/packaging/build-macos-work.sh" "$@"
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

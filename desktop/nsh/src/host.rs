@@ -531,7 +531,7 @@ pub fn install(host: &HostChannel, desktop: &Arc<Desktop>) {
     });
 
     #[cfg(target_os = "macos")]
-    host.handle("morph.desktop.checkUpdate", |call| call.reject(crate::macos_rehearsal::UPDATE_DISABLED));
+    host.handle("morph.desktop.checkUpdate", |call| call.reject(crate::macos_standalone::UPDATE_DISABLED));
     #[cfg(not(target_os = "macos"))]
     let d = desktop.clone();
     #[cfg(not(target_os = "macos"))]

@@ -7,7 +7,7 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
-const NAMESPACE: &str = crate::macos_rehearsal::APP_ID;
+const NAMESPACE: &str = crate::macos_standalone::APP_ID;
 #[cfg(not(target_os = "macos"))]
 const NAMESPACE: &str = "mistermorph";
 

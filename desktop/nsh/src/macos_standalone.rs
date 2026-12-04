@@ -1,4 +1,4 @@
-//! Mac rehearsal: never discover an installed backend or use the real HOME for Go's
+//! Standalone Mac app: never discover an installed backend or use the real HOME for Go's
 //! implicit config import, workspace, provider logins or databases.
 use std::{
     fs,
@@ -6,10 +6,10 @@ use std::{
     process::Command,
 };
 
-pub const APP_ID: &str = "io.github.linhui0813byte.morphhui";
-pub const NAME: &str = "MorphHui";
+pub const APP_ID: &str = "io.github.linhui0813byte.morphhui.work";
+pub const NAME: &str = "MorphHui Work";
 pub const UPDATE_DISABLED: &str =
-    "Release checks and downloads are disabled in the MorphHui rehearsal.";
+    "MorphHui Work uses owner-installed updates, not the upstream updater.";
 
 pub fn bundled_backend(exe: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
