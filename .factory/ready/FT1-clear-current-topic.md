@@ -440,3 +440,18 @@ Scheduled ship merged reviewed head `233e6f2a00604dcb6eb4e2d9a7409d769d804b4f` c
 `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
 
 The same gate failed at the same line on unchanged `master`, and Codex confirmed the flagged file is identical in both trees. The gate did not reach `go test ./...`. Rolled back the temporary merge and moved FT1 back to `review/`. No base push or release tag.
+
+## factory · review · 2026-12-05 04:26
+head: 29e7765a82a85859d01f8538f274a7f627a3edab
+verdict: pass
+notes:
+- Ship sent the previous head back because `go vet` stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file matches `origin/master`. Not an FT1 finding. Not fixed on this branch.
+- `origin/master` was not in the branch. Merged it cleanly; no conflicts. Reviewed head `29e7765a`.
+- [P2] cmd/mistermorph/consolecmd/streaming.go:747: every streamed frame still calls GetTopic, which takes the shared store lock and can scan retained tasks for recovery. An interrupted task in another topic can be canceled and lose its recorded output. Use a generation lookup that preserves clear ordering without running recovery on every frame.
+- [P2] web/console-nsh/pages/chat/chatController.ts:4385: if the history check fails after an ordinary message is accepted, the Console replaces the visible transcript with an empty placeholder even when no clear occurred. Keep the confirmed history, hold the unverified reply, and retry the check.
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:19: a failed topic lookup falls back to generation zero, so the context inspector can show the pre-clear snapshot when the topic store is unavailable. Propagate the lookup error before reading the snapshot.
+- [P2] internal/llmselect/command.go:114: an automatic route lookup error now prevents `/models reset` from clearing the manual override in every runtime that uses the command. Restore the existing reset, and report the route-display error separately.
+- The activity-poll recovery noted on the previous head also runs on `origin/master`. Not an FT1 finding.
+- gofmt passed. `go vet ./...` stopped at the base warning above. A separate `go test ./...` failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. Those subtests also failed on `origin/master`.
+- nsh check passed with pinned nsh 0.8.0. All 62 focused `/clear` tests and 9 profile tests passed. The Console script ran 228 native files; its nine failing native files and the color-token check also failed on `origin/master`.
+- No physical tablet or installed desktop app was checked. No unpinned installs.
