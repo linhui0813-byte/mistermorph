@@ -122,3 +122,7 @@ notes:
 - gofmt passed. go vet stopped at the base warning above. A separate `go test ./...` passed 173 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file matches origin/master.
 - nsh check was not run: pinned nsh 0.8.0 needs rustc 1.97 to build nsh-extra, and this machine has rustc 1.94. This head changes no Console sources. The full Console suite was not run.
 - No live WeCom smoke test, native keyring check, or visual check of the settings pane. No unpinned installs.
+
+## factory · 2026-12-04 22:14
+
+Scheduled ship did not push FT3. It merged cleanly into master at `79e6a298df270b901b8eb42b47613e1376c956a4`, but the required Go gate failed: `go: downloading github.com/spf13/viper v1.19.0`. The local merge was rolled back.
