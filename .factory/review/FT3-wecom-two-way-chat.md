@@ -126,3 +126,7 @@ notes:
 ## factory · 2026-12-04 22:14
 
 Scheduled ship did not push FT3. It merged cleanly into master at `79e6a298df270b901b8eb42b47613e1376c956a4`, but the required Go gate failed: `go: downloading github.com/spf13/viper v1.19.0`. The local merge was rolled back.
+
+## factory · 2026-12-04 22:15
+
+Correction to the preceding ship report: the Viper download was routine, not the failure. The required gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same diagnostic reproduced on unmerged `master` at `79e6a298df270b901b8eb42b47613e1376c956a4`; FT3 did not introduce it. Formatting passed; the subsequent `go test ./...` step did not run.
