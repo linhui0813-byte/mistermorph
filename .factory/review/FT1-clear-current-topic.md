@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 5
+round: 6
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -475,3 +475,12 @@ notes:
 - gofmt passed. go vet stopped at the base warning above. A separate go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. Those subtests also failed on origin/master.
 - nsh check passed with pinned nsh 0.8.0 and rustc 1.99.1. The Console script finished 228 files, 13 failed. Those failures also failed on origin/master. All 62 focused /clear tests passed.
 - No physical tablet or installed desktop app was checked. No installs.
+
+## factory · 2026-12-05 09:19
+Fix round 6 of 10 pushed at `daa7afa404c8a56dc45fd178af51c02325fbaec3`. Opening a local task WebSocket and reading each frame now checks the task and topic generation together without running recovery. A frame from before `/clear` sends only a generation-change marker and closes the stream; its old reply is not forwarded. Remote streams keep their existing relay behavior.
+
+`TestConsoleTaskStreamPreservesInterruptedTaskAfterClear` failed on `29e7765a`: a late frame canceled an interrupted task in another topic and erased its output. On this commit the task kept its status and output through the late frame and reconnect. Focused streaming and isolation tests passed five consecutive runs; the new regression and the earlier isolation checks also passed in independent verification. Formatting and vet for the affected packages passed.
+
+The configured Go gate still stops after retry and independent verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run passed 172 packages and failed only three macOS installer assertions; those failures and the vet warning reproduced on unchanged `origin/master`. No UI sources changed. The Console suite, installed desktop app and physical tablet were not tested this round. No installs.
+
+Moved from `new/` to `review/` for independent review. Not merged or deployed.
