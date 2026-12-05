@@ -46,3 +46,9 @@ notes:
 - No physical Mac or Android app, and no live signed-in Grok account, was checked. No installs.
 
 Moved to `ready/`.
+
+## factory · 2026-12-05 19:47
+
+Scheduled ship returned FT4 to review. The exact reviewed feature head `3eee9ecd7b1bea57d324dc9e3de1d317c6947c28` merged cleanly with `morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0`. The configured Go gate (formatting, vet, and full Go tests) and `nsh check` passed. The required Console suite exited 1: seven headless test files still failed after isolated retry, and two style checks failed. The 18 Grok tests and all 10 Chrome test files passed.
+
+Headless failures: `chat-file-paste` (`expected 3 to be 2`), `chat-markdown-tables`, `font-size`, and `mobile-popup` (30-second timeouts), `chat-topic-touch-drag`, `dialog-sheet`, and `mobile-bottom-nav`. Style checks: `color-steps` flagged `components/chat/ChatModeMenu.tsx:124` and `type-scale` flagged `pages/login/LoginPage.tsx:185`. Earlier runs reported baseline failures in Console; this ship did not waive the suite or verify these nine failures on the current base alone. Recheck against the current product base before retrying. No product push, tag, or deployment.
