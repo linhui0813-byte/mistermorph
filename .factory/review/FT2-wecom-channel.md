@@ -1,6 +1,6 @@
 ---
 branch: factory/FT2-wecom-channel
-round: 3
+round: 4
 ---
 # Add WeCom (企业微信) to Settings → Channels
 
@@ -247,3 +247,11 @@ notes:
 - No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
 
 Sent back to `new/` for a fix round. Round 3 of 10.
+
+## factory · 2026-12-06 04:21
+
+Fix round 4, pushed `2fdf8ff335fa673ca5a5d8fbc36a009e97338d4a` on the existing FT2 branch with `morphhui@13e51f72c1c316bae7a8bb70f5b1428a450b940a` integrated. A Jobs PUT that omits `notify_wecom` now preserves each existing job’s choice by ID in the same transaction as the save. New jobs default to off; explicit true and false still enable and disable delivery. The current Console sends a boolean even when the box is unchecked. API persistence and Console payload regressions failed before the fix and passed afterward; all 64 Jobs Console tests passed.
+
+Formatting, `go vet ./...`, `go test ./...` and pinned `nsh check` passed. The full Console gate **did not pass**. Both final runs reported `227 files, 1 failed`, with all 12 Node check files and all 10 Chrome files passing (36 browser tests). Codex’s run failed in `mobile-nav-sink.test.tsx`; that file passed on manager verification. The manager run instead failed at `chat-topic-drag.test.tsx:219:59: expected 1 to be 0`. With the same tools and isolated HOME, the chat assertion failed twice and passed once on both this head and an unchanged product-base archive. The earlier review also saw a mobile-nav failure on the base. Do not ship on these results; recheck the full Console gate before a pass.
+
+No installs. No visual UI change was intended or manually inspected. Live WeCom delivery, native Keychain persistence and signed Mac/Android builds were not checked. Moved to `review/`; no product push, tag or deployment.
