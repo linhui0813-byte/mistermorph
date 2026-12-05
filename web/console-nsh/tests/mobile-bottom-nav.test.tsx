@@ -15,7 +15,7 @@ const SLOTS = ["mobile-nav-chat", "mobile-nav-contacts", "mobile-nav-todo", "mob
 const MIN_TARGET = 44;
 
 async function openNav(width: number, height: number, extra: Record<string, unknown> = {}) {
-  const app = await open("./fixtures/mobile-bottom-nav-app.tsx", { width, height, platform: "android", locale: "en-US", ...extra });
+  const app = await open("./fixtures/mobile-bottom-nav-app.tsx", { width, height, platform: "android", locale: "en-US", clock: {}, ...extra });
   const frames = () => JSON.parse(app.texts().find((text) => text.startsWith("{")) ?? "{}") as Record<string, Frame>;
   await app.waitFor("id:mobile-bottom-nav");
   await app.waitUntil(() => SLOTS.every((slot) => frames()[slot]));

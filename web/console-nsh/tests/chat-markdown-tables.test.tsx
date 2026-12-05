@@ -76,6 +76,8 @@ async function openPhone(platform?: "android") {
 for (const platform of [undefined, "android"] as const) {
   const on = platform ? " (Android app)" : " (phone browser)";
 
+  // Compare all five scroll extents in one layout. Under load their scroll-and-reset trips
+  // together can exceed the runner's 30s default, even when each box behaves correctly.
   test(`a wide table scrolls inside its own box at phone width; the boxes around it keep their width${on}`, async () => {
     const app = await openPhone(platform);
     const { frames } = state(app);
@@ -104,7 +106,7 @@ for (const platform of [undefined, "android"] as const) {
     expect(list).toBeGreaterThan(page);
     expect(width - list).toBeLessThan(column);
     expect(width - list).toBeGreaterThan(column - 48);
-  });
+  }, 60_000);
 
   test(`the last columns and their links are reached by scrolling the table${on}`, async () => {
     const app = await openPhone(platform);

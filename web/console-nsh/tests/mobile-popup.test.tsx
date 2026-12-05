@@ -61,6 +61,7 @@ async function openFixture(options: Options = {}) {
     locale: "en-US",
     platform,
     safeArea: options.safeArea ?? null,
+    clock: {},
     reducedMotion: options.reducedMotion ?? false,
     host: { params: { long: !!options.long } },
   });

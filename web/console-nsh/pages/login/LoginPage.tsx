@@ -182,7 +182,7 @@ export function LoginPage() {
             testID="login-logo"
             style={{ width: 48, height: 48 }}
           />
-          <If when={platform.os === "android"}><Text class="mt-1 text-sm font-medium text-foreground">MorphHui</Text></If>
+          <If when={platform.os === "android"}><Text class="mt-1 text-sm text-(--text-sm) font-medium text-foreground">MorphHui</Text></If>
         </View>
         {/* On the card's fill, as the settings panels are, not the page's paper. */}
         <ObserveSection variant="boxed" class="bg-card" title={t("login_subtitle")} gap={0}>

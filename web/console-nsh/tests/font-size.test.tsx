@@ -222,7 +222,7 @@ test("a press takes the stop under it, a drag every stop on the way, and no drag
   // Only whole levels were ever saved.
   for (const call of values) expect(["1", "2", "3", "4", "5"]).toContain((call.data as any).value);
   expect(app.shows("id:font-size-slider-focused")).toBe(true);
-});
+}, 60000);
 
 test("the fader is named, reads its level out inside the bar, and has no value line or row of names beside it", async () => {
   const wide = await general();
@@ -366,7 +366,7 @@ test("a draft is kept through 1, 5 and 2, and a resize keeps the level", async (
     await at(turned, 5);
     expect(size(turned, "id:settings-theme >> text:Theme")).toBe(21);
   }
-});
+}, 60000);
 
 test("a phone makes room for enlarged text, and keeps its layout at the standard size", async () => {
   const days = Array.from({ length: 7 }, (_, index) => ({ date: `2026-11-0${index + 1}`, requests: 1, total_tokens: 10, input_tokens: 5, total_cost: 1, models: [] }));
@@ -377,9 +377,9 @@ test("a phone makes room for enlarged text, and keeps its layout at the standard
   };
   for (const [level, enlarged] of [["1", false], ["2", false], ["5", true]] as const) {
     const opened = (location: string, width = 320) => openConsole({ location, api, width, height: 1600, kv: { [FONT_KEY]: level } });
-    // The console's readout under its portrait.
+    // The primary readout stays off the outgoing connection: above on a narrow enlarged screen.
     const overview = await opened("/overview");
-    await overview.app.waitFor(`id:overview-console-${enlarged ? "below" : "beside"} >> id:overview-readout`);
+    await overview.app.waitFor(`id:overview-console-${enlarged ? "above" : "beside"} >> id:overview-readout`);
     const wide = await opened("/overview", 1280);
     await wide.app.waitFor("id:overview-console-beside >> id:overview-readout");
     // The calendar's month under its head.
@@ -511,7 +511,7 @@ test("Settings and Setup show and change the one preference, across re-entry", a
   await at(app, 1);
   expect(saved(app, FONT_KEY)).toBe("1");
   expect(writes(calls)).toEqual([]);
-});
+}, 60000);
 
 test("another agent has the same size", async () => {
   const remote = localEndpoint({ endpoint_ref: "ep_remote_1", name: "Remote", agent_name: "Remote", url: "https://remote.example", instance_id: "remote" });

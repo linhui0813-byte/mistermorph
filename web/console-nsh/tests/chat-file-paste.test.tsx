@@ -752,7 +752,9 @@ test("in the desktop app a copied file whose name holds a backslash is asked for
 
 test("in a desktop app that does not hold text everything else stays an ordinary paste: nothing is asked, uploaded, chosen or said", async () => {
   const { app, asked, hostUploads, uploads, calls } = await openChat({ ...DESKTOP, disk: { "/home/me/real.txt": { name: "real.txt" } } });
-  const before = calls.filter((call) => call.method === "POST").length;
+  // The stream requests a fresh connection ticket in the background, independently of the paste.
+  const posted = () => calls.filter((call) => call.method === "POST" && call.path !== "/stream/ticket").map((call) => call.uri || call.path);
+  const before = posted();
   // Words: the host is not asked at all.
   for (const text of ["see /home/me/real.txt", "~/real.txt", "./real.txt", "*.txt", "\\\\server\\a", "file://server/share/a", "https://example.com/a", "/home/me/real.txt\nand words"]) {
     await app.clear("id:chat-composer-input");
@@ -773,7 +775,7 @@ test("in a desktop app that does not hold text everything else stays an ordinary
   await sleep(200);
   expect(hostUploads).toEqual([]);
   expect(uploads).toEqual([]);
-  expect(calls.filter((call) => call.method === "POST").length).toBe(before);
+  expect(posted()).toEqual(before);
   expect(app.count("role:button[Retry upload]")).toBe(0);
   quiet(app);
 });
