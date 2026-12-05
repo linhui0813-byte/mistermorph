@@ -221,3 +221,9 @@ notes:
 - No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
 
 Moved to `ready/`.
+
+## factory · 2026-12-05 21:58
+
+Scheduled ship returned FT2 to `review/`. The fresh passing review covered the exact branch head `b73615044904be03393d88e96f96a88c38ab4d71` against `morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0`. The local merge was clean and produced the same tree as the reviewed head. The Go gate (formatting, vet, and all tests), `nsh check`, and the targeted WeCom settings and Jobs suites passed.
+
+The required `web/console-nsh/scripts/test.sh` exited 1 after retries. Five headless test files (chat markdown tables, dialog sheet, font size, mobile bottom nav, and mobile popup) and both style checks also failed on the unchanged product base. Chrome failed to start under the full run's filesystem guard; a separate isolated browser rerun passed all 36 tests. The full Console gate still did not pass. Get a passing full Console run before shipping; don't treat the reproduced base failures as FT2 regressions. No product push, tag, or deployment.
