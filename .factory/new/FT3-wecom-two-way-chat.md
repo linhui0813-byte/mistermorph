@@ -235,3 +235,24 @@ Moved to `ready/`.
 ## factory · 2026-12-05 22:45
 
 Scheduled ship returned FT3 to review. The latest passing review matched feature head `984af6ddeb919abace5503bde0887fca2c793bbe` and product base `morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0`. The local merge candidate `6438ebe72bdd2397fb2f0621b6b101437fce404c` passed gofmt, `go vet ./...`, `go test ./...`, and `nsh check` (on retry), but the required Console runner `sh scripts/test.sh` exited 1 (227 test files, 8 failures after retries; all 10 Chrome checks passed). Persistent headless failures: `chat-file-paste`, `chat-markdown-tables`, `chat-paste-intent`, `chat-topic-touch-drag`, `dialog-sheet`, and `font-size`. The Node checks also failed: `color-steps.test.mjs` flagged `bg-background` in `ChatModeMenu.tsx:124`; `type-scale.test.mjs` flagged `text-sm` in `LoginPage.tsx:185`. Neither cited source file changed in the merge. Reproduce the failures on the product base before attributing them to FT3. No product commit or tag was pushed.
+
+## factory · review · 2026-12-06 04:33
+head: f7242c71dda9abfa50a0300ca6ca2d09165cf307
+base: morphhui@13e51f72c1c316bae7a8bb70f5b1428a450b940a
+verdict: fix
+fix:
+- [P1] cmd/mistermorph/consolecmd/managed_runtime.go:561: A pending macOS Keychain prompt can hold a later reload after the supervisor has canceled the other managed channels. Let WeCom startup exit on cancellation even if the credential read is still pending.
+notes:
+- Ship sent the previous head back because the Console suite failed. Merged origin/morphhui at 13e51f72c1c316bae7a8bb70f5b1428a450b940a into the branch. No conflict. Reviewed head f7242c71dda9abfa50a0300ca6ca2d09165cf307.
+- The round-2 P1 remains fixed when the mock keyring returns an error. Shared config reload continues, WeCom stops, and disabling chat does not read the secret.
+- [P2] internal/channelruntime/wecom/runtime.go:183: duplicate callbacks take a worker slot before the inbox claim and hold it while the original turn runs. A burst of redeliveries can fill the eight slots and drop an unrelated approved message. Claim, or reject a duplicate, before taking a slot.
+- [P2] internal/channelruntime/wecom/protocol.go:163: a missing acknowledgement for one reply closes the shared socket and cancels other chats' runs. Those messages are already claimed, so a reconnect cannot recover them. Leave a healthy socket open; keep the timed-out reply non-replayable.
+- [P2] internal/channelruntime/wecom/runtime.go:125: every rejected subscription parks the bot until a reload, including a transient server rejection. Preserve the response code and retry transient failures with backoff.
+- [P2] internal/configsettings/fields.go:215: config_get advertises the WeCom secret as settable, but config_set rejects a new literal before secure storage runs. Mark the field read-only to the agent and direct admins to the write-only Settings input.
+- [P3] web/console-nsh/pages/settings/store.ts:1172: the Channels tile shows running when the opt-in is saved, including before the runtime applies it and after WeCom rejects the credentials. Use the live runtime status, or label it "Enabled."
+- [P3] assets/config/config.example.yaml:949: the WeChat bot-mode comment sits above the WeCom block. Move it back above `wechat:`.
+- gofmt passed. `go vet ./...` passed. `go test ./...` passed.
+- `nsh check` passed with nsh 0.8.0 and rustc 1.99.1. `scripts/test.sh` ran 227 files and 1 failed after retry. 226 headless files passed. All 12 Node checks passed. All 10 Chrome checks passed. The six headless files and two style checks that failed the previous ship passed on this head.
+- `tests/stats.test.tsx:223` failed in the suite and again alone: `expected true to be false`. Four runs on origin/morphhui passed. The Stats source and test match the product base. Cause unverified. Not an FT3 finding. Not a rebuild.
+- No live WeCom delivery, real Keychain prompt, or signed Mac and Android build was checked. No installs.
+- Round 2 of 10, so this goes back to `new/` for a fix round.
