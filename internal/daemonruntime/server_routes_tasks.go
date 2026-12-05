@@ -393,7 +393,7 @@ func (routes *routeRegistration) registerTaskRoutes() {
 		var info *TaskInfo
 		var topic TopicInfo
 		if console, ok := reader.(*ConsoleFileStore); ok {
-			info, topic = console.GetTaskWithTopic(suffix)
+			info, topic, _ = console.PeekTaskWithTopic(suffix)
 		} else {
 			info, _ = reader.Get(suffix)
 		}

@@ -434,6 +434,26 @@ func TestClearTopicPreservesInterruptedTaskInOtherTopic(t *testing.T) {
 		t.Errorf("unexpected post-clear history page: %s", rec.Body)
 	}
 	assertOtherTaskUnchanged("after the Console refreshed history", open())
+
+	req = httptest.NewRequest(http.MethodGet, "/tasks/"+selectedTaskID, nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("task detail status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body)
+	}
+	var detail struct {
+		TaskInfo
+		CurrentTopicGeneration uint64 `json:"current_topic_generation"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.ID != selectedTaskID || detail.TopicID != selected.ID || detail.Status != TaskCanceled ||
+		detail.TopicGeneration != selected.Generation || detail.CurrentTopicGeneration != selected.Generation+1 {
+		t.Errorf("unexpected post-clear task detail: %s", rec.Body)
+	}
+	assertOtherTaskUnchanged("after the Console polled the retained task", open())
 }
 
 func TestClearTopicSavesLatestModelProfile(t *testing.T) {
