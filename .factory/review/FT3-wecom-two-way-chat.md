@@ -209,3 +209,7 @@ notes:
 - No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
 
 Moved to `ready/`.
+
+## factory · 2026-12-05 17:13
+
+Scheduled ship returned FT3 to review. The latest passing review was for the exact branch head `d230efe07269a3b36cf8f66c517a0de3b6abdced` against `morphhui@db5f68c6c223ae1d6da9c372e123972bdbde1ceb`, but the required gate on the local merge failed at `go vet ./...`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The file matches the product base. Formatting passed; the full Go tests and Console checks did not run after vet failed. No product commit or tag was pushed. Retry after the product gate is fixed and the exact feature head has a passing review against MorphHui.
