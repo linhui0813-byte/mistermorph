@@ -247,6 +247,7 @@ async function fetchEndpoints() {
         mode: item && typeof item.mode === "string" ? item.mode : "",
         can_submit: toBool(item && item.can_submit, false),
         health_pending: toBool(item && item.health_pending, false),
+        hidden: toBool(item && item.hidden, false),
         submit_endpoint_ref:
           item && typeof item.submit_endpoint_ref === "string" ? item.submit_endpoint_ref : "",
         profile_image_url: item && typeof item.profile_image_url === "string" ? item.profile_image_url : "",

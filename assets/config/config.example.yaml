@@ -737,6 +737,8 @@ console:
   password: "" # or set via MISTER_MORPH_CONSOLE_PASSWORD
   # Bcrypt hash string, e.g. "$2a$..."
   password_hash: "" # or set via MISTER_MORPH_CONSOLE_PASSWORD_HASH
+  # Hide the built-in agent from the switcher when connected agents are configured.
+  hide_local_agent: false
   # Session TTL for console bearer token (7 days).
   session_ttl: "168h"
   # How the Console's user is addressed: the first question of Setup. One line of 1 to 80

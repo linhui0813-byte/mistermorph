@@ -78,7 +78,8 @@ video = [
     "dep:gstreamer-app",
     "dep:gstreamer-video",
 ]
-websocket = ["nsh-core/websocket"]
+# The global JavaScript WebSocket also needs the engine to enable its native transport.
+websocket = ["nsh-engine/websocket"]
 webview = [
     "dep:wry",
     "dep:gtk",

@@ -633,3 +633,81 @@ func TestHandleProxyDownloadRejectsNonFilesDownloadURI(t *testing.T) {
 		t.Fatalf("client download path = %q, want empty", client.lastDownloadPath)
 	}
 }
+
+func TestHandleAttachmentSelectsOwningEndpoint(t *testing.T) {
+	caesar := &stubRuntimeEndpointClient{
+		downloadStatus: http.StatusOK,
+		downloadHeader: http.Header{"Content-Type": {"image/png"}, "Content-Disposition": {"inline"}},
+		downloadRaw:    []byte("Caesar's file"),
+	}
+	antony := &stubRuntimeEndpointClient{downloadStatus: http.StatusNotFound}
+	s := &server{endpointByRef: map[string]runtimeEndpoint{
+		"caesar": {Client: caesar},
+		"antony": {Client: antony},
+	}}
+	query := "topic_id=topic&task_id=task&id=file&preview=1"
+	for _, tt := range []struct {
+		ref    string
+		status int
+	}{
+		{"caesar", http.StatusOK},
+		{"antony", http.StatusNotFound},
+		{"unknown", http.StatusBadRequest},
+	} {
+		t.Run(tt.ref, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/attachments?"+query+"&endpoint="+tt.ref, nil)
+			rec := httptest.NewRecorder()
+			s.handleEndpointAttachment(rec, req)
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.status)
+			}
+			if tt.status == http.StatusOK {
+				if rec.Body.String() != "Caesar's file" || rec.Header().Get("Content-Type") != "image/png" ||
+					rec.Header().Get("Content-Disposition") != "inline" ||
+					rec.Header().Get("Content-Security-Policy") == "" {
+					t.Fatal("attachment bytes or preview headers were lost")
+				}
+			}
+		})
+	}
+	wantPath := "/attachments?id=file&preview=1&task_id=task&topic_id=topic"
+	if caesar.downloadCalls != 1 || antony.downloadCalls != 1 ||
+		caesar.lastDownloadPath != wantPath || antony.lastDownloadPath != wantPath {
+		t.Fatal("attachment request went to the wrong endpoint")
+	}
+}
+
+func TestHandleEndpointsHidesLocalAgentOnlyWhenRemotesAreConfigured(t *testing.T) {
+	s := &server{
+		cfg: serveConfig{hideLocalAgent: true},
+		endpoints: []runtimeEndpoint{
+			{Ref: consoleLocalEndpointRef},
+			{Ref: "ep_caesar"},
+			{Ref: "ep_antony"},
+		},
+	}
+	check := func(want ...bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.handleEndpoints(rec, httptest.NewRequest(http.MethodGet, "/api/endpoints", nil))
+		var body struct {
+			Items []struct {
+				Hidden bool `json:"hidden"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Items) != len(want) {
+			t.Fatalf("got %d endpoints, want %d", len(body.Items), len(want))
+		}
+		for i, hidden := range want {
+			if body.Items[i].Hidden != hidden {
+				t.Fatalf("endpoint %d hidden = %t, want %t", i, body.Items[i].Hidden, hidden)
+			}
+		}
+	}
+	check(true, false, false)
+	s.endpoints = s.endpoints[:1]
+	check(false)
+}

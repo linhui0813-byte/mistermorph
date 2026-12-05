@@ -202,7 +202,7 @@ export function buildSettingsSearchIndex(t, { sections = [], channels = [], tool
   if (has("console")) {
     const where = [sectionTitles.get("console")];
     entries.push(...fieldEntries(REMOTE_CONTROL_CONFIG_GROUPS, where, { section: "console" }));
-    entries.push(...fieldEntries(CONSOLE_DEPLOYMENT_CONFIG_GROUPS, [...where, t("remote_advanced_title")], { section: "console" }));
+    entries.push(...fieldEntries(CONSOLE_DEPLOYMENT_CONFIG_GROUPS, where, { section: "console" }));
   }
 
   return entries.map((entry, index) => ({

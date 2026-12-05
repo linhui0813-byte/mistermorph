@@ -1,5 +1,10 @@
 # Repository Guidelines
 
+## MorphHui Rules
+
+1. **Commit and push.** Once a MorphHui change is verified, commit only that change and push it to our fork’s product branch—not to upstream or `master`. If the push fails or is blocked, say so.
+2. **Prefer official code.** Verify the official feature on Mac and Android before removing our code. Remove only what it replaces; keep any MorphHui behavior it doesn’t cover.
+
 ## Project Structure & Module Organization
 
 - `cmd/mistermorph/`: CLI entrypoint and subcommands.

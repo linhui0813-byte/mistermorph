@@ -143,13 +143,13 @@ test("is idempotent and keeps what nsh already declares", () => {
 // Every android:label in the manifest, in order.
 const labels = (xml) => [...xml.matchAll(/android:label="([^"]*)"/g)].map((m) => m[1]);
 
-test("names the app Morph in place of nsh.json's name, and nothing else changes", () => {
-  assert.equal(LABEL, "Morph");
+test("names the app MorphHui in place of nsh.json's name, and nothing else changes", () => {
+  assert.equal(LABEL, "MorphHui");
   const out = patchManifest(NSH_MANIFEST);
   // The application's label is the only one: the launcher activity inherits it.
-  assert.deepEqual(labels(out), ["Morph"]);
+  assert.deepEqual(labels(out), ["MorphHui"]);
   assert.ok(!out.includes("Mister Morph"));
-  assert.match(out, /<application [^>]*android:label="Morph" android:icon="@mipmap\/ic_launcher"\n/);
+  assert.match(out, /<application [^>]*android:label="MorphHui" android:icon="@mipmap\/ic_launcher"\n/);
   // The package, the icon, the theme and the launcher stay nsh's.
   assert.match(out, /<manifest [^>]*package="com\.mistermorph\.console">/);
   assert.equal(out.split('package="').length, 2);
@@ -165,7 +165,7 @@ test("takes the place of a string resource label, and adds one where there is no
     NSH_MANIFEST.replace(' android:label="Mister Morph"', ""),
   ]) {
     const out = patchManifest(manifest);
-    assert.deepEqual(labels(out), ["Morph"]);
+    assert.deepEqual(labels(out), ["MorphHui"]);
     assert.ok(!out.includes("app_name"));
     assert.match(out, /android:icon="@mipmap\/ic_launcher"/);
     assert.equal(patchManifest(out), out);
@@ -200,17 +200,17 @@ test("relabels a launcher that labels itself, and keeps the other components' la
   // The application, nsh's activity, its launcher filter and the launcher alias are Morph; the
   // share activity, its filter, the other alias and the settings activity keep their labels.
   assert.deepEqual(labels(out), [
-    "Morph",
-    "Morph",
-    "Morph",
-    "Morph",
+    "MorphHui",
+    "MorphHui",
+    "MorphHui",
+    "MorphHui",
     "Share to Mister Morph",
     "Send to Mister Morph",
     "Other",
     "@string/settings",
   ]);
-  assert.match(out, /<activity android:label="Morph" android:name="com\.longbridge\.nsh\.AppActivity"/);
-  assert.match(out, /android:label="Morph" android:exported="true">\n {12}<intent-filter>/);
+  assert.match(out, /<activity android:label="MorphHui" android:name="com\.longbridge\.nsh\.AppActivity"/);
+  assert.match(out, /android:label="MorphHui" android:exported="true">\n {12}<intent-filter>/);
   assert.equal(out.split("android.intent.category.LAUNCHER").length, 3);
   assert.equal(patchManifest(out), out);
 });

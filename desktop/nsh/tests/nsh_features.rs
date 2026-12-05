@@ -57,3 +57,13 @@ fn builds_every_default_runtime_feature_it_does_not_leave_out() {
     let stale: Vec<&String> = left_out.difference(&defaults).collect();
     assert!(stale.is_empty(), "{stale:?} in LEFT_OUT are no longer default features: take them out of LEFT_OUT");
 }
+
+#[test]
+fn desktop_websocket_feature_enables_the_javascript_transport() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runtime = manifest(&root.join("vendor/nsh-platform-gpui/Cargo.toml"));
+    assert!(
+        strings(runtime["features"].get("websocket")).contains("nsh-engine/websocket"),
+        "nsh-core/websocket alone leaves the desktop Console's global WebSocket without a native transport"
+    );
+}

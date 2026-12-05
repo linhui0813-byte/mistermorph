@@ -6,14 +6,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "macos")]
+const NAMESPACE: &str = crate::macos_standalone::APP_ID;
+#[cfg(not(target_os = "macos"))]
+const NAMESPACE: &str = "mistermorph";
+
 /// `<config dir>/mistermorph/desktop`: window state, saved values, the last location.
 pub fn config_root() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("mistermorph").join("desktop"))
+    dirs::config_dir().map(|dir| dir.join(NAMESPACE).join("desktop"))
 }
 
 /// `<cache dir>/mistermorph/desktop`: the log, downloaded updates and backends, the app's assets.
 pub fn cache_root() -> Option<PathBuf> {
-    dirs::cache_dir().map(|dir| dir.join("mistermorph").join("desktop"))
+    dirs::cache_dir().map(|dir| dir.join(NAMESPACE).join("desktop"))
 }
 
 pub fn log_file() -> Option<PathBuf> {
@@ -42,6 +47,7 @@ pub fn update_cache_dir() -> Option<PathBuf> {
 }
 
 /// `MISTERMORPH_DESKTOP_BACKEND_CACHE_DIR`, or `<cache>/mistermorph/desktop/backend`.
+#[cfg(not(target_os = "macos"))]
 pub fn backend_cache_dir() -> Option<PathBuf> {
     match std::env::var("MISTERMORPH_DESKTOP_BACKEND_CACHE_DIR") {
         Ok(dir) if !dir.trim().is_empty() => Some(PathBuf::from(dir.trim())),
@@ -51,7 +57,7 @@ pub fn backend_cache_dir() -> Option<PathBuf> {
 
 /// Where nsh keeps the app's own data (`nsh/storage`, which the console does not use).
 pub fn nsh_data_dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|dir| dir.join("mistermorph").join("desktop").join("nsh"))
+    dirs::data_dir().map(|dir| dir.join(NAMESPACE).join("desktop").join("nsh"))
 }
 
 /// `~` and `~/x` expanded (pathutil.ExpandHomePath).

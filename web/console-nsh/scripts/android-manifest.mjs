@@ -19,7 +19,7 @@
 //   (nsh declares it itself from nsh.json's `webview.media`; added here when it did not). A
 //   permission implies its hardware is required, and a camera is not required to install the app:
 //   the server's address can be typed.
-// - the display name: the launcher and the system's app settings show "Morph" (LABEL), while nsh
+// - the display name: the launcher and the system's app settings show "MorphHui" (LABEL), while nsh
 //   labels the app with nsh.json's name, which the desktop app and the web Console keep. It is a
 //   literal, not a string resource, so no locale's resources can name the app otherwise; a launcher
 //   activity, alias or intent filter that labels itself takes it too, other components keep theirs.
@@ -35,7 +35,7 @@ export const NOTIFICATION_OPEN_ACTIVITY = "com.mistermorph.console.NotificationO
 export const NOTIFIER_JOB = "com.mistermorph.console.TaskNotifierJob";
 export const SAVE_ACTIVITY = "com.mistermorph.console.SaveDocumentActivity";
 const CREATE_DOCUMENT = "android.intent.action.CREATE_DOCUMENT";
-export const LABEL = "Morph";
+export const LABEL = "MorphHui";
 const LABEL_ATTRIBUTE = /(\sandroid:label\s*=\s*)("[^"]*"|'[^']*')/;
 const LAUNCHER = "android.intent.category.LAUNCHER";
 // The configuration changes nsh's own activity handles, so a rotation does not restart the question.

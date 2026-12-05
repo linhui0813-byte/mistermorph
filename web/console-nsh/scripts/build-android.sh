@@ -4,32 +4,38 @@
 # login page (lib/mobileHost.ts). Needs nsh 0.8.0 with its Android runtime (`nsh component add
 # android`, added here when missing) and that release's nsh.aar (embedding SDK, fetched and checked
 # here when missing), Node, a JDK, curl, unzip and the Android SDK (build tools and
-# `platforms;android-35`, found through ANDROID_HOME); no NDK, no Gradle. The app's own Java (android/src: voice input's
+# `platforms;android-35` or a newer platform via ANDROID_COMPILE_PLATFORM, found through ANDROID_HOME).
+# No NDK, no Gradle. The app's own Java (android/src: voice input's
 # recorder, the task notifications' background watcher, saving files, and nsh 0.8.0's InputBox with
 # pasted images read within a bound, in place of the runtime's) goes into the runtime's classes.dex
 # (scripts/android-host.sh). nsh-extra (nsh.json) is left out of Android: the app records with its
 # native part, so the prebuilt runtime is all it needs.
 #
-#   scripts/build-android.sh [--out FILE] [--abi ABI]... [--format apk|aab] [--run]
+#   scripts/build-android.sh [--out FILE] [--abi ABI]... [--format apk|aab] [--build CODE]
 #                            [--keystore FILE --key-alias ALIAS]   (password: NSH_KEYSTORE_PASSWORD)
 #
 # Without --keystore the APK is signed with the debug key. VERSION (0.3.80) sets the version name
-# and the version code (3080).
+# and the version code (3080); --build overrides the latter. The default ID is rehearsal only.
+# Build first; installation is a separate, device-scoped step after verifying the APK.
 set -euo pipefail
 
 app=$(cd "$(dirname "$0")/.." && pwd)
-out="$app/dist-android/MrMorph.apk"
+name=MorphHui
+id=${MORPHHUI_ANDROID_ID:-io.github.linhui0813byte.morphhui.rehearsal}
+[[ "$id" != com.mistermorph.console ]] || { echo "refusing upstream package identity" >&2; exit 1; }
+out="$app/dist-android/MorphHui.apk"
+build=""
 format=apk
-args=()
+args=(--id "$id" --name "$name")
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out="${2:?--out needs a file}"; shift 2 ;;
     --abi) args+=(--abi "${2:?--abi needs a value}"); shift 2 ;;
     --format) format="${2:?--format needs apk or aab}"; args+=(--format "$format"); shift 2 ;;
-    --run) args+=(--run); shift ;;
+    --build) build="${2:?--build needs an increasing Android version code}"; shift 2 ;;
     --keystore) args+=(--keystore "${2:?--keystore needs a file}"); shift 2 ;;
     --key-alias) args+=(--key-alias "${2:?--key-alias needs a value}"); shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -/ { /^set -/!p; }' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -39,9 +45,11 @@ if [[ -n "${VERSION:-}" ]]; then
   # Android installs an update only over a lower or equal version code: one from the version,
   # major * 1000000 + minor * 1000 + patch (0.3.80 is 3080).
   if [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-    args+=(--build "$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))")
+    build=${build:-$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))}
   fi
 fi
+
+[[ -z "$build" ]] || args+=(--build "$build")
 
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [[ -z "$sdk" ]]; then
@@ -70,7 +78,24 @@ fi
 # nsh-embed-android.zip, checked against its published SHA-256 and kept for the next build
 # (NSH_ANDROID_AAR names one instead; nsh 0.4 had it at embed/android/nsh.aar).
 aar="${NSH_ANDROID_AAR:-$nsh_root/embed/android/nsh.aar}"
-if [[ ! -f "$aar" && -z "${NSH_ANDROID_AAR:-}" ]]; then
+shim=$(mktemp -d)
+trap 'rm -rf "$shim"' EXIT
+platform="${ANDROID_COMPILE_PLATFORM:-android-35}"
+android_jar="$sdk/platforms/$platform/android.jar"
+[[ -f "$android_jar" ]] || { echo "missing compile platform: $android_jar" >&2; exit 1; }
+if [[ -n "${NSH_ANDROID_SOURCE_CRATE:-}" && -z "${NSH_ANDROID_AAR:-}" ]]; then
+  # Only javac's classpath is needed from the AAR. Compile the matching published Java
+  # sources locally; the APK still ships the verified release dex and native libraries.
+  [[ "$nsh_version" == 0.8.0 && $(shasum -a 256 "$NSH_ANDROID_SOURCE_CRATE" | cut -d' ' -f1) == 966ad8d4dc57904f46f2a0e08e54a73656d391cc99aad081226c0d14e1d4ab64 ]] || {
+    echo "expected the crates.io nsh-platform-android 0.8.0 source archive" >&2; exit 1;
+  }
+  tar xzf "$NSH_ANDROID_SOURCE_CRATE" -C "$shim" nsh-platform-android-0.8.0/java
+  mkdir -p "$shim/classes"
+  (cd "$shim" && find nsh-platform-android-0.8.0/java -name '*.java' > sources &&
+    javac -source 8 -target 8 -Xlint:-options -encoding UTF-8 -bootclasspath "$android_jar:$build_tools/core-lambda-stubs.jar" -d classes @sources &&
+    jar cf classes.jar -C classes .)
+  aar="$shim/classes.jar"
+elif [[ ! -f "$aar" && -z "${NSH_ANDROID_AAR:-}" ]]; then
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/mistermorph/nsh-embed-android/$nsh_version"
   aar="$cache/nsh.aar"
   if [[ ! -f "$aar" ]]; then
@@ -94,14 +119,11 @@ if [[ ! -f "$runtime/classes.dex" || ! -f "$aar" ]]; then
   exit 1
 fi
 
-shim=$(mktemp -d)
-trap 'rm -rf "$shim"' EXIT
-
 # nsh packages the runtime's classes.dex as it is, so it runs with a copy of the runtime
 # (NSH_RUNTIME) whose classes.dex also holds the app's Java; the native libraries are the runtime's.
 mkdir -p "$shim/nsh-runtime/android/release"
 ln -s "$runtime/lib" "$shim/nsh-runtime/android/release/lib"
-"$app/scripts/android-host.sh" dex "$runtime/classes.dex" "$aar" "$sdk/platforms/android-35/android.jar" \
+"$app/scripts/android-host.sh" dex "$runtime/classes.dex" "$aar" "$android_jar" \
   "$build_tools" "$shim/nsh-runtime/android/release" "$nsh_version"
 
 # The manifest nsh links lacks what the app adds (scripts/android-manifest.mjs): cleartext HTTP (the
@@ -110,7 +132,7 @@ ln -s "$runtime/lib" "$shim/nsh-runtime/android/release/lib"
 # builds), voice input's permission, Application and permission activity, the task
 # notifications' permissions, activities and job, and the save activity with the `<queries>` entry
 # for the system's document picker; and it labels the app with nsh.json's name, which
-# Android's launcher and app settings show as Morph instead. Nor has it a launcher icon that fits
+# Android's launcher and app settings show as MorphHui instead. Nor has it a launcher icon that fits
 # Android's launchers: nsh links one PNG (nsh.json's icon), which they shrink onto a plate. The app's
 # android/res (from design/brand/generator/platforms.py) has the adaptive icon
 # (mipmap-anydpi-v26/ic_launcher), which every device the app runs on (min SDK 26) takes instead,
@@ -121,8 +143,13 @@ ln -s "$runtime/lib" "$shim/nsh-runtime/android/release/lib"
 tools="$shim/sdk/build-tools/$(basename "$build_tools")"
 mkdir -p "$tools"
 for entry in "$sdk"/*; do
-  [[ "$(basename "$entry")" == build-tools ]] || ln -s "$entry" "$shim/sdk/$(basename "$entry")"
+  case "$(basename "$entry")" in build-tools|platforms) continue ;; esac
+  ln -s "$entry" "$shim/sdk/$(basename "$entry")"
 done
+# nsh looks up android-35 to link a targetSdk=35 manifest. A newer compile platform
+# provides those resources as well. Only the temporary SDK view is changed.
+mkdir -p "$shim/sdk/platforms"
+ln -s "$sdk/platforms/$platform" "$shim/sdk/platforms/android-35"
 for entry in "$build_tools"/*; do
   [[ "$(basename "$entry")" == aapt2 ]] || ln -s "$entry" "$tools/$(basename "$entry")"
 done
@@ -142,7 +169,6 @@ EOF
 chmod +x "$tools/aapt2"
 
 node "$app/scripts/generate.mjs"
-name=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).name)' "$app/nsh.json")
 built="$app/.nsh/out/$name.$format"
 rm -f "$built"
 # Since nsh 0.7 `nsh package` builds the app's own runtime library when Cargo is on the machine
@@ -168,14 +194,15 @@ if [[ "$format" == apk ]]; then
       exit 1
     fi
   done
-  # The launcher and the app settings name the app Morph in every locale: each application label
-  # aapt2 reports is Morph, and the launcher activity has it or none of its own (it inherits it).
+  # The launcher and the app settings name the app MorphHui in every locale: each application label
+  # aapt2 reports is MorphHui, and the launcher activity has it or none of its own (it inherits it).
   badging=$("$build_tools/aapt2" dump badging "$built")
+  [[ "$badging" == "package: name='$id' "* ]] || { echo "unexpected APK package" >&2; exit 1; }
   app_labels=$(grep "^application-label" <<<"$badging" || true)
   launcher=$(grep "^launchable-activity:" <<<"$badging" || true)
-  if [[ "$app_labels" != *"application-label:'Morph'"* ]] || grep -qv ":'Morph'$" <<<"$app_labels" ||
-    [[ -z "$launcher" ]] || grep -qvE " label='(Morph)?' " <<<"$launcher"; then
-    echo "the APK is not labelled Morph ($app_labels; $launcher): did nsh stop linking its manifest with aapt2?" >&2
+  if [[ "$app_labels" != *"application-label:'MorphHui'"* ]] || grep -qv ":'MorphHui'$" <<<"$app_labels" ||
+    [[ -z "$launcher" ]] || grep -qvE " label='(MorphHui)?' " <<<"$launcher"; then
+    echo "the APK is not labelled MorphHui ($app_labels; $launcher): did nsh stop linking its manifest with aapt2?" >&2
     exit 1
   fi
   resources=$("$build_tools/aapt2" dump resources "$built")
