@@ -65,7 +65,7 @@ async function atStart(app: App, selector: string) {
 const near = (a: number, b: number, by = 1.5) => Math.abs(a - b) <= by;
 
 async function openPhone(platform?: "android") {
-  const app = await open(FIXTURE, { width: 390, height: 844, locale: "en-US", ...(platform ? { platform } : {}) });
+  const app = await open(FIXTURE, { width: 390, height: 844, locale: "en-US", clock: {}, ...(platform ? { platform } : {}) });
   await app.waitUntil(() => {
     const frames = state(app).frames;
     return ["column", "page", "reply", "question", "panel", "list", "fit", "prose", "empty", "stream"].every((name) => name in frames);
@@ -76,6 +76,8 @@ async function openPhone(platform?: "android") {
 for (const platform of [undefined, "android"] as const) {
   const on = platform ? " (Android app)" : " (phone browser)";
 
+  // Compare all five scroll extents in one layout. Under load their scroll-and-reset trips
+  // together can exceed the runner's 30s default, even when each box behaves correctly.
   test(`a wide table scrolls inside its own box at phone width; the boxes around it keep their width${on}`, async () => {
     const app = await openPhone(platform);
     const { frames } = state(app);
@@ -104,7 +106,7 @@ for (const platform of [undefined, "android"] as const) {
     expect(list).toBeGreaterThan(page);
     expect(width - list).toBeLessThan(column);
     expect(width - list).toBeGreaterThan(column - 48);
-  });
+  }, 60_000);
 
   test(`the last columns and their links are reached by scrolling the table${on}`, async () => {
     const app = await openPhone(platform);

@@ -363,7 +363,10 @@ export function ChatComposer(props: ChatComposerProps) {
   // transcribed, or a sent message is being edited.
   const profileSheetOpen = signal(false);
   const addOpen = signal(false);
-  const inUse = () => focused() || addOpen() || profileSheetOpen() || voiceActive() || props.editQuote !== undefined;
+  // Closing a picker returns focus asynchronously. Keep its row until that handoff,
+  // even if the browser renders between closing the menu and focusing the input.
+  const restoringField = signal(false);
+  const inUse = () => focused() || restoringField() || addOpen() || profileSheetOpen() || voiceActive() || props.editQuote !== undefined;
   const expanded = signal(untracked(inUse));
   effect(() => {
     if (inUse()) {
@@ -625,11 +628,12 @@ export function ChatComposer(props: ChatComposerProps) {
   }
   function sheetClosed() {
     if (!refocusAfterSheet) return;
+    restoringField.set(true);
     // After the item's onSelect, whichever order the menu reports them in.
     setTimeout(() => {
-      if (!refocusAfterSheet) return;
+      if (refocusAfterSheet && !gone && !props.disabled && !untracked(leaving)) field?.focus();
       refocusAfterSheet = false;
-      focus({ preserveSelection: true });
+      restoringField.set(false);
     }, 0);
   }
   function leaveFromSheet(action: () => void) {

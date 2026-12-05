@@ -352,6 +352,7 @@ async function phoneTagView() {
     platform: "android",
     location: "/e/default/chat",
     kv: TAG_VIEW,
+    clock: true,
     api: {
       "GET /proxy:/topics": { body: { items: TOPICS } },
       "GET /proxy:/tasks": { body: { items: [] } },

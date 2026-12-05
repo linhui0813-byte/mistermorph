@@ -26,6 +26,7 @@ async function openFixture(options: { platform?: Platform; width?: number; safeA
   const app = await open("./fixtures/dialog-sheet-app.tsx", {
     width: options.width ?? 390,
     height: HEIGHT,
+    clock: {},
     locale: "en-US",
     platform: options.platform ?? "android",
     safeArea: options.safeArea ?? null,
