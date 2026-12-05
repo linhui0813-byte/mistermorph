@@ -190,3 +190,22 @@ Scheduled ship merged reviewed head `b66670553927f781506fc6a303643ceb293a5b64` c
 ## factory · 2026-12-05 11:00
 
 The factory now targets `origin/morphhui`. Keep this item and its branch, but do not carry over a verdict against `master`. Review the product-relative diff and test on the integrated MorphHui candidate before passing this item. Record `base: morphhui@<full SHA>` in the new review. The product gate must pass before shipping.
+
+## factory · review · 2026-12-05 17:03
+head: d230efe07269a3b36cf8f66c517a0de3b6abdced
+base: morphhui@db5f68c6c223ae1d6da9c372e123972bdbde1ceb
+verdict: pass
+notes:
+- Scheduled ship returned the previous head because `go vet ./...` stops at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file's blob matches `origin/morphhui`. Not an FT3 finding. Not fixed on this branch. The required product gate still stops there, so a ship fails until `morphhui` itself is fixed.
+- Merged `origin/morphhui` at `db5f68c6c223ae1d6da9c372e123972bdbde1ceb` into the branch. Git auto-merged the overlapping settings and config files and kept both sides. No conflict. Reviewed head `d230efe07269a3b36cf8f66c517a0de3b6abdced`.
+- The round-2 P1 remains fixed. Shared config load leaves the WeCom secret unresolved. The runtime resolves it after the old bot has stopped. A lookup failure sets WeCom to error and does not stop the other channels. Disabling chat does not read the secret.
+- Direct messages and group @mentions still match the Intelligent Bot callback: `chatid` is group-only, empty allowlists deny, and a reply reuses the callback `req_id`.
+- [P2] internal/channelruntime/wecom/runtime.go:183: duplicate callbacks take a worker slot before the inbox claim and hold it while the original turn runs. A burst of redeliveries can fill the eight slots and drop an unrelated approved message. Claim, or reject a duplicate, before taking a slot.
+- [P2] internal/channelruntime/wecom/protocol.go:163: a missing acknowledgement for one reply closes the shared socket and cancels other chats' runs. Those messages are already claimed, so a reconnect cannot recover them. Leave a healthy socket open; keep the timed-out reply non-replayable.
+- [P3] web/console-nsh/pages/settings/store.ts:1172: the Channels tile shows running when the opt-in is saved with credentials, including before the runtime applies it and after WeCom rejects them. Use the live runtime status, or label it "Enabled."
+- [P3] assets/config/config.example.yaml:949: the WeChat bot-mode comment sits above the WeCom block. Move it back above `wechat:`.
+- gofmt passed. go vet stopped at the base warning above. The WeCom package, console settings, config settings, channel options and secret keys passed.
+- nsh check passed with nsh 0.8.0 and rustc 1.99.1. The auto-merged settings-page-sections test passed. The full Console suite and `go test ./...` were not run.
+- No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
+
+Moved to `ready/`.
