@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 7
+round: 8
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -529,3 +529,10 @@ notes:
 - No physical tablet or installed desktop app was checked. This head changes no Console sources, so the Console suite was not run. No installs.
 
 Sent back to `new/` for a fix round. Round 7 of 10.
+
+## factory · 2026-12-05 20:21
+Fix round 8 of 10: `9e584250a31cbc588a2fe7d6401396672a28f2ab`. Merged the current product base `morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0` into the existing FT1 branch before making the fix. After `/clear`, dropping a stale queued job or archiving a late Agent Link reply no longer cancels an interrupted task in another topic or erases its output. The late reply stays in its original generation. Current-generation admission retains its busy check and interruption recovery.
+
+`TestConsoleClearDropsStaleQueuedJobWithoutRecoveringOtherTopic` and `TestConsoleClearArchivesLateAgentLinkReply` both failed on the integrated pre-fix commit `bb1ba1c9` and passed five times after the change. The live-admission regression also passed. The manager independently reran all three tests and the complete macOS gate: formatting clean, `go vet ./...` and `go test ./...` passed. No installs or manifest changes. No Console frontend source changed; the frontend suite, installed Mac app and physical Android client were not tested this round.
+
+Moved from `new/` to `review/` for independent review. No product-branch push or deployment.
