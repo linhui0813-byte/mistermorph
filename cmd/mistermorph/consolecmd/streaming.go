@@ -736,25 +736,41 @@ func (s *server) serveStreamWebSocket(
 	pingTicker := time.NewTicker(25 * time.Second)
 	defer pingTicker.Stop()
 
-	task, _ := store.Get(taskID)
+	var topicBound bool
+	if store != nil {
+		task, _, err := store.PeekTaskWithTopic(taskID)
+		if err != nil {
+			return
+		}
+		topicBound = task != nil && task.TopicID != ""
+	}
 	for {
 		select {
 		case frame, ok := <-frames:
 			if !ok {
 				return
 			}
-			if task != nil && task.TopicID != "" {
-				topic, ok := store.GetTopic(task.TopicID)
-				if !ok {
+			if store != nil {
+				task, topic, err := store.PeekTaskWithTopic(taskID)
+				if err != nil {
 					return
 				}
-				if task.TopicGeneration != topic.Generation {
-					// A queued frame can outlive a clear. Send only the generation change.
-					frame = consoleStreamFrame{TaskID: taskID, Seq: frame.Seq, Done: true}
+				if task != nil && task.TopicID != "" {
+					if topic.ID == "" {
+						return
+					}
+					topicBound = true
+					if task.TopicGeneration != topic.Generation {
+						// A queued frame can outlive a clear. Send only the generation change.
+						frame = consoleStreamFrame{TaskID: taskID, Seq: frame.Seq, Done: true}
+					}
+					frame.TopicID = topic.ID
+					frame.TopicGeneration = task.TopicGeneration
+					frame.CurrentTopicGeneration = &topic.Generation
+				} else if topicBound {
+					// The task disappeared, so its frames can no longer be verified.
+					return
 				}
-				frame.TopicID = topic.ID
-				frame.TopicGeneration = task.TopicGeneration
-				frame.CurrentTopicGeneration = &topic.Generation
 			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(frame); err != nil {

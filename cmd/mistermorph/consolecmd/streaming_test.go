@@ -3,16 +3,137 @@ package consolecmd
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/quailyquaily/mistermorph/agent"
 	"github.com/quailyquaily/mistermorph/guard"
+	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
 	"github.com/quailyquaily/mistermorph/internal/llmutil"
 	"github.com/quailyquaily/mistermorph/llm"
 	"github.com/quailyquaily/mistermorph/tools/builtin"
 )
+
+func TestConsoleTaskStreamPreservesInterruptedTaskAfterClear(t *testing.T) {
+	root := t.TempDir()
+	opts := daemonruntime.ConsoleFileStoreOptions{
+		RootDir: root, Persist: true, JournalDir: filepath.Join(root, "journal"), SkipRecovery: true,
+	}
+	writer, err := daemonruntime.NewConsoleFileStore(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	console, rt := newConsoleRuntimeMountTestServer("/", "")
+	rt.store, err = daemonruntime.NewConsoleFileStore(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.streamHub = newConsoleStreamHub()
+	console.streamTickets = newSessionStore("")
+	srv := httptest.NewServer(console.handler())
+	t.Cleanup(srv.Close)
+	t.Cleanup(console.webSockets.CloseAndWait)
+
+	selected, err := writer.CreateNamedTopic("Selected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := writer.CreateNamedTopic("Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const taskID = "selected-turn"
+	if err := writer.Upsert(daemonruntime.TaskInfo{ID: taskID, TopicID: selected.ID, Status: daemonruntime.TaskRunning}); err != nil {
+		t.Fatal(err)
+	}
+	session, release, err := writer.AcquireChatSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if release != nil {
+			release()
+		}
+	})
+	interrupted := daemonruntime.TaskInfo{
+		ID: "other-turn", TopicID: other.ID, Status: daemonruntime.TaskRunning,
+		Result: map[string]any{"final": map[string]any{"output": "recorded before interruption"}},
+	}
+	if err := writer.AdmitTask(&interrupted, daemonruntime.TaskTrigger{Source: "chat", Ref: session}, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertOtherTaskUnchanged := func(stage string) {
+		t.Helper()
+		got, _, err := writer.PeekTaskWithTopic(interrupted.ID)
+		if err != nil || got == nil {
+			t.Fatalf("%s: cannot read unrelated task: task=%v err=%v", stage, got, err)
+		}
+		if got.Status != interrupted.Status || !reflect.DeepEqual(got.Result, interrupted.Result) {
+			t.Errorf("%s: unrelated task status=%q result=%v, want status=%q result=%v",
+				stage, got.Status, got.Result, interrupted.Status, interrupted.Result)
+		}
+	}
+	dial := func() *websocket.Conn {
+		t.Helper()
+		ticket, _, err := console.streamTickets.Create(time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := url.Values{"ticket": {ticket}, "task_id": {taskID}}
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/stream/ws?"+query.Encode(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	readFrame := func(conn *websocket.Conn) consoleStreamFrame {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var frame consoleStreamFrame
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame
+	}
+
+	rt.streamHub.PublishSnapshot(taskID, "live reply")
+	conn := dial()
+	live := readFrame(conn)
+	if live.Text != "live reply" || live.TopicID != selected.ID || live.TopicGeneration != selected.Generation ||
+		live.CurrentTopicGeneration == nil || *live.CurrentTopicGeneration != selected.Generation {
+		t.Fatalf("live frame = %+v", live)
+	}
+	release()
+	release = nil
+
+	cleared, err := writer.ClearTopic(selected.ID, selected.Generation)
+	if err != nil || cleared.Generation != selected.Generation+1 {
+		t.Fatalf("clear = %+v, %v", cleared, err)
+	}
+	assertOtherTaskUnchanged("after clear")
+
+	rt.streamHub.PublishSnapshot(taskID, "late archived reply")
+	want := consoleStreamFrame{
+		TaskID: taskID, Seq: live.Seq + 1, Done: true, TopicID: selected.ID,
+		TopicGeneration: selected.Generation, CurrentTopicGeneration: &cleared.Generation,
+	}
+	if frame := readFrame(conn); !reflect.DeepEqual(frame, want) {
+		t.Errorf("late frame = %+v, want only the generation change %+v", frame, want)
+	}
+	assertOtherTaskUnchanged("after the late frame")
+
+	if frame := readFrame(dial()); !reflect.DeepEqual(frame, want) {
+		t.Errorf("replayed frame = %+v, want only the generation change %+v", frame, want)
+	}
+	assertOtherTaskUnchanged("after stream reconnect")
+}
 
 func TestConsoleRetryNotificationsPublishAndRetainEachAttempt(t *testing.T) {
 	hub := newConsoleStreamHub()
