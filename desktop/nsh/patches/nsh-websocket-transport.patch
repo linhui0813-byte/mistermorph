@@ -1,0 +1,14 @@
+diff --git a/crates/gpui/nsh-platform-gpui/Cargo.toml b/crates/gpui/nsh-platform-gpui/Cargo.toml
+index f060cd1f..4e377909 100644
+--- a/crates/gpui/nsh-platform-gpui/Cargo.toml
++++ b/crates/gpui/nsh-platform-gpui/Cargo.toml
+@@ -78,7 +78,8 @@ video = [
+     "dep:gstreamer-app",
+     "dep:gstreamer-video",
+ ]
+-websocket = ["nsh-core/websocket"]
++# The global JavaScript WebSocket also needs the engine to enable its native transport.
++websocket = ["nsh-engine/websocket"]
+ webview = [
+     "dep:wry",
+     "dep:gtk",

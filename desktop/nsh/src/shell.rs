@@ -24,7 +24,11 @@ use crate::{
     window_state::{self, Area, WindowState},
 };
 
+#[cfg(target_os = "macos")]
+pub use crate::macos_standalone::{APP_ID, NAME as TITLE};
+#[cfg(not(target_os = "macos"))]
 pub const APP_ID: &str = "com.mistermorph";
+#[cfg(not(target_os = "macos"))]
 pub const TITLE: &str = "MisterMorph";
 
 enum State {
@@ -43,7 +47,7 @@ enum SwitchPrompt {
     Failed(String),
 }
 
-const SWITCH_WARNING: &str = "MisterMorph will then connect without the saved proxy: it follows the proxy settings of its environment, or connects directly when there are none. The saved fields and the stored password are kept. The app quits; reopen it afterwards.";
+const SWITCH_WARNING: &str = "The app will then connect without the saved proxy: it follows the proxy settings of its environment, or connects directly when there are none. The saved fields and the stored password are kept. The app quits; reopen it afterwards.";
 
 pub struct Shell {
     desktop: Arc<Desktop>,
@@ -103,6 +107,8 @@ pub fn open(cx: &mut App, desktop: Arc<Desktop>, bundle: Bundle, assets: Option<
         asset_base: assets.map(AssetBase::Directory),
         data_dir: crate::paths::nsh_data_dir(),
         limits: vm_limits(),
+        // Mount the Console in the shell's window.
+        inline_root: true,
         ..Default::default()
     };
     let window_options = gpui::WindowOptions {
@@ -234,7 +240,11 @@ impl Shell {
 
     pub fn command(&mut self, command: Ui, window: &mut Window, cx: &mut Context<Self>) {
         match command {
-            Ui::Title(title) => window.set_window_title(if title.trim().is_empty() { TITLE } else { &title }),
+            Ui::Title(title) => {
+                #[cfg(target_os = "macos")]
+                let title = title.replace("Mister Morph", TITLE).replace("MisterMorph", TITLE).replace("MrMorph", TITLE);
+                window.set_window_title(if title.trim().is_empty() { TITLE } else { &title });
+            }
             Ui::Quit => {
                 save_window_state(window);
                 cx.quit();
@@ -404,7 +414,7 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .gap(px(12.))
-                            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("MisterMorph did not start"))
+                            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(format!("{TITLE} did not start")))
                             .child(div().text_size(px(14.)).text_color(rgb(0x566052)).child(
                                 "The saved network proxy could not be loaded. Nothing was started and no connection was made: the app does not fall back to a direct connection by itself.",
                             )),
@@ -565,7 +575,7 @@ impl Render for Shell {
                 .bg(rgb(0xedf3f8))
                 .text_color(rgb(0x566052))
                 .text_size(px(14.))
-                .child("Starting MisterMorph…")
+                .child(format!("Starting {TITLE}…"))
                 .into_any_element(),
             State::Failed { info, copied } => {
                 let (info, copied) = (info.clone(), *copied);

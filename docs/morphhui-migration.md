@@ -1,0 +1,15 @@
+# MorphHui migration rehearsal
+
+MorphHui is the only intended desktop/Android product. Official installations stay untouched until source data, both clients and upgrades are accounted for. The upstream project is a source remote, not our release channel. This branch starts at `v0.3.166` (`39650719`). Merge selected upstream tags on a review branch; do not reset this branch, push tags, publish upstream installers or auto-adopt upstream binaries. Keep the Apache license and third-party notices. These builds are **not production**.
+
+## Reproduce the local checks
+
+- Mac: see `desktop/nsh/README.md`. After building, run `python3 desktop/nsh/packaging/test-macos-replacement.py`. It repackages two ad-hoc-signed bundle revisions, replaces the first at a temporary install path, and checks that the launched app keeps its backend ID and a seeded language preference. No live profiles or release signers. The previous upstream Darwin release script is retained for reference; it does **not** release MorphHui. Do not use upstream release workflows for these builds.
+- Android: see `web/console-nsh/android/REHEARSAL.md`. The tablet installation is intentionally `.rehearsal`, not a home for real login data. Test credentials, fixture URLs, debug/disposable signers and official update URLs are not release inputs. A permanent identity and safely retained release signer are required before any real migration.
+- A `state export` is not a full backup. Job listing and config inspection through the application's supported interface are useful for comparison but intentionally omit protected values. They are not a replacement for an owner-controlled backup, nor may masked values be imported as functional configuration.
+
+## Cutover gates
+
+1. Use a local, owner-controlled backup for all four previously inventoried runtimes, including the protected settings/jobs. Keep runtimes distinct. During a maintenance window, stop writers from outside the Console, capture the complete state and required external files onto an encrypted Mac volume (do not overwrite the existing recovery image), then verify against an isolated restore. Reconcile the potentially missing linked image. Off-Mac disaster recovery is deferred at the owner's request.
+2. Verify source/destination relationships, history, files and settings; compare job definitions, trigger IDs, environments and run links from the correct runtime. Never boot an active production scheduler or channel clone to do this. No secret values in build output or reports. Establish new logins and OS grants where transfer is unsupported.
+3. Open actual historical threads with attachments on both clients. Test microphone, QR setup, background notifications, file saving and gateway access end to end. Port and verify the local WeCom and Doubao changes, including text chat when voice services fail. Verify the protected production-signed upgrade path preserves migrated and newly created records. Only cut over after discrepancies are explained and accepted.

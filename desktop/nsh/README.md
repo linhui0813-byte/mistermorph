@@ -1,4 +1,52 @@
-# MisterMorph Desktop (GPUI + nsh)
+# MorphHui Mac desktop rehearsal
+
+On macOS, `scripts/build-desktop.sh` builds **MorphHui.app** into
+`desktop/nsh/target/rehearsal/`. This is a local, ad-hoc-signed app, not an installer.
+It does not use release credentials, notarize, publish, install in Applications, or make an updater archive.
+The shared Console, native GPUI renderer, patched paste/drop, file pickers, microphone bridge,
+proxy, notifications and window state remain. Shared Console content and artwork are upstream.
+
+From the repository root, with Xcode (including Metal), Go, Node, Python 3, nsh 0.8.0,
+the pinned Rust toolchain and locked dependencies already cached:
+
+```sh
+scripts/build-desktop.sh                      # debug; --release for optimized
+./desktop/nsh/packaging/test-macos.sh          # tests with a disposable home
+python3 desktop/nsh/packaging/smoke-macos.py  # separate clean home; loopback-only; stops the app
+```
+
+The Mac build stages only Console inputs in a temporary tree. nsh uses a private module cache;
+its generated Cargo workspace resolves the declaration probe, not every supported platform.
+The native runtime still includes `nsh-extra/speech`. The Go backend has no embedded web SPA:
+`go build -overlay` changes the Keychain identity and disables upstream manifest resolution **only
+in the bundled binary**, without changing Go sources or defaults. Review the checked substitutions
+when rebasing. Do not substitute a stock CLI. The shell accepts only its executable, non-symlink
+`morphhui-backend` sibling, never a path/environment override, and refuses `--config` and
+`--check-update` before initializing storage. Automatic and native manual checks are disabled.
+
+Bundle and nsh ID: `io.github.linhui0813byte.morphhui`. No migration:
+
+| Item | Mac location / service |
+| --- | --- |
+| Window, kv, proxy settings, nsh storage | `~/Library/Application Support/io.github.linhui0813byte.morphhui/desktop/` |
+| Sidecar HOME and cwd | `backend-home/` within that directory (its `.morph/` is backend state) |
+| Shell assets, logs, backend cache | `~/Library/Caches/io.github.linhui0813byte.morphhui/desktop/` |
+| Keychain services | `io.github.linhui0813byte.morphhui.desktop` (proxy) and `io.github.linhui0813byte.morphhui.backend` |
+
+The shell starts the sidecar on a random loopback port with an allowlisted environment. Inherited
+provider credentials, config and state overrides are not passed through. This is storage isolation,
+not an OS security sandbox for normal app use: configured integrations and user-selected files still
+work as native features. Only the smoke/test runners restrict outbound IP connections to loopback.
+No test requires live credentials or an existing user profile. The smoke test only starts the
+app and checks readiness/health; it does not change settings.
+
+---
+
+## Upstream desktop reference (non-Mac behavior)
+
+The upstream build, release channels, paths and packaging instructions below do **not** apply
+to this Mac rehearsal.
+
 
 The desktop app as a Rust [GPUI](https://www.gpui.rs) shell that draws the nsh console in
 `web/console-nsh` natively, without a WebView. It replaced the Wails app and keeps its behaviour
@@ -297,6 +345,8 @@ scratch git repo, `git apply` each patch in order, and copy the result back.
 gpui-fast-macros uses a Rust feature the toolchain in `rust-toolchain.toml` does not have yet.
 `cargo update` moves them; `cargo update -p <crate> --precise 0.1.19` puts each back.
 
+- `nsh-websocket-transport.patch`: forward GPUI’s `websocket` feature to the engine so the desktop
+  JavaScript `WebSocket` has a native transport for live Console replies and notifications.
 - `nsh-wayland-touchpad.patch`: GPUI's Wayland client multiplies touchpad scroll amounts by 3 and
   reports a finger lift as an empty move, so without it scrolling runs about three times too far
   and never glides. The patch divides the amount back and treats the empty move as the lift, so
