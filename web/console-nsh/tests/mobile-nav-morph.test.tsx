@@ -38,6 +38,7 @@ async function openPhone(options: Partial<ConsoleOptions> = {}) {
     location: CONTACTS_PAGE,
     kv: { "mistermorph.chatMode": "solo" },
     navPanel: true,
+    clock: true,
     ...options,
     api: { ...API, ...options.api },
   });

@@ -4,14 +4,17 @@
 # each other. One after another the suite takes about a quarter of an hour.
 #
 # Usage: scripts/test.sh [test file ...]   (default: every tests/*.test.tsx)
-#   JOBS=8 scripts/test.sh                 files at a time (default: the machine's cores)
+#   JOBS=8 scripts/test.sh                 files at a time (default: up to four cores)
 #   WEB_TESTS=0 scripts/test.sh            without the run in Chrome (`nsh test --target web`)
 # A failed file's output is printed, and all of it is kept in the folder named at the end.
 set -eu
 app=$(cd "$(dirname "$0")/.." && pwd)
 cd "$app"
-jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
-logs=$(mktemp -d)
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+[ "$cores" -le 4 ] || cores=4
+jobs=${JOBS:-$cores}
+case $jobs in ''|0*|*[!0-9]*) echo 'JOBS must be a positive integer' >&2; exit 2;; esac
+logs=$(mktemp -d "${TMPDIR:-/tmp}/console-tests.XXXXXX")
 all=0
 [ $# -gt 0 ] || { all=1; set -- tests/*.test.tsx; }
 started=$(date +%s)
@@ -25,7 +28,7 @@ printf '%s\n' "$@" | LOGS="$logs" xargs -P "$jobs" -I {} sh -c '
     echo "FAIL  $1"
     touch "$log.failed"
   fi
-' sh {} || true
+' sh {}
 # A few tests look at a frame right after a change, and miss it when the machine is busy: a file
 # that failed runs once more by itself, and fails only if it fails again.
 failed=0

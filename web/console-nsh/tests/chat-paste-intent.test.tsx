@@ -655,6 +655,7 @@ test("what is typed while the host looks stays; a look whose draft is gone puts 
 /* ---------- the real console ---------- */
 
 interface DesktopOptions {
+  clock?: boolean;
   location?: string;
   features?: string[];
   /** What the stand-in host finds, by entry; "dir" is a directory. A function may answer later, or another way the next time. */
@@ -672,6 +673,7 @@ async function openChat(options: DesktopOptions = {}) {
   let next = 0;
   const { app, calls } = await openConsole({
     runtime: "desktop",
+    clock: options.clock,
     features: options.features ?? FEATURES,
     location: options.location ?? "/e/default/chat/topic-1",
     endpoints: [localEndpoint(), REMOTE],
@@ -874,7 +876,7 @@ for (const [what, location] of [
 }
 
 test("a double press of a card answers one question, and the next one waits for its own", async () => {
-  const { app, uploads, released } = await openChat({ disk: { "/home/me/a.pdf": {}, "/home/me/b.pdf": {} } });
+  const { app, uploads, released } = await openChat({ clock: true, disk: { "/home/me/a.pdf": {}, "/home/me/b.pdf": {} } });
   await app.paste(INPUT, { text: "/home/me/a.pdf" });
   await app.paste(INPUT, { text: "/home/me/b.pdf" });
   await app.waitFor("/home/me/a.pdf");
@@ -883,7 +885,7 @@ test("a double press of a card answers one question, and the next one waits for 
   await app.waitUntil(() => uploads.length === 1);
   await app.waitFor("/home/me/b.pdf");
   expect(uploads.length).toBe(1);
-  await sleep(450);
+  await app.wait(450);
   await app.press(TEXT);
   await app.waitUntil(() => app.value(INPUT) === "/home/me/b.pdf");
   await closed(app);
