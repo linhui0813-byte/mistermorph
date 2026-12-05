@@ -121,6 +121,7 @@ func Apply(v *viper.Viper) {
 	v.SetDefault("console.password_hash", "")
 	v.SetDefault("console.session_ttl", 7*24*time.Hour)
 	v.SetDefault("console.endpoints", []map[string]any{})
+	v.SetDefault("console.hide_local_agent", false)
 	v.SetDefault("console.max_concurrency", DefaultChannelMaxConcurrency)
 	v.SetDefault("console.user_name", "")
 

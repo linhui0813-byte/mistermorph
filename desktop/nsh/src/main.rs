@@ -17,6 +17,9 @@ mod redact;
 mod shell;
 mod startup_error;
 mod store;
+#[cfg(target_os = "macos")]
+mod macos_standalone;
+#[cfg(not(target_os = "macos"))]
 mod update;
 mod voice;
 mod window_state;
@@ -37,6 +40,9 @@ use nsh_platform_gpui::{Bundle, set_ui_sets};
 const BUNDLE: &str = include_str!(concat!(env!("OUT_DIR"), "/app/bundle.js"));
 const SOURCE_MAP: &str = include_str!(concat!(env!("OUT_DIR"), "/app/bundle.js.map"));
 const CAPABILITIES: &str = include_str!(concat!(env!("OUT_DIR"), "/app/capabilities.json"));
+#[cfg(target_os = "macos")]
+const NSH_APP_ID: &str = macos_standalone::APP_ID;
+#[cfg(not(target_os = "macos"))]
 const NSH_APP_ID: &str = "com.mistermorph.console";
 
 mod embedded {
@@ -44,6 +50,18 @@ mod embedded {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    {
+        if config::has_check_update_arg(&args) {
+            eprintln!("{}", macos_standalone::UPDATE_DISABLED);
+            return ExitCode::FAILURE;
+        }
+        if args.iter().any(|a| a == "--config" || a.starts_with("--config=")) {
+            eprintln!("MorphHui uses its own backend state; --config is not supported.");
+            return ExitCode::FAILURE;
+        }
+    }
     // The network proxy first, before any thread starts: the inherited environment is kept as a
     // snapshot, the saved setting is loaded, and this process's proxy variables are set for it,
     // once. Every request the app makes afterwards (the update check, the backend download, the
@@ -54,23 +72,29 @@ fn main() -> ExitCode {
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let started_at = Instant::now();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let (config_path, explicit) = config::resolve_config_path(&args);
-    config::print_config_path(config_path.as_deref(), explicit);
-    let auto_update = config::load_auto_update(config_path.as_deref());
+    #[cfg(not(target_os = "macos"))]
+    let (config_path, explicit, auto_update) = {
+        let (config_path, explicit) = config::resolve_config_path(&args);
+        config::print_config_path(config_path.as_deref(), explicit);
+        let auto_update = config::load_auto_update(config_path.as_deref());
 
-    if config::has_check_update_arg(&args) {
-        if let Some(blocked) = launch.blocked() {
-            // No request while the saved proxy cannot be loaded.
-            eprintln!("check update failed: {} {}", blocked.message(), blocked.advice());
-            return ExitCode::FAILURE;
+        if config::has_check_update_arg(&args) {
+            if let Some(blocked) = launch.blocked() {
+                // No request while the saved proxy cannot be loaded.
+                eprintln!("check update failed: {} {}", blocked.message(), blocked.advice());
+                return ExitCode::FAILURE;
+            }
+            return check_update_command(auto_update);
         }
-        return check_update_command(auto_update);
-    }
-    let auto_update = auto_update.unwrap_or_else(|err| {
-        eprintln!("warning: load desktop config failed: {err}");
-        config::AutoUpdate::default()
-    });
+        let auto_update = auto_update.unwrap_or_else(|err| {
+            eprintln!("warning: load desktop config failed: {err}");
+            config::AutoUpdate::default()
+        });
+
+        (config_path, explicit, auto_update)
+    };
+    #[cfg(target_os = "macos")]
+    let (config_path, explicit, auto_update) = (None, false, config::AutoUpdate::default());
 
     let bundle = match Bundle::source(BUNDLE.to_owned())
         .with_source_map(SOURCE_MAP)
@@ -125,10 +149,13 @@ fn main() -> ExitCode {
                 return;
             }
         };
+        #[cfg(not(target_os = "macos"))]
         let desktop = desktop.clone();
         cx.spawn(async move |cx| {
+            #[cfg(not(target_os = "macos"))]
             let mut checked = false;
             while let Some(command) = ui_rx.next().await {
+                #[cfg(not(target_os = "macos"))]
                 if let host::Ui::BackendReady(addr) = &command {
                     if !checked {
                         checked = true;
@@ -177,6 +204,7 @@ fn main() -> ExitCode {
 }
 
 /// `--check-update`: checks once, prints the result as JSON and exits.
+#[cfg(not(target_os = "macos"))]
 fn check_update_command(cfg: Result<config::AutoUpdate, String>) -> ExitCode {
     match cfg.and_then(|cfg| update::check(&update::Options::desktop(&cfg))) {
         Ok(result) => {
@@ -203,7 +231,7 @@ fn extract_assets(log: &desktop_log::DesktopLog) -> Option<PathBuf> {
         hasher.update(bytes);
     }
     let hash = hex::encode(hasher.finalize());
-    let root = paths::cache_root().unwrap_or_else(|| std::env::temp_dir().join("mistermorph-desktop"));
+    let root = paths::cache_root()?;
     let dir = root.join("nsh-assets").join(&hash[..16]);
     let marker = dir.join(".complete");
     if marker.exists() {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -195,4 +196,56 @@ func (s *server) handleReceivedAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.localRuntime.store.ServeAttachment(w, r)
+}
+
+// handleEndpointAttachment selects the store that owns the conversation. The runtime
+// endpoint's handler serves its own files and never forwards a request again.
+func (s *server) handleEndpointAttachment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ref := strings.TrimSpace(r.URL.Query().Get("endpoint"))
+	if ref == "" || ref == consoleLocalEndpointRef {
+		s.handleReceivedAttachment(w, r)
+		return
+	}
+	endpoint, err := s.resolveRuntimeEndpoint(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	params := r.URL.Query()
+	params.Del("endpoint")
+	download, err := endpoint.Client.Download(r.Context(), "/attachments?"+params.Encode())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if download.Body != nil {
+		defer download.Body.Close()
+	}
+	if download.Status < 200 || download.Status >= 300 {
+		if download.Status < 400 || download.Status > 599 {
+			download.Status = http.StatusBadGateway
+		}
+		writeError(w, download.Status, http.StatusText(download.Status))
+		return
+	}
+	setNoCacheHeaders(w.Header())
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'")
+	for _, name := range []string{"Content-Type", "Content-Disposition", "Content-Length"} {
+		copyDownloadHeader(w.Header(), download.Header, name)
+	}
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	if w.Header().Get("Content-Disposition") == "" {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
+	w.WriteHeader(download.Status)
+	if r.Method == http.MethodGet && download.Body != nil {
+		_, _ = io.Copy(w, download.Body)
+	}
 }

@@ -15,17 +15,25 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NSH");
     println!("cargo:rerun-if-env-changed=NODE");
     println!("cargo:rerun-if-env-changed=MISTERMORPH_DESKTOP_VERSION");
-    println!("cargo:rerun-if-env-changed=MISTERMORPH_DESKTOP_APP_DIR");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("app");
     let _ = fs::remove_dir_all(&out);
-    match env::var("MISTERMORPH_DESKTOP_APP_DIR") {
-        // A bundle `nsh build` made already (CI, or a tree mid-edit that does not build).
-        Ok(dir) if !dir.trim().is_empty() => {
-            let dir = PathBuf::from(dir.trim());
-            println!("cargo:rerun-if-changed={}", dir.display());
-            copy_dir(&dir, &out);
+    if cfg!(target_os = "macos") {
+        for file in ["build-macos-console.sh", "describe-cargo.sh"] {
+            println!("cargo:rerun-if-changed={}", manifest.join("packaging").join(file).display());
         }
-        _ => build_app(&app, &out),
+        let status = Command::new(manifest.join("packaging/build-macos-console.sh")).arg(&out).status()
+            .expect("start MorphHui Console build");
+        assert!(status.success(), "MorphHui Console build failed");
+    } else {
+        println!("cargo:rerun-if-env-changed=MISTERMORPH_DESKTOP_APP_DIR");
+        match env::var("MISTERMORPH_DESKTOP_APP_DIR") {
+            Ok(dir) if !dir.trim().is_empty() => {
+                let dir = PathBuf::from(dir.trim());
+                println!("cargo:rerun-if-changed={}", dir.display());
+                copy_dir(&dir, &out);
+            }
+            _ => build_app(&app, &out),
+        }
     }
 
     // `asset:/assets/fonts/x.woff2` resolves to <assets dir>/assets/fonts/x.woff2.
@@ -103,7 +111,7 @@ fn watch_app(app: &Path) {
     for entry in fs::read_dir(app).unwrap().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if matches!(name.as_ref(), ".nsh" | "node_modules" | "dist") {
+        if matches!(name.as_ref(), ".nsh" | "node_modules" | "dist") || (cfg!(target_os = "macos") && matches!(name.as_ref(), "android" | "ios" | "tests")) {
             continue;
         }
         if name == "lib" {

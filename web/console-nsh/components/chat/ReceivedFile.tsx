@@ -50,8 +50,8 @@ interface FileState {
 const EMPTY: FileState = { previewURL: "", error: "", busy: false, requested: false, saved: false };
 
 /** The ReceivedFiles key of a file the agent sent: its card's and the preview dialog's. */
-export function receivedFileKey(topicID: unknown, taskID: unknown, fileID: unknown) {
-  return `${topicID}|${taskID}|${fileID}`;
+export function receivedFileKey(topicID: unknown, taskID: unknown, fileID: unknown, endpointRef = "") {
+  return `${endpointRef}|${topicID}|${taskID}|${fileID}`;
 }
 
 /** What a failed save says: why, or that this app cannot save files at all. */
@@ -77,11 +77,11 @@ export function createReceivedFiles(options: { save?: SaveReceivedFile } = {}) {
 
   return {
     state: (key: string) => states.get(key) ?? EMPTY,
-    async preview(key: string, file: ReceivedFileInfo, topicID: string, taskID: string, errorLabel: string) {
+    async preview(key: string, file: ReceivedFileInfo, topicID: string, taskID: string, errorLabel: string, endpointRef = "") {
       if (peek(key).requested || !canPreviewReceivedFile(file)) return;
       patch(key, { requested: true, error: "" });
       try {
-        const blob = await fetchConsoleBlob(receivedFileURL(topicID, taskID, file.id, true));
+        const blob = await fetchConsoleBlob(receivedFileURL(topicID, taskID, file.id, true, endpointRef));
         if (blob.type !== file.content_type) throw new Error(errorLabel);
         patch(key, { previewURL: URL.createObjectURL(blob) });
       } catch {
@@ -93,12 +93,12 @@ export function createReceivedFiles(options: { save?: SaveReceivedFile } = {}) {
       if (url) URL.revokeObjectURL(url);
       patch(key, { previewURL: "", error: errorLabel });
     },
-    async download(key: string, file: ReceivedFileInfo, topicID: string, taskID: string) {
+    async download(key: string, file: ReceivedFileInfo, topicID: string, taskID: string, endpointRef = "") {
       if (peek(key).busy) return;
       clearTimer(key);
       patch(key, { busy: true, error: "", saved: false });
       try {
-        const result = await save(receivedFileURL(topicID, taskID, file.id), file.name);
+        const result = await save(receivedFileURL(topicID, taskID, file.id, false, endpointRef), file.name);
         if (result === "saved") {
           patch(key, { busy: false, saved: true });
           timers.set(
@@ -133,13 +133,14 @@ export function ReceivedFile(props: {
   file: ReceivedFileInfo;
   taskID: string;
   topicID: string;
+  endpointRef?: string;
   files: ReceivedFiles;
   downloadLabel: string;
   errorLabel: string;
   /** Opens the file preview dialog on this file; without it the card offers no preview. */
   onPreview?: (file: ReceivedFileInfo) => void;
 }) {
-  const key = () => receivedFileKey(props.topicID, props.taskID, props.file?.id);
+  const key = () => receivedFileKey(props.topicID, props.taskID, props.file?.id, props.endpointRef);
   const state = () => props.files.state(key());
   const name = () => String(props.file?.name || "").trim() || "download";
   const size = () => receivedFileButtonSize(!platform.desktop);
@@ -154,7 +155,8 @@ export function ReceivedFile(props: {
     const topicID = props.topicID;
     const taskID = props.taskID;
     const label = props.errorLabel;
-    untracked(() => void props.files.preview(k, file, topicID, taskID, label));
+    const endpointRef = props.endpointRef;
+    untracked(() => void props.files.preview(k, file, topicID, taskID, label, endpointRef));
   });
 
   const receivedImage = () => (
@@ -203,7 +205,7 @@ export function ReceivedFile(props: {
           // Its size and state, for tests (headless runs have no geometry): `chat-received-file-download.md.busy`.
           testID={`chat-received-file-download.${size()}.${state().busy ? "busy" : state().saved ? "saved" : "idle"}`}
           loading={state().busy}
-          onPress={() => void props.files.download(key(), props.file, props.topicID, props.taskID)}
+          onPress={() => void props.files.download(key(), props.file, props.topicID, props.taskID, props.endpointRef)}
         />
       </View>
       <If when={state().previewURL}>

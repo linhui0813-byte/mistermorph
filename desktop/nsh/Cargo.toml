@@ -108,6 +108,7 @@ strip = true
 # patches/nsh-paste-paths.patch (a copied file's URL names exactly that file);
 # patches/nsh-paste-intent.patch (insertText, the paste gate);
 # patches/nsh-perf-monitor.patch (the app reads the engine's JS heap and node samples).
+# patches/nsh-websocket-transport.patch enables WebSockets in the JavaScript runtime.
 # See README.md. Drop this once nsh/GPUI Fast ship the fixes.
 [patch.crates-io]
 nsh-platform-gpui = { path = "vendor/nsh-platform-gpui" }

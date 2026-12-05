@@ -3,6 +3,10 @@
 # shell (`MrMorph`) that embeds web/console-nsh, side by side in one folder.
 set -euo pipefail
 
+if [[ $(uname -s) == Darwin ]]; then
+  exec "$(dirname "$0")/packaging/build-macos.sh" "$@"
+fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT_DIR}"
 

@@ -56,7 +56,10 @@ case "${1:-}" in
       [[ -e "$file" ]] || { echo "missing: $file" >&2; exit 1; }
     done
     # nsh's classes (NshView, NshHostReply) to compile against; the runtime's dex has them.
-    (cd "$work" && "${java_home_bin}jar" xf "$aar" classes.jar)
+    case "$aar" in
+      *.jar) cp "$aar" "$work/classes.jar" ;;
+      *) (cd "$work" && "${java_home_bin}jar" xf "$aar" classes.jar) ;;
+    esac
     mkdir -p "$work/classes" "$work/dex"
     find "$src" -name '*.java' | sort >"$work/sources"
     # Java 8 bytecode against the platform's android.jar (and the build tools' lambda stubs, which
