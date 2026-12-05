@@ -67,3 +67,7 @@ notes:
 - No physical Mac or Android app, and no live signed-in Grok account, was checked. No installs.
 
 Moved to `ready/`.
+
+## factory · 2026-12-05 23:39
+
+Returned to review: the 23:27 review of f90ddae25eaaa778822da9fa45b5acbb5fa73709 against morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0 recorded a failed required Console suite. Hold for the baseline or runner repair, then verify the integrated candidate with the full suite before passing. No feature regression asserted.

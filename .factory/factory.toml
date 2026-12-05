@@ -11,8 +11,8 @@ ship = ["merge", "push"]
 owners = ["caesar"]
 
 # What must pass: after each build, in each review, and on base before a ship
-# run pushes it (mirrors CI's gofmt check).
-test = 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
+# run pushes it. Console changes must pass the same full suite at all three stages.
+test = 'test -z "$(gofmt -l .)" && go vet ./... && go test ./... && base=$(git merge-base origin/morphhui HEAD) && { if git diff --quiet "$base" -- web/console-nsh; then :; else rc=$?; [ "$rc" -eq 1 ] && (cd web/console-nsh && nsh check && WEB_TESTS=1 sh scripts/test.sh); fi; }'
 
 # Run after changes that need generated files or catalogs updated.
 after_change = []
@@ -30,6 +30,7 @@ max_rounds = 10
 # Added to the coder's rules for this repository.
 rules = [
   "Build and review against origin/morphhui. Never use master as a product target. Review the diff against the current product branch; record the full product base SHA in each review section as base: morphhui@<sha>.",
+  "A pass is a release decision: record the passing required gates on the candidate integrated with the current product base. For Console changes, record the full test.sh summary including browser checks; targeted, skipped, or failing tests cannot move an item to ready/. A failure reproduced on base is not a ticket finding: keep it in review/ with a blocker, not a rebuild. Do not retry an unchanged blocked head/base pair until the head, base, or documented runner fix changes. Then recheck, even if the ticket head is unchanged.",
   "Keep MorphHui Mac and Android features, branding, app identities and signing intact; never install, deploy or modify live profiles from the factory.",
   "Scripted tests get a throwaway HOME, given as an absolute path.",
   "The Console is web/console-nsh (use the nsh version pinned by the product branch): when its sources change, run `nsh check` in web/console-nsh, and its tests with `web/console-nsh/scripts/test.sh` (one `nsh test` per test file, several at a time; a file that fails runs once more by itself). That script is the Console's required test run: do not also run `nsh test` over the whole suite one file after another, which takes about 18 minutes.",
