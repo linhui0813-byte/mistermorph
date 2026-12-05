@@ -200,3 +200,7 @@ notes:
 - No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
 
 Moved to `ready/`.
+
+## factory · 2026-12-05 16:15
+
+Scheduled ship returned FT2 to review. The latest passing review recorded exact head `05ba1114b3e9ea2380d2c8863aa7d160a969d5b8` against `morphhui@db5f68c6c223ae1d6da9c372e123972bdbde1ceb`, and the local merge was clean. Formatting passed, but Codex and the manager both reproduced the required macOS gate failure at `go vet ./...`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The flagged file is unchanged from that product base. `go test ./...` and the Console ship checks were not reached. The required product gate must pass before shipping. No product push, tag, or deployment.
