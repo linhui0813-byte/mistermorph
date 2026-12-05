@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/quailyquaily/mistermorph/agent"
@@ -246,5 +248,161 @@ func TestConsoleWeComCredentialReload(t *testing.T) {
 	if srv.localRuntime.isManagedRuntimeRunning(managedRuntimeWeCom) ||
 		srv.localRuntime.currentConfigReader().GetBool("wecom.chat.enabled") || store.reads.Load() != reads {
 		t.Fatal("disabling WeCom did not stop the bot without looking up the credential")
+	}
+}
+
+type blockedWeComSecretStore struct {
+	secref.OSStore
+	release <-chan struct{}
+	lateErr error
+	reads   []string
+}
+
+const (
+	staleWeComRef = "wecom-test-reference-stale"
+	freshWeComRef = "wecom-test-reference-fresh"
+)
+
+func (s *blockedWeComSecretStore) Get(_ context.Context, id string) ([]byte, error) {
+	s.reads = append(s.reads, id)
+	if id == staleWeComRef {
+		<-s.release // Model a native call that ignores cancellation while prompting.
+		return []byte("mock-stale"), s.lateErr
+	}
+	return []byte("mock-fresh"), nil
+}
+
+func TestConsoleWeComCredentialCancellation(t *testing.T) {
+	t.Setenv("MISTER_MORPH_WECOM_CHAT_SECRET", "")
+	for _, tc := range []struct {
+		name     string
+		shutdown bool
+		lateErr  error
+	}{
+		{name: "reload discards late error", lateErr: secref.ErrOSStoreUnavailable},
+		{name: "close discards late success", shutdown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			local := &consoleLocalRuntime{}
+			supervisor := newManagedRuntimeSupervisor(local, false, false)
+			// Preparing task stores starts database workers outside the lifecycle test.
+			prepare := func(credential string) *managedRuntimePrepared {
+				t.Helper()
+				reader := viper.New()
+				reader.Set("file_state_dir", stateDir)
+				reader.Set("file_cache_dir", stateDir)
+				reader.Set("wecom.chat.enabled", true)
+				reader.Set("wecom.chat.bot_id", "test-bot")
+				reader.Set("wecom.chat.secret", credential)
+				prepared, err := supervisor.PrepareReload(reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return prepared
+			}
+			initial := prepare(secref.OSSecretRef(staleWeComRef))
+			var pending []*managedRuntimePrepared
+			var replacement, recovered *managedRuntimePrepared
+			if !tc.shutdown {
+				for range 3 {
+					pending = append(pending, prepare(secref.OSSecretRef(freshWeComRef)))
+				}
+				replacement = prepare("mock-replacement")
+				recovered = prepare(secref.OSSecretRef(freshWeComRef))
+			}
+			synctest.Test(t, func(t *testing.T) {
+				// Create the slot here so synctest can observe waiters blocked on it.
+				supervisor.wecomOSReadSlot = make(chan struct{}, 1)
+				defer supervisor.Close()
+				release := make(chan struct{})
+				releaseStore := sync.OnceFunc(func() { close(release) })
+				defer releaseStore()
+				store := &blockedWeComSecretStore{release: release, lateErr: tc.lateErr}
+				supervisor.wecomSecretStore = store
+				var started []string
+				supervisor.runWeCom = func(ctx context.Context, _ depsutil.CommonDependencies, opts wecomruntime.Options, _ agent.Config, _ taskdomain.TaskWriter) error {
+					started = append(started, opts.Secret)
+					opts.OnStatus(wecomruntime.StatusOnline)
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				if err := supervisor.Start(t.Context(), nil); err != nil {
+					t.Fatal(err)
+				}
+
+				var siblingStarts, siblingStops int
+				apply := func(prepared *managedRuntimePrepared) {
+					t.Helper()
+					prepared.kinds = append(prepared.kinds, managedRuntimeSlack)
+					prepared.children = append(prepared.children, managedPreparedRuntime{
+						kind: managedRuntimeSlack,
+						run: func(ctx context.Context) error {
+							siblingStarts++
+							<-ctx.Done()
+							siblingStops++
+							return ctx.Err()
+						},
+					})
+					done := make(chan error, 1)
+					go func() { done <- supervisor.ApplyPrepared(prepared) }()
+					synctest.Wait()
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Fatal(err)
+						}
+					default:
+						t.Fatal("reload is waiting for the blocked credential store")
+					}
+				}
+
+				apply(initial)
+				if !reflect.DeepEqual(store.reads, []string{staleWeComRef}) || len(started) != 0 {
+					t.Fatal("the initial credential lookup did not block startup")
+				}
+				if tc.shutdown {
+					closed := make(chan struct{})
+					go func() {
+						supervisor.Close()
+						close(closed)
+					}()
+					synctest.Wait()
+					select {
+					case <-closed:
+					default:
+						t.Fatal("close is waiting for the blocked credential store")
+					}
+					releaseStore()
+					synctest.Wait()
+					if len(started) != 0 || local.accountDMStatusOf(managedRuntimeWeCom) != "" ||
+						local.isManagedRuntimeRunning(managedRuntimeWeCom) || siblingStops != 1 {
+						t.Fatal("the children remained active or a late credential affected WeCom after shutdown")
+					}
+					return
+				}
+
+				for _, prepared := range pending {
+					apply(prepared)
+				}
+				if !reflect.DeepEqual(store.reads, []string{staleWeComRef}) || len(started) != 0 ||
+					siblingStarts != 4 || siblingStops != 3 {
+					t.Fatal("reload queued another native prompt or failed to restart the sibling")
+				}
+				apply(replacement)
+				releaseStore()
+				synctest.Wait()
+				if !reflect.DeepEqual(started, []string{"mock-replacement"}) ||
+					local.accountDMStatusOf(managedRuntimeWeCom) != wecomruntime.StatusOnline {
+					t.Fatal("late lookup error affected the replacement")
+				}
+
+				apply(recovered)
+				if !reflect.DeepEqual(store.reads, []string{staleWeComRef, freshWeComRef}) ||
+					!reflect.DeepEqual(started, []string{"mock-replacement", "mock-fresh"}) {
+					t.Fatal("the next lookup did not recover with a fresh credential")
+				}
+			})
+		})
 	}
 }

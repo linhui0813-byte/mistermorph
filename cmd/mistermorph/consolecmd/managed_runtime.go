@@ -69,6 +69,7 @@ type managedRuntimeSupervisor struct {
 	inspectRequest   bool
 	localRuntime     *consoleLocalRuntime
 	wecomSecretStore secref.OSStore
+	wecomOSReadSlot  chan struct{}
 	runWeCom         func(context.Context, depsutil.CommonDependencies, wecomruntime.Options, agent.Config, taskdomain.TaskWriter) error
 	parentCtx        context.Context
 	active           *managedRuntimeExecution
@@ -122,10 +123,11 @@ func normalizeManagedRuntimeKinds(raw []string) ([]string, error) {
 
 func newManagedRuntimeSupervisor(localRuntime *consoleLocalRuntime, inspectPrompt bool, inspectRequest bool) *managedRuntimeSupervisor {
 	return &managedRuntimeSupervisor{
-		inspectPrompt:  inspectPrompt,
-		inspectRequest: inspectRequest,
-		localRuntime:   localRuntime,
-		runWeCom:       wecomruntime.Run,
+		inspectPrompt:   inspectPrompt,
+		inspectRequest:  inspectRequest,
+		localRuntime:    localRuntime,
+		runWeCom:        wecomruntime.Run,
+		wecomOSReadSlot: make(chan struct{}, 1),
 	}
 }
 
@@ -558,8 +560,11 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 				return nil
 			}
 			opts := opts
-			secret, err := resolveWeComSecret(ctx, credential, awsConfig, s.wecomSecretStore)
-			if err == nil && ctx.Err() == nil {
+			secret, err := s.resolveWeComSecret(ctx, credential, awsConfig)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err == nil {
 				opts.Secret = secret
 				err = s.runWeCom(ctx, deps, opts, config, tasks)
 			}
@@ -650,7 +655,7 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 	}
 }
 
-func resolveWeComSecret(ctx context.Context, credential string, awsConfig secref.AWSSecretsManagerConfig, store secref.OSStore) (string, error) {
+func (s *managedRuntimeSupervisor) resolveWeComSecret(ctx context.Context, credential string, awsConfig secref.AWSSecretsManagerConfig) (string, error) {
 	// The direct environment override supplies a literal value.
 	if value := os.Getenv("MISTER_MORPH_WECOM_CHAT_SECRET"); value != "" {
 		if secret := strings.TrimSpace(value); secret != "" {
@@ -658,13 +663,56 @@ func resolveWeComSecret(ctx context.Context, credential string, awsConfig secref
 		}
 		return "", errors.New("could not resolve the WeCom Secret")
 	}
-	source := secref.NewDefaultSourceWithOSStore(awsConfig, store)
+	source := &wecomSecretSource{
+		DefaultSource: secref.NewDefaultSourceWithOSStore(awsConfig, s.wecomSecretStore),
+		osReadSlot:    s.wecomOSReadSlot,
+	}
 	resolved, err := secref.ResolveString(ctx, strings.TrimSpace(credential), source, secref.Options{EnvMissing: secref.EnvMissingError})
 	secret := strings.TrimSpace(resolved.Value)
 	if err != nil || len(resolved.Warnings) != 0 || secret == "" {
 		return "", errors.New("could not resolve the WeCom Secret")
 	}
 	return secret, nil
+}
+
+type wecomSecretSource struct {
+	*secref.DefaultSource
+	osReadSlot chan struct{}
+}
+
+func (s *wecomSecretSource) GetOSSecretString(ctx context.Context, id string) (string, error) {
+	// A native prompt can outlive the runtime that requested it. Keep the slot
+	// across reloads until the native call returns, while letting each waiter cancel.
+	select {
+	case s.osReadSlot <- struct{}{}:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-s.osReadSlot
+		return "", err
+	}
+
+	type result struct {
+		value string
+		err   error
+	}
+	done := make(chan result)
+	go func() {
+		value, err := s.DefaultSource.GetOSSecretString(ctx, id)
+		<-s.osReadSlot
+		select {
+		case done <- result{value: value, err: err}:
+		case <-ctx.Done():
+		}
+	}()
+
+	select {
+	case resolved := <-done:
+		return resolved.value, resolved.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 func managedRuntimeMissingCredential(kind string, reader *viper.Viper) (string, string, bool) {
