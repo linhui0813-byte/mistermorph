@@ -227,3 +227,23 @@ Moved to `ready/`.
 Scheduled ship returned FT2 to `review/`. The fresh passing review covered the exact branch head `b73615044904be03393d88e96f96a88c38ab4d71` against `morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0`. The local merge was clean and produced the same tree as the reviewed head. The Go gate (formatting, vet, and all tests), `nsh check`, and the targeted WeCom settings and Jobs suites passed.
 
 The required `web/console-nsh/scripts/test.sh` exited 1 after retries. Five headless test files (chat markdown tables, dialog sheet, font size, mobile bottom nav, and mobile popup) and both style checks also failed on the unchanged product base. Chrome failed to start under the full run's filesystem guard; a separate isolated browser rerun passed all 36 tests. The full Console gate still did not pass. Get a passing full Console run before shipping; don't treat the reproduced base failures as FT2 regressions. No product push, tag, or deployment.
+
+## factory · review · 2026-12-06 03:03
+head: 8fe9741347313dccb45bd97ba364ec6bc292ca10
+base: morphhui@13e51f72c1c316bae7a8bb70f5b1428a450b940a
+verdict: fix
+fix:
+- [P1] internal/cron/types.go:37: an older Console save omits notify_wecom, and the Jobs PUT stores that omission as false, so every opted-in job loses WeCom delivery. Preserve the stored choice when the field is omitted, and have the current client send false explicitly to turn it off.
+notes:
+- Scheduled ship returned the previous head. Merged origin/morphhui at 13e51f72c1c316bae7a8bb70f5b1428a450b940a into the branch. No conflict. Pushed 8fe9741347313dccb45bd97ba364ec6bc292ca10.
+- The earlier P1s still hold. A webhook-only save or removal does not restart the runtime. A missing keyring entry is re-read once before the first POST. Console Local passes the instance config path, so an opted-in job delivers through that runtime. The webhook stays out of the secret picker and the reveal API, and Setup Repair refuses to write it.
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a successful WeCom save can return a revision of the bytes just written, not of the settings database snapshot a later read returns. The next replace or remove can fail with HTTP 409. Derive the response and revision from the same committed snapshot.
+- [P2] cmd/mistermorph/consolecmd/serve.go:773: the poller records settings before reload succeeds, so saving the same settings after a transient failure can leave the runtime stale. Advance the cached state only after a successful reload or when the running settings already match.
+- [P2] internal/channelruntime/awareness/cron.go:481: a completed job holds its scheduler worker while WeCom responds, delaying unrelated jobs when all workers are occupied. Send notices through a bounded delivery queue outside the scheduler worker pool.
+- [P2] cmd/mistermorph/consolecmd/wecom_settings.go:38: cancellation after Keychain stores the webhook can leave a credential that Settings cannot remove. Retain the attempted secret ID for rollback and delete it with an uncanceled context if the write reports failure.
+- [P2] cmd/mistermorph/consolecmd/wecom_settings.go:51: a passwordless Console accepts any POST to the test endpoint, so another local page can send the fixed test message to the saved group. Reject a cross-origin browser POST and keep native clients working.
+- gofmt passed. `go vet ./...` passed. `go test ./...` passed. `nsh check` passed with nsh 0.8.0 and rustc 1.99.1.
+- The required Console suite reported 227 files, 1 failed. `tests/mobile-nav-sink.test.tsx` could not find `id:mobile-nav-peek-button`. The same failure reproduced with Console sources matching origin/morphhui. Not an FT2 finding. Not a rebuild.
+- No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
+
+Sent back to `new/` for a fix round. Round 3 of 10.
