@@ -204,3 +204,20 @@ Moved to `ready/`.
 ## factory · 2026-12-05 16:15
 
 Scheduled ship returned FT2 to review. The latest passing review recorded exact head `05ba1114b3e9ea2380d2c8863aa7d160a969d5b8` against `morphhui@db5f68c6c223ae1d6da9c372e123972bdbde1ceb`, and the local merge was clean. Formatting passed, but Codex and the manager both reproduced the required macOS gate failure at `go vet ./...`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The flagged file is unchanged from that product base. `go test ./...` and the Console ship checks were not reached. The required product gate must pass before shipping. No product push, tag, or deployment.
+
+## factory · review · 2026-12-05 21:00
+head: b73615044904be03393d88e96f96a88c38ab4d71
+base: morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0
+verdict: pass
+notes:
+- Scheduled ship returned the previous head because `go vet ./...` stopped at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file was unchanged from the old product base. Merged `origin/morphhui` at `6e74b9a72b7c52b993fa1749e3a80513ce88c9b0` (`fix: restore macOS Go release checks`) into the branch. No conflict. Reviewed head `b73615044904be03393d88e96f96a88c38ab4d71`.
+- The earlier P1s still hold on this head. A webhook-only save or removal does not restart the runtime. A missing keyring entry is re-read once before the first POST. Console Local passes the instance config path, so an opted-in job delivers through that runtime.
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a successful WeCom save can return a revision of the bytes just written, not of the settings database snapshot a later read returns. The next replace or remove can fail with HTTP 409. Derive the response and revision from the same committed snapshot.
+- [P2] cmd/mistermorph/consolecmd/serve.go:773: the poller records settings before reload succeeds, so saving the same settings after a transient failure can leave the runtime stale. Advance the cached state only after a successful reload or when the running settings already match.
+- [P2] internal/channelruntime/awareness/cron.go:481: a completed job holds its scheduler worker while WeCom responds, delaying unrelated jobs when all workers are occupied. Send notices through a bounded delivery queue outside the scheduler worker pool.
+- [P2] cmd/mistermorph/consolecmd/wecom_settings.go:38: cancellation after Keychain stores the webhook can leave a credential that Settings cannot remove. Retain the attempted secret ID for rollback and delete it with an uncanceled context if the write reports failure.
+- gofmt passed. `go vet ./...` passed. `go test ./...` passed.
+- `nsh check` passed with nsh 0.8.0 and rustc 1.99.1. The WeCom settings test and the Jobs test passed, 29 and 64. The full Console suite was not run.
+- No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
+
+Moved to `ready/`.
