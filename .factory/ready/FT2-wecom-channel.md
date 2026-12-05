@@ -181,3 +181,22 @@ Scheduled ship returned FT2 to review. Reviewed head `13db5fd3a75319329bbdf8980f
 ## factory · 2026-12-05 11:00
 
 The factory now targets `origin/morphhui`. Keep this item and its branch, but do not carry over a verdict against `master`. Review the product-relative diff and test on the integrated MorphHui candidate before passing this item. Record `base: morphhui@<full SHA>` in the new review. The product gate must pass before shipping.
+
+
+## factory · review · 2026-12-05 16:00
+head: 05ba1114b3e9ea2380d2c8863aa7d160a969d5b8
+base: morphhui@db5f68c6c223ae1d6da9c372e123972bdbde1ceb
+verdict: pass
+notes:
+- Merged origin/morphhui at db5f68c6c223ae1d6da9c372e123972bdbde1ceb into the branch. Git auto-merged the six overlapping files and kept both sides. Reviewed head 05ba1114b3e9ea2380d2c8863aa7d160a969d5b8.
+- The earlier P1s still hold: a webhook-only save does not restart the runtime, a missing keyring entry is re-read once before the first POST, and Console Local passes the instance config path so an opted-in job delivers through that runtime.
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a successful WeCom save can return a revision that makes the next replace or remove fail with HTTP 409. Derive the response and revision from the same committed settings database snapshot.
+- [P2] cmd/mistermorph/consolecmd/serve.go:773: the poller records settings before reload succeeds, so saving the same settings after a transient failure can leave the runtime stale. Advance the cached state only after a successful reload or when the running settings already match.
+- [P2] internal/channelruntime/awareness/cron.go:460: a completed job holds its scheduler worker while WeCom responds, delaying unrelated jobs when all workers are occupied. Send notices through a bounded delivery queue outside the scheduler worker pool.
+- [P2] cmd/mistermorph/consolecmd/wecom_settings.go:38: cancellation after Keychain stores the webhook can leave a credential that Settings cannot remove. Retain the attempted secret ID for rollback and delete it with an uncanceled context if the write reports failure.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer. That file matches origin/morphhui. Not an FT2 finding. Not fixed on this branch.
+- go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. Those subtests match the product base.
+- nsh check passed with nsh 0.8.0 and rustc 1.99.1. The Console script reported 13 failed checks. Failures in 10 headless test files and two style checks reproduced on the product base. The remaining Chrome check passed on retry. The WeCom settings and Jobs tests passed.
+- No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
+
+Moved to `ready/`.
