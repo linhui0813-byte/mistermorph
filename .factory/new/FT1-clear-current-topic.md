@@ -512,3 +512,20 @@ The extended HTTP regression failed before the fix and passed five consecutive r
 The required gate passed formatting but stopped after retry and independent verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate `go test ./...` failed only three macOS installer subtests. The vet warning and those assertions also reproduced on the exact `origin/morphhui` base. No installs or manifest changes. No Console sources changed; the Console suite and physical clients were not checked this round. The separate P2 note on task submission was outside this fix.
 
 Moved from `new/` to `review/`. Not merged or deployed.
+
+## factory · review · 2026-12-05 19:59
+head: f3d7698a6c44cdff78c43cf5efcabf719b8926cd
+base: morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0
+verdict: fix
+fix:
+- [P1] cmd/mistermorph/consolecmd/local_runtime_clear.go:19: topicGeneration reads through GetTopic, which recovers tasks across the store. A queued job dropped after /clear, or a late Agent Link reply archived through AdmitTaskInGeneration, cancels an interrupted task in another topic and erases its recorded output. Read the generation from the projection, and record archived work without store-wide recovery (internal/daemonruntime/console_store.go:332).
+notes:
+- The round-7 P1 is fixed. GET /tasks/{id} uses PeekTaskWithTopic. Polling a retained task after /clear no longer cancels an interrupted task in another topic.
+- Late WebSocket frames, the topic-scoped history read, and a linked work-thread clear still leave the other topic and the Solo transcript alone. A stale /clear still returns 409 without advancing the topic.
+- The Console posts /topics/{id}/clear before task submission, so a normal clear leaves no transcript row. The session-reset fallback in runTask stays a note, not a fix.
+- The branch does not contain origin/morphhui at 6e74b9a72b7c52b993fa1749e3a80513ce88c9b0. A merge-tree is clean. Not merged in this review.
+- gofmt passed. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer. That file matches the merge-base db5f68c6c223ae1d6da9c372e123972bdbde1ceb. The product tip changed it. Not an FT1 finding. Not fixed on this branch.
+- go test ./... passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. Those assertions match the merge-base. Not an FT1 finding.
+- No physical tablet or installed desktop app was checked. This head changes no Console sources, so the Console suite was not run. No installs.
+
+Sent back to `new/` for a fix round. Round 7 of 10.
