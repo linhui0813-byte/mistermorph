@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/quailyquaily/mistermorph/internal/testenv"
 )
 
 type stubPhotoAPI struct {
@@ -62,8 +64,8 @@ func TestSendPhotoToolExecute(t *testing.T) {
 	if api.messageThreadID != 901 {
 		t.Fatalf("message_thread_id = %d, want 901", api.messageThreadID)
 	}
-	if api.filePath != imagePath {
-		t.Fatalf("file_path = %q, want %q", api.filePath, imagePath)
+	if want := testenv.ResolvedPath(t, imagePath); api.filePath != want {
+		t.Fatalf("file_path = %q, want %q", api.filePath, want)
 	}
 	if api.filename != "x_y_.png" {
 		t.Fatalf("filename = %q, want %q", api.filename, "x_y_.png")

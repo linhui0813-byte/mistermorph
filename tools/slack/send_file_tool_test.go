@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/quailyquaily/mistermorph/internal/testenv"
 )
 
 type stubSendFileAPI struct {
@@ -63,8 +65,8 @@ func TestSlackSendFileToolExecute_DefaultContext(t *testing.T) {
 	if api.channelID != "C123" || api.threadTS != "1739667600.000100" {
 		t.Fatalf("target mismatch: channel=%q thread=%q", api.channelID, api.threadTS)
 	}
-	if api.filePath != localFile {
-		t.Fatalf("file path = %q, want %q", api.filePath, localFile)
+	if want := testenv.ResolvedPath(t, localFile); api.filePath != want {
+		t.Fatalf("file path = %q, want %q", api.filePath, want)
 	}
 	if api.filename != "result.txt" || api.title != "result.txt" {
 		t.Fatalf("name/title mismatch: filename=%q title=%q", api.filename, api.title)
