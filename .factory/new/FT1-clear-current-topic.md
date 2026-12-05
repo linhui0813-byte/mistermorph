@@ -488,3 +488,18 @@ Moved from `new/` to `review/` for independent review. Not merged or deployed.
 ## factory · 2026-12-05 11:00
 
 The factory now targets `origin/morphhui`. Keep this item and its branch, but do not carry over a verdict against `master`. Review the product-relative diff and test on the integrated MorphHui candidate before passing this item. Record `base: morphhui@<full SHA>` in the new review. The product gate must pass before shipping.
+
+## factory · review · 2026-12-05 14:01
+head: 407109b26da3fa8aa291d8eeca4535b4e866bd76
+base: morphhui@db5f68c6c223ae1d6da9c372e123972bdbde1ceb
+verdict: fix
+fix:
+- [P1] internal/daemonruntime/server_routes_tasks.go:396: the task GET reads the task and its current generation with GetTaskWithTopic, which recovers tasks across the store and can cancel an interrupted task in another topic and erase its output. Use PeekTaskWithTopic for this read, as the stream already does.
+notes:
+- [P2] cmd/mistermorph/consolecmd/local_runtime.go:2922: runTask still treats /clear as a session reset and can leave a transcript row. The Console posts /topics/{id}/clear instead. Admit /clear only through ClearTopic, and do not write a transcript task for it.
+- Merged origin/morphhui at db5f68c6c223ae1d6da9c372e123972bdbde1ceb into the branch. Merge commit 407109b26da3fa8aa291d8eeca4535b4e866bd76. The only conflict was cmd/mistermorph/consolecmd/serve.go; both the notifications websocket and the attachments registration were kept.
+- gofmt was clean. go vet stopped at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer. That file matches origin/morphhui. go test ./... passed 172 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. Those subtests match the product base. Not an FT1 finding. Not fixed on this branch.
+- nsh check passed with nsh 0.8.0 and rustc 1.99.1. The Console script finished 228 files, 12 failed. tests/chat-clear-topic.test.tsx passed. The failed files are not in this diff; the failures are timing or layout assertions. Chrome web tests passed.
+- No physical tablet or installed desktop app was checked. No installs.
+
+Sent back to `new/` for a fix round. Round 6 of 10.
