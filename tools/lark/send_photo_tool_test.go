@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/quailyquaily/mistermorph/internal/testenv"
 )
 
 type stubLarkAPI struct {
@@ -70,8 +72,8 @@ func TestSendPhotoToolExecute(t *testing.T) {
 	if api.chatID != "oc_123" {
 		t.Fatalf("chat_id = %q, want oc_123", api.chatID)
 	}
-	if api.filePath != imagePath {
-		t.Fatalf("file_path = %q, want %q", api.filePath, imagePath)
+	if want := testenv.ResolvedPath(t, imagePath); api.filePath != want {
+		t.Fatalf("file_path = %q, want %q", api.filePath, want)
 	}
 	if api.filename != "x_y_.png" {
 		t.Fatalf("filename = %q, want x_y_.png", api.filename)
