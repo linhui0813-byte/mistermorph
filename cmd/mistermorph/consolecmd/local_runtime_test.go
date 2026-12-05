@@ -32,6 +32,7 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/llmutil"
 	"github.com/quailyquaily/mistermorph/internal/runtimecontrol"
 	"github.com/quailyquaily/mistermorph/internal/runtimepaths"
+	"github.com/quailyquaily/mistermorph/internal/testenv"
 	"github.com/quailyquaily/mistermorph/internal/toolsutil"
 	"github.com/quailyquaily/mistermorph/internal/workspace"
 	"github.com/quailyquaily/mistermorph/internal/xaiauth"
@@ -2203,7 +2204,7 @@ func TestResolveConsoleImageReferencePaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveConsoleImageReferencePaths() error = %v", err)
 	}
-	want := []string{workspaceImage, cacheImage}
+	want := []string{testenv.ResolvedPath(t, workspaceImage), testenv.ResolvedPath(t, cacheImage)}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("resolveConsoleImageReferencePaths() = %#v, want %#v", got, want)
 	}
