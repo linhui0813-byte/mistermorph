@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -98,14 +99,13 @@ func TestProtectInstallSetupSecretsPreservesExternalReferences(t *testing.T) {
 
 func TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails(t *testing.T) {
 	tests := []struct {
-		name     string
-		putErr   error
-		wantHint string
+		name   string
+		putErr error
 	}{
-		{name: "missing user session", putErr: secref.ErrOSStoreSessionUnavailable, wantHint: "D-Bus"},
-		{name: "missing secret service", putErr: secref.ErrOSStoreServiceUnavailable, wantHint: "gnome-keyring"},
-		{name: "locked keyring", putErr: secref.ErrOSStoreUnlockFailed, wantHint: "unlock"},
-		{name: "unknown backend error", putErr: errors.New("backend detail"), wantHint: "Linux Secret Service unavailable"},
+		{name: "missing user session", putErr: secref.ErrOSStoreSessionUnavailable},
+		{name: "missing secret service", putErr: secref.ErrOSStoreServiceUnavailable},
+		{name: "locked keyring", putErr: secref.ErrOSStoreUnlockFailed},
+		{name: "unknown backend error", putErr: errors.New("backend detail")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -119,11 +119,12 @@ func TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails(t *testing.T)
 			if setup.APIKey != "install-secret" {
 				t.Fatalf("api key changed after failed write: %q", setup.APIKey)
 			}
-			if got := stderr.String(); !strings.Contains(got, "warn:") || !strings.Contains(got, "config.yaml") || !strings.Contains(got, tt.wantHint) {
-				t.Fatalf("warning = %q, want config fallback and %q", got, tt.wantHint)
+			wantHint := installSecretStoreUnavailableHint(tt.putErr, runtime.GOOS)
+			if got := stderr.String(); !strings.Contains(got, "warn:") || !strings.Contains(got, "config.yaml") || !strings.Contains(got, wantHint) {
+				t.Fatalf("warning = %q, want config fallback and %q", got, wantHint)
 			}
-			if strings.Contains(stderr.String(), "backend detail") {
-				t.Fatalf("warning exposed backend detail: %q", stderr.String())
+			if strings.Contains(stderr.String(), "backend detail") || strings.Contains(stderr.String(), "install-secret") {
+				t.Fatalf("warning exposed backend detail or credential: %q", stderr.String())
 			}
 		})
 	}
@@ -138,6 +139,7 @@ func TestInstallSecretStoreUnavailableHintDistinguishesPlatforms(t *testing.T) {
 	}{
 		{name: "linux without user bus", goos: "linux", err: secref.ErrOSStoreSessionUnavailable, wantHint: "dbus-user-session"},
 		{name: "linux without provider", goos: "linux", err: secref.ErrOSStoreServiceUnavailable, wantHint: "gnome-keyring"},
+		{name: "linux locked keyring", goos: "linux", err: secref.ErrOSStoreUnlockFailed, wantHint: "unlock"},
 		{name: "linux server fallback", goos: "linux", err: secref.ErrOSStoreUnavailable, wantHint: "Linux Secret Service unavailable"},
 		{name: "macOS", goos: "darwin", err: secref.ErrOSStoreUnavailable, wantHint: "macOS Keychain unavailable"},
 		{name: "Windows", goos: "windows", err: secref.ErrOSStoreUnavailable, wantHint: "Windows Credential Manager unavailable"},

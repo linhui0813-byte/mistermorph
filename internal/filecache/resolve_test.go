@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/quailyquaily/mistermorph/internal/testenv"
 )
 
 func TestResolveFile(t *testing.T) {
@@ -44,8 +46,8 @@ func TestResolveFile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ResolveFile() error = %v", err)
 			}
-			if got != filePath {
-				t.Fatalf("ResolveFile() path = %q, want %q", got, filePath)
+			if want := testenv.ResolvedPath(t, filePath); got != want {
+				t.Fatalf("ResolveFile() path = %q, want %q", got, want)
 			}
 		})
 	}
@@ -107,8 +109,8 @@ func TestResolveFileChecksResolvedSymlinkPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveFile() inside symlink error = %v", err)
 	}
-	if got != insidePath {
-		t.Fatalf("ResolveFile() inside symlink path = %q, want %q", got, insidePath)
+	if want := testenv.ResolvedPath(t, insidePath); got != want {
+		t.Fatalf("ResolveFile() inside symlink path = %q, want %q", got, want)
 	}
 
 	_, err = ResolveFile(cacheDir, escapeLink, 1024)
@@ -132,7 +134,7 @@ func TestResolveFileResolvesSymlinkedCacheDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveFile() error = %v", err)
 	}
-	if got != filePath {
-		t.Fatalf("ResolveFile() path = %q, want %q", got, filePath)
+	if want := testenv.ResolvedPath(t, filePath); got != want {
+		t.Fatalf("ResolveFile() path = %q, want %q", got, want)
 	}
 }
