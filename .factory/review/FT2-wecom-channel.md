@@ -177,3 +177,7 @@ notes:
 ## factory · 2026-12-05 09:26
 
 Scheduled ship returned FT2 to review. Reviewed head `13db5fd3a75319329bbdf8980f5ab6d3147b3a30` merged cleanly into `master` at base head `79e6a298df270b901b8eb42b47613e1376c956a4` (local merge `09207c1a165335e2793e5ca4d0c86f721199f58e`). Codex passed formatting, all nine affected Go package suites, `nsh check`, and both targeted Console suites (86 tests). The required release gate failed at `go vet ./...` on macOS for Codex and the manager: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The flagged file is identical on base and in the merge. The full Go suite did not run. No release tag was created and `master` was not pushed.
+
+## factory · 2026-12-05 11:00
+
+The factory now targets `origin/morphhui`. Keep this item and its branch, but do not carry over a verdict against `master`. Review the product-relative diff and test on the integrated MorphHui candidate before passing this item. Record `base: morphhui@<full SHA>` in the new review. The product gate must pass before shipping.

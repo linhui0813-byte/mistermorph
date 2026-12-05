@@ -186,3 +186,7 @@ notes:
 ## factory · 2026-12-05 10:13
 
 Scheduled ship merged reviewed head `b66670553927f781506fc6a303643ceb293a5b64` cleanly into `master` at `79e6a298df270b901b8eb42b47613e1376c956a4`. Formatting passed, but the required gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same diagnostic reproduced on unmerged `master`; FT3 did not introduce it. The subsequent `go test ./...` step did not run. Rolled back the local merge and returned FT3 to review. No code or tag was pushed.
+
+## factory · 2026-12-05 11:00
+
+The factory now targets `origin/morphhui`. Keep this item and its branch, but do not carry over a verdict against `master`. Review the product-relative diff and test on the integrated MorphHui candidate before passing this item. Record `base: morphhui@<full SHA>` in the new review. The product gate must pass before shipping.

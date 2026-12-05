@@ -484,3 +484,7 @@ Fix round 6 of 10 pushed at `daa7afa404c8a56dc45fd178af51c02325fbaec3`. Opening 
 The configured Go gate still stops after retry and independent verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go test run passed 172 packages and failed only three macOS installer assertions; those failures and the vet warning reproduced on unchanged `origin/master`. No UI sources changed. The Console suite, installed desktop app and physical tablet were not tested this round. No installs.
 
 Moved from `new/` to `review/` for independent review. Not merged or deployed.
+
+## factory · 2026-12-05 11:00
+
+The factory now targets `origin/morphhui`. Keep this item and its branch, but do not carry over a verdict against `master`. Review the product-relative diff and test on the integrated MorphHui candidate before passing this item. Record `base: morphhui@<full SHA>` in the new review. The product gate must pass before shipping.
