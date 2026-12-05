@@ -160,3 +160,16 @@ notes:
 ## factory · 2026-12-05 06:16
 
 Scheduled ship returned FT2 to review. The reviewed head `13db5fd3a75319329bbdf8980f5ab6d3147b3a30` merged cleanly into `master` at `79e6a298df270b901b8eb42b47613e1376c956a4`. Formatting and all nine affected Go package tests passed with Codex. The required release gate failed on macOS for both Codex and the manager retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. That file is identical on the merge and the base. The gate did not reach the full Go suite. The Console recheck stopped before the tests because the installed nsh could not resolve `nsh-extra` offline. No release tag was created and `master` was not pushed.
+
+## factory · review · 2026-12-05 09:08
+head: 13db5fd3a75319329bbdf8980f5ab6d3147b3a30
+verdict: pass
+notes:
+- Ship sent this head back because go vet stops at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer. The file blob matches origin/master (df7081244087c2f16acc9451a7b0cc4b195ff122). Not an FT2 finding. Not fixed on this branch. origin/master is already in the branch, and it merges cleanly. Reviewed head 13db5fd3.
+- The earlier P1s still hold: a webhook-only save does not restart the runtime, a missing keyring entry is re-read once before the first POST, and Console Local passes the instance config path so an opted-in job delivers through that runtime.
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a WeCom save returns the revision of the YAML written, not the document the settings database renders back. The next replace or remove can fail with 409 until settings reload.
+- [P2] cmd/mistermorph/consolecmd/serve.go:770: the poller records settings before a reload succeeds. After a transient failure, saving the same settings again skips the reload.
+- [P2] internal/channelruntime/awareness/cron.go:460: a completed job holds its scheduler worker while WeCom responds.
+- gofmt passed. go vet stopped at the base warning above. A separate go test ./... passed 173 packages and failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. That test file matches origin/master.
+- nsh check passed with rustc 1.99.1 and pinned nsh 0.8.0. The settings-page-sections tests passed, 22 of them, including the WeCom webhook case. The Jobs WeCom toggle tests passed, 64 of them. The full Console suite was not run.
+- No live WeCom delivery, native keyring, or visual UI check. No installs.
