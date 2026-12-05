@@ -1544,10 +1544,10 @@ test("a job can turn WeCom notices on and off without changing its chat or sched
   expect(on.tasks[0].chat_id).toBe("tg:42");
   expect(on.tasks[0].cron).toBe("15 9 * * 1,3");
   expect(on.tasks[0].tz).toBe("UTC+9");
-  expect(on.tasks[1].notify_wecom).toBeUndefined();
+  expect(on.tasks[1].notify_wecom).toBe(false);
   await app.press("id:todo-notify-wecom");
   const off = await saved(app, calls, 2);
-  expect(off.tasks[0].notify_wecom).toBeUndefined();
+  expect(off.tasks[0].notify_wecom).toBe(false);
   expect(off.tasks[0].chat_id).toBe("tg:42");
   expect(off.tasks[0].cron).toBe("15 9 * * 1,3");
 });

@@ -264,14 +264,33 @@ func (s *Store) Write(file File) error {
 // WriteAtRevision is Write for a list read at revision: when the list has changed since, nothing
 // is written and ErrRevisionConflict is returned. It returns the new revision.
 func (s *Store) WriteAtRevision(ctx context.Context, file File, revision int64) (int64, error) {
+	return s.ReplaceTasks(ctx, file, &revision, nil)
+}
+
+// ReplaceTasks saves a list from the Jobs API and returns its new revision. When revision is
+// supplied it must match the stored revision. keepWeCom lists the job IDs whose request omitted
+// the notification choice, so the latest stored choice is kept in the same transaction.
+func (s *Store) ReplaceTasks(ctx context.Context, file File, revision *int64, keepWeCom map[string]bool) (int64, error) {
 	var next int64
-	err := s.mutate(ctx, func(ctx context.Context, tx *sql.Tx, _ []Task) error {
+	err := s.mutate(ctx, func(ctx context.Context, tx *sql.Tx, stored []Task) error {
 		current, err := readRevision(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if current != revision {
-			return fmt.Errorf("%w (read at revision %d, now %d)", ErrRevisionConflict, revision, current)
+		if revision != nil && current != *revision {
+			return fmt.Errorf("%w (read at revision %d, now %d)", ErrRevisionConflict, *revision, current)
+		}
+		if len(keepWeCom) > 0 {
+			choices := make(map[string]bool, len(stored))
+			for _, task := range stored {
+				choices[task.ID] = task.NotifyWeCom
+			}
+			for i := range file.Tasks {
+				id := strings.TrimSpace(file.Tasks[i].ID)
+				if keepWeCom[id] {
+					file.Tasks[i].NotifyWeCom = choices[id]
+				}
+			}
 		}
 		if err := writeTasks(ctx, tx, file); err != nil {
 			return err

@@ -2,6 +2,7 @@ package daemonruntime
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -79,6 +80,69 @@ func TestTodoTasksSaveRefusesAListThatChangedSinceItWasRead(t *testing.T) {
 	// A client that sends no revision (an earlier Console) still saves.
 	if code, _, body := todoJobsCall(t, mux, http.MethodPut, `{"tasks":[]}`); code != http.StatusOK {
 		t.Fatalf("PUT without revision = %d %s", code, body)
+	}
+}
+
+// An older Console sends no WeCom field. Keep the choice by job ID, even when the
+// client is also changing the list's order, membership and schedules.
+func TestTodoTasksSavePreservesOmittedWeComChoice(t *testing.T) {
+	for _, withRevision := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revision=%t", withRevision), func(t *testing.T) {
+			stateDir := t.TempDir()
+			mux := todoJobsMux(t, stateDir)
+			code, initial, body := todoJobsCall(t, mux, http.MethodPut, `{"tasks":[
+				{"id":"keep-on","cron":"0 9 * * *","content":"a","notify_wecom":true},
+				{"id":"keep-off","cron":"0 9 * * *","content":"b"},
+				{"id":"turn-off","cron":"0 9 * * *","content":"c","notify_wecom":true},
+				{"id":"turn-on","cron":"0 9 * * *","content":"d","notify_wecom":false},
+				{"id":"remove","cron":"0 9 * * *","content":"e","notify_wecom":true}
+			]}`)
+			if code != http.StatusOK {
+				t.Fatalf("initial PUT = %d %s", code, body)
+			}
+
+			revision := ""
+			if withRevision {
+				revision = fmt.Sprintf(`"revision":%d,`, initial.Revision)
+			}
+			code, saved, body := todoJobsCall(t, mux, http.MethodPut, "{"+revision+`"tasks":[
+				{"id":"keep-off","cron":"0 9 * * *","content":"b"},
+				{"id":"new-default","cron":"0 9 * * *","content":"new job"},
+				{"id":"keep-on","cron":"0 10 * * *","content":"edited"},
+				{"id":"turn-on","cron":"0 9 * * *","content":"d","notify_wecom":true},
+				{"id":"turn-off","cron":"0 9 * * *","content":"c","notify_wecom":false},
+				{"id":"new-on","cron":"0 9 * * *","content":"new opt-in","notify_wecom":true}
+			]}`)
+			if code != http.StatusOK || saved.Revision != initial.Revision+1 {
+				t.Fatalf("mixed PUT = %d %s", code, body)
+			}
+
+			check := func(source string, tasks []cronstore.Task) {
+				t.Helper()
+				wantIDs := []string{"keep-off", "new-default", "keep-on", "turn-on", "turn-off", "new-on"}
+				wantChoices := []bool{false, false, true, true, false, true}
+				if len(tasks) != len(wantIDs) {
+					t.Fatalf("%s: got %d tasks, want %d", source, len(tasks), len(wantIDs))
+				}
+				for i, task := range tasks {
+					if task.ID != wantIDs[i] || task.NotifyWeCom != wantChoices[i] {
+						t.Errorf("%s: task %d = (%s, %t), want (%s, %t)", source, i, task.ID, task.NotifyWeCom, wantIDs[i], wantChoices[i])
+					}
+				}
+				if task := tasks[2]; task.Cron != "0 10 * * *" || task.Content != "edited" {
+					t.Errorf("%s: schedule and content edit not saved: %+v", source, task)
+				}
+			}
+			check("PUT", saved.Tasks)
+
+			// Reopen the database before reading via the API again.
+			cronstore.NewStore(filepath.Join(stateDir, "cron.yaml")).Close()
+			code, read, body := todoJobsCall(t, mux, http.MethodGet, "")
+			if code != http.StatusOK || read.Revision != saved.Revision {
+				t.Fatalf("GET after save = %d %s", code, body)
+			}
+			check("GET", read.Tasks)
+		})
 	}
 }
 

@@ -1614,7 +1614,11 @@ func handleTodoTasks(w http.ResponseWriter, r *http.Request, cronPath string, st
 
 	case http.MethodPut:
 		var req struct {
-			Tasks []cronstore.Task `json:"tasks"`
+			Tasks []struct {
+				cronstore.Task
+				// A legacy client omits the choice. False is an explicit opt-out.
+				NotifyWeCom *bool `json:"notify_wecom"`
+			} `json:"tasks"`
 			// Revision, when sent, is the revision the list was read at (GET's "revision"): the
 			// save is refused with 409 when the list has changed since, so a job a tool or another
 			// window added or changed meanwhile is not overwritten.
@@ -1624,24 +1628,25 @@ func handleTodoTasks(w http.ResponseWriter, r *http.Request, cronPath string, st
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		tasks := req.Tasks
-		if tasks == nil {
-			tasks = []cronstore.Task{}
-		}
-		for i := range tasks {
+		tasks := make([]cronstore.Task, 0, len(req.Tasks))
+		keepWeCom := make(map[string]bool)
+		for _, update := range req.Tasks {
+			task := update.Task
 			// A new job without an ID gets one; the ones it has are kept.
-			if strings.TrimSpace(tasks[i].ID) == "" {
-				tasks[i].ID = cronstore.NewJobID()
+			id := strings.TrimSpace(task.ID)
+			if id == "" {
+				id = cronstore.NewJobID()
+				task.ID = id
 			}
+			if update.NotifyWeCom == nil {
+				keepWeCom[id] = true
+			} else {
+				task.NotifyWeCom = *update.NotifyWeCom
+			}
+			tasks = append(tasks, task)
 		}
 		file := cronstore.File{Version: cronstore.Version, Tasks: tasks}
-		var revision int64
-		var err error
-		if req.Revision != nil {
-			revision, err = store.WriteAtRevision(r.Context(), file, *req.Revision)
-		} else if err = store.Write(file); err == nil {
-			revision, err = store.Revision(r.Context())
-		}
+		revision, err := store.ReplaceTasks(r.Context(), file, req.Revision, keepWeCom)
 		if err != nil {
 			http.Error(w, strings.TrimSpace(err.Error()), todoStoreErrorStatus(err, http.StatusBadRequest))
 			return

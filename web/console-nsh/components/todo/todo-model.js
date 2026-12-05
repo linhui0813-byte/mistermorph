@@ -759,6 +759,7 @@ function serializeTask(task, fallbackTitle = DEFAULT_TODO_TITLE) {
     id: trimText(task?.id),
     title: trimText(task?.title) || fallbackTitle || DEFAULT_TODO_TITLE,
     content: trimText(task?.content),
+    notify_wecom: task?.notify_wecom === true,
   };
   if (task?.enabled === false) {
     out.enabled = false;
@@ -802,9 +803,6 @@ function serializeTask(task, fallbackTitle = DEFAULT_TODO_TITLE) {
   const chatID = trimText(task?.chat_id);
   if (chatID) {
     out.chat_id = chatID;
-  }
-  if (task?.notify_wecom === true) {
-    out.notify_wecom = true;
   }
   const llmProfile = trimText(task?.llm_profile);
   if (llmProfile) {
