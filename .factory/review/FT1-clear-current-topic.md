@@ -536,3 +536,19 @@ Fix round 8 of 10: `9e584250a31cbc588a2fe7d6401396672a28f2ab`. Merged the curren
 `TestConsoleClearDropsStaleQueuedJobWithoutRecoveringOtherTopic` and `TestConsoleClearArchivesLateAgentLinkReply` both failed on the integrated pre-fix commit `bb1ba1c9` and passed five times after the change. The live-admission regression also passed. The manager independently reran all three tests and the complete macOS gate: formatting clean, `go vet ./...` and `go test ./...` passed. No installs or manifest changes. No Console frontend source changed; the frontend suite, installed Mac app and physical Android client were not tested this round.
 
 Moved from `new/` to `review/` for independent review. No product-branch push or deployment.
+
+## factory · review · 2026-12-06 00:50
+head: 9e584250a31cbc588a2fe7d6401396672a28f2ab
+base: morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0
+verdict: hold
+blocker:
+- The required Console suite failed on this integrated head. The same failures reproduced on origin/morphhui at 6e74b9a72b7c52b993fa1749e3a80513ce88c9b0. Not an FT1 finding. Not a rebuild. Stays in `review/` until the head, the product base, or the Console runner changes.
+notes:
+- The round-8 P1 is fixed. `topicGeneration` reads `PeekTopic`, so dropping a queued job after `/clear`, or archiving a late Agent Link reply through `AdmitTaskInGeneration`, does not recover tasks in another topic. The late reply stays in its original generation. Current-generation admission still recovers before the busy check. The branch already contains the product tip. No merge.
+- [P2] cmd/mistermorph/consolecmd/local_runtime_clear.go:22: a failed topic lookup still returns generation zero. Propagate the lookup error before treating the topic as generation zero.
+- gofmt passed. `go vet ./...` passed. `go test ./...` passed.
+- `nsh check` passed with nsh 0.8.0 and rustc 1.99.1. `scripts/test.sh` ran 228 files and 12 failed. Nine Chrome files passed. `tests/web/chat-composer-rows.test.tsx` failed once in the suite and once on a rerun, and passed on another rerun and on the product base. Not an FT1 finding.
+- These also failed on the product base: `chat-detail-panel`, `chat-file-paste`, `chat-markdown-tables`, `chat-paste-intent`, `chat-topic-touch-drag`, `dialog-sheet`, `font-size`, `mobile-nav-morph`, and `scroll-memory`. `color-steps` flagged `components/chat/ChatModeMenu.tsx:124`. `type-scale` flagged `pages/login/LoginPage.tsx:185`. Those files match the product base.
+- `tests/chat-clear-topic.test.tsx` passed. No physical tablet or installed desktop app was checked. No installs.
+
+Held in `review/`.
