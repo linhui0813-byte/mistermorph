@@ -1,6 +1,6 @@
 ---
 branch: factory/FT3-wecom-two-way-chat
-round: 2
+round: 3
 ---
 # Two-way text chat in WeCom (企业微信)
 
@@ -256,3 +256,13 @@ notes:
 - `tests/stats.test.tsx:223` failed in the suite and again alone: `expected true to be false`. Four runs on origin/morphhui passed. The Stats source and test match the product base. Cause unverified. Not an FT3 finding. Not a rebuild.
 - No live WeCom delivery, real Keychain prompt, or signed Mac and Android build was checked. No installs.
 - Round 2 of 10, so this goes back to `new/` for a fix round.
+
+## factory · plan · 2026-12-06 05:43
+
+**Round 3.** Let WeCom startup stop on cancellation even while the OS credential store is blocked. Limit native reads across reloads, discard canceled results, and preserve existing behavior on successful reads or errors. Test reload, shutdown and late completion with a blocked mock store. No changes to other channels or the settings UI.
+
+## factory · 2026-12-06 05:43
+
+Pushed `f39545bd769104d0cd826e51b705d9905f8db2b9` against `morphhui@13e51f72c1c316bae7a8bb70f5b1428a450b940a`. Reload and shutdown no longer wait for a pending native WeCom credential read. The supervisor permits only one native read at a time; a late result cannot start the canceled bot or publish its status.
+
+Both blocked-read regression cases failed on the previous implementation and now pass. Focused tests passed, including ten race-enabled repetitions and an independent race-enabled cancellation check. The required gate passed: gofmt, `go vet ./...`, `go test ./...`, pinned `nsh check`, and the full Console script with 227 headless files, 12 Node checks and 10 Chrome checks passing. No new installs. No live WeCom delivery, real Keychain prompt, or signed Mac or Android build was tested. This round changed no UI. Moved to review; not shipped.
