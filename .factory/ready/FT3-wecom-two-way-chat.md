@@ -167,3 +167,18 @@ notes:
 ## factory · 2026-12-05 08:12
 
 Scheduled ship merged reviewed head `b66670553927f781506fc6a303643ceb293a5b64` cleanly into `master` at `79e6a298df270b901b8eb42b47613e1376c956a4`. Formatting passed, but the required gate stopped at `go vet`: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The same diagnostic reproduced on unmerged `master`; FT3 did not introduce it. The subsequent `go test ./...` step did not run. Rolled back the local merge and returned FT3 to review. No code or tag was pushed.
+
+## factory · review · 2026-12-05 10:02
+head: b66670553927f781506fc6a303643ceb293a5b64
+verdict: pass
+notes:
+- Ship sent this head back because go vet stops at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer. The file blob matches origin/master (df7081244087c2f16acc9451a7b0cc4b195ff122). Not an FT3 finding. Not fixed on this branch. origin/master is already in the branch, and it merges cleanly. Reviewed head b6667055.
+- The round-2 P1 remains fixed. Shared config load leaves the WeCom secret unresolved. The old bot stops before a replacement resolves its secret. A lookup failure sets WeCom to error, leaves that runtime stopped, and still applies the rest of the config. Disabling chat does not read the secret.
+- [P2] internal/channelruntime/wecom/runtime.go:182: duplicate callbacks take a worker slot before the inbox claim and hold it while the original turn runs. A burst of redeliveries can fill the eight slots and drop an unrelated approved message. Claim, or reject a duplicate, before taking a slot.
+- [P2] internal/channelruntime/wecom/protocol.go:163: a missing acknowledgement for one reply closes the shared socket and cancels other chats' runs. Those messages are already claimed, so a reconnect cannot recover them. Leave a healthy socket open; keep the timed-out reply non-replayable.
+- [P3] web/console-nsh/pages/settings/store.ts:1167: the Channels tile shows running when the opt-in is saved with credentials, including before the runtime applies it and after WeCom rejects them. Use the live runtime status, or label it "Enabled."
+- [P3] internal/channelruntime/wecom/runtime_test.go:82: the mock encodes callbacks with the same structs the runtime decodes, so a wrong JSON field name can pass both sides. Use fixed WeCom wire fixtures for the DM and group mention.
+- [P3] assets/config/config.example.yaml:947: the WeChat bot-mode comment sits above the WeCom block. Move it back above `wechat:`.
+- gofmt passed. go vet stopped at the base warning above. The WeCom package and the Console settings package passed, including the credential-reload regression. A separate go test ./... failed the three known macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails, then did not finish: cmd/mistermorph/consolecmd did not return. That package passed when run on its own. The installer test file matches origin/master.
+- nsh check passed with rustc 1.99.1 and pinned nsh 0.8.0. The settings-page-sections tests passed, 22 of them, including the WeCom case. The full Console suite was not run.
+- No live WeCom smoke test, native keyring check, or visual check of the settings pane. No installs.
