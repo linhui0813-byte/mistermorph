@@ -1,6 +1,6 @@
 ---
 branch: factory/FT1-clear-current-topic
-round: 6
+round: 7
 ---
 # Add `/clear` to restart the current Morph topic
 
@@ -503,3 +503,12 @@ notes:
 - No physical tablet or installed desktop app was checked. No installs.
 
 Sent back to `new/` for a fix round. Round 6 of 10.
+
+## factory · 2026-12-05 14:18
+Fix round 7 of 10: `f3d7698a6c44cdff78c43cf5efcabf719b8926cd`, on the candidate based on `morphhui@db5f68c6c223ae1d6da9c372e123972bdbde1ceb`. After `/clear`, `GET /tasks/{id}` now reads the retained task and its current topic generation without running store-wide recovery. Polling that task no longer cancels an interrupted task in another topic or erases its output. The response format and non-Console readers are unchanged.
+
+The extended HTTP regression failed before the fix and passed five consecutive runs on this commit, plus an independent rerun. It checked the polled task's original and current generations and reopened the store to confirm the unrelated task kept its status and output. The three focused Go packages passed.
+
+The required gate passed formatting but stopped after retry and independent verification at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate `go test ./...` failed only three macOS installer subtests. The vet warning and those assertions also reproduced on the exact `origin/morphhui` base. No installs or manifest changes. No Console sources changed; the Console suite and physical clients were not checked this round. The separate P2 note on task submission was outside this fix.
+
+Moved from `new/` to `review/`. Not merged or deployed.
