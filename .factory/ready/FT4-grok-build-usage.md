@@ -52,3 +52,18 @@ Moved to `ready/`.
 Scheduled ship returned FT4 to review. The exact reviewed feature head `3eee9ecd7b1bea57d324dc9e3de1d317c6947c28` merged cleanly with `morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0`. The configured Go gate (formatting, vet, and full Go tests) and `nsh check` passed. The required Console suite exited 1: seven headless test files still failed after isolated retry, and two style checks failed. The 18 Grok tests and all 10 Chrome test files passed.
 
 Headless failures: `chat-file-paste` (`expected 3 to be 2`), `chat-markdown-tables`, `font-size`, and `mobile-popup` (30-second timeouts), `chat-topic-touch-drag`, `dialog-sheet`, and `mobile-bottom-nav`. Style checks: `color-steps` flagged `components/chat/ChatModeMenu.tsx:124` and `type-scale` flagged `pages/login/LoginPage.tsx:185`. Earlier runs reported baseline failures in Console; this ship did not waive the suite or verify these nine failures on the current base alone. Recheck against the current product base before retrying. No product push, tag, or deployment.
+
+## factory · review · 2026-12-05 23:27
+head: f90ddae25eaaa778822da9fa45b5acbb5fa73709
+base: morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0
+verdict: pass
+notes:
+- Scheduled ship returned the previous head. Merged `origin/morphhui` at `6e74b9a72b7c52b993fa1749e3a80513ce88c9b0` into the branch. No conflict. Reviewed head `f90ddae25eaaa778822da9fa45b5acbb5fa73709`.
+- The card shows a share and a reset only when this refresh reports them. A saved reading is labeled “Last reported quota” until a refresh reports it again. “Quota not available” stays separate from “Grok usage in MorphHui”. Each returned prompt counts once, with or without token figures. A reported zero is kept. No recorded runs is distinct from missing history, and earlier unmarked rows stay labeled as having no run count.
+- Mac and Android Consoles read the connected agent's usage database, so the same agent shows the same figures. No new backend, live profile, or config key.
+- gofmt passed. `go vet ./...` passed. `go test ./...` passed.
+- `nsh check` passed with nsh 0.8.0 and rustc 1.99.1. The Grok card tests passed.
+- The required Console suite still fails in files this diff does not touch. Those files match `origin/morphhui`. Not FT4 findings. Not fixed on this branch. `color-steps` flagged `components/chat/ChatModeMenu.tsx:124`.
+- No physical Mac or Android app, and no live signed-in Grok account, was checked. No installs.
+
+Moved to `ready/`.
