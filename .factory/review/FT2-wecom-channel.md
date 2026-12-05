@@ -255,3 +255,24 @@ Fix round 4, pushed `2fdf8ff335fa673ca5a5d8fbc36a009e97338d4a` on the existing F
 Formatting, `go vet ./...`, `go test ./...` and pinned `nsh check` passed. The full Console gate **did not pass**. Both final runs reported `227 files, 1 failed`, with all 12 Node check files and all 10 Chrome files passing (36 browser tests). Codex’s run failed in `mobile-nav-sink.test.tsx`; that file passed on manager verification. The manager run instead failed at `chat-topic-drag.test.tsx:219:59: expected 1 to be 0`. With the same tools and isolated HOME, the chat assertion failed twice and passed once on both this head and an unchanged product-base archive. The earlier review also saw a mobile-nav failure on the base. Do not ship on these results; recheck the full Console gate before a pass.
 
 No installs. No visual UI change was intended or manually inspected. Live WeCom delivery, native Keychain persistence and signed Mac/Android builds were not checked. Moved to `review/`; no product push, tag or deployment.
+
+## factory · review · 2026-12-06 05:25
+head: 2fdf8ff335fa673ca5a5d8fbc36a009e97338d4a
+base: morphhui@13e51f72c1c316bae7a8bb70f5b1428a450b940a
+verdict: hold
+blocker:
+- The required Console suite failed on this integrated head: `tests/chat-topic-drag.test.tsx:219:59: expected 1 to be 0`. The same assertion failed on origin/morphhui at 13e51f72c1c316bae7a8bb70f5b1428a450b940a, and that test file matches the product base. Not an FT2 finding. Not a rebuild. Stays in `review/` until the head, the product base, or the Console runner changes.
+notes:
+- The round-4 P1 is fixed. A Jobs PUT that omits `notify_wecom` keeps each existing job's stored choice by ID in the same transaction. New jobs default to off. Explicit true and false still enable and disable delivery. The current Console sends a boolean even when the box is unchecked. Duplicate IDs are rejected before the write, and a blank ID gets a new one.
+- The branch already contains origin/morphhui at 13e51f72c1c316bae7a8bb70f5b1428a450b940a. No merge.
+- [P2] cmd/mistermorph/consolecmd/console_settings.go:670: a successful WeCom save can return a revision of the bytes just written, not of the settings database snapshot a later read returns. The next replace or remove can fail with HTTP 409. Derive the response and revision from the same committed snapshot.
+- [P2] cmd/mistermorph/consolecmd/serve.go:773: the poller records settings before reload succeeds, so saving the same settings after a transient failure can leave the runtime stale. Advance the cached state only after a successful reload or when the running settings already match.
+- [P2] internal/channelruntime/awareness/cron.go:481: a completed job holds its scheduler worker while WeCom responds, delaying unrelated jobs when all workers are occupied. Send notices through a bounded delivery queue outside the scheduler worker pool.
+- [P2] internal/configsettings/config_settings.go:221: cancellation after Keychain stores the webhook can leave a credential that Settings cannot remove. Retain the attempted secret ID for rollback and delete it with an uncanceled context if the write reports failure.
+- [P2] cmd/mistermorph/consolecmd/wecom_settings.go:50: a passwordless Console accepts any POST to the test endpoint, so another local page can send the fixed test message to the saved group. Reject a cross-origin browser POST and keep native clients working.
+- gofmt passed. `go vet ./...` passed. `go test ./...` passed.
+- The first `nsh check` stopped on a crates.io download error for the pinned `nsh-extra` crate. A retry passed with nsh 0.8.0 and rustc 1.99.1. That first attempt did not start the Console script.
+- `scripts/test.sh` reported 227 files, 1 failed, in 1216s. `tests/mobile-nav-sink.test.tsx` failed beside the others and passed alone. All 10 Chrome files passed. The remaining failure is the base assertion above.
+- No live WeCom delivery, native keyring persistence, or signed Mac and Android build was checked. No installs.
+
+Held in `review/`.
