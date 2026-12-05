@@ -231,3 +231,7 @@ notes:
 - No live WeCom delivery, native keyring check, or signed Mac and Android build was checked. No installs.
 
 Moved to `ready/`.
+
+## factory · 2026-12-05 22:45
+
+Scheduled ship returned FT3 to review. The latest passing review matched feature head `984af6ddeb919abace5503bde0887fca2c793bbe` and product base `morphhui@6e74b9a72b7c52b993fa1749e3a80513ce88c9b0`. The local merge candidate `6438ebe72bdd2397fb2f0621b6b101437fce404c` passed gofmt, `go vet ./...`, `go test ./...`, and `nsh check` (on retry), but the required Console runner `sh scripts/test.sh` exited 1 (227 test files, 8 failures after retries; all 10 Chrome checks passed). Persistent headless failures: `chat-file-paste`, `chat-markdown-tables`, `chat-paste-intent`, `chat-topic-touch-drag`, `dialog-sheet`, and `font-size`. The Node checks also failed: `color-steps.test.mjs` flagged `bg-background` in `ChatModeMenu.tsx:124`; `type-scale.test.mjs` flagged `text-sm` in `LoginPage.tsx:185`. Neither cited source file changed in the merge. Reproduce the failures on the product base before attributing them to FT3. No product commit or tag was pushed.
