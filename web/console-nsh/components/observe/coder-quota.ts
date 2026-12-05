@@ -37,6 +37,13 @@ export interface WindowGroup extends QuotaGroup {
   windows: QuotaWindow[];
 }
 
+export interface GrokActivity {
+  recorded_runs: number;
+  legacy_usage: boolean;
+  reported_tokens?: number;
+  partial_tokens: boolean;
+}
+
 export interface CoderQuotaPayload {
   quotas: CoderQuota[];
   available: Record<string, boolean>;
@@ -46,6 +53,8 @@ export interface CoderQuotaPayload {
    * sign-in, or with limits its team manages).
    */
   notes: Record<string, string>;
+  grokQuotaCurrent?: boolean;
+  grokActivity?: GrokActivity;
 }
 
 /** The coders, in the order shown, with their names. */
@@ -91,13 +100,27 @@ export function normalizeCoderQuota(data: any): CoderQuotaPayload {
     }
     return out;
   };
-  return { quotas, available, errors: texts(data?.errors), notes: texts(data?.notes) };
+  const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const activity = data?.grok_activity;
+  return {
+    quotas, available, errors: texts(data?.errors), notes: texts(data?.notes),
+    grokQuotaCurrent: data?.grok_quota_current === true,
+    grokActivity: count(activity?.recorded_runs)
+      ? {
+          recorded_runs: activity.recorded_runs,
+          legacy_usage: activity.legacy_usage === true,
+          reported_tokens: count(activity.reported_tokens) && activity.recorded_runs > 0 ? activity.reported_tokens : undefined,
+          partial_tokens: activity.partial_tokens === true,
+        }
+      : undefined,
+  };
 }
 
-/** The coders the block shows: those installed here and those that reported a quota. */
+/** Show installed coders and any with a saved quota or retained Grok history. */
 export function shownCoders(payload: CoderQuotaPayload) {
   return CODERS.filter(
-    (coder) => payload.available[coder.backend] || payload.quotas.some((q) => q.backend === coder.backend),
+    (coder) => payload.available[coder.backend] || payload.quotas.some((q) => q.backend === coder.backend) ||
+      (coder.backend === "grok" && (payload.grokActivity?.recorded_runs || payload.grokActivity?.legacy_usage)),
   ).map((coder) => ({
     ...coder,
     quota: payload.quotas.find((q) => q.backend === coder.backend) ?? null,

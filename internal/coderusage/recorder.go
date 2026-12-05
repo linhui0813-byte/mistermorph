@@ -135,7 +135,13 @@ func (r *Recorder) RecordRun(ctx context.Context, run Run) {
 	if r == nil || r.sink == nil {
 		return
 	}
-	for _, rec := range run.Records(ctx, r.now()) {
+	now := r.now()
+	rows := run.Records(ctx, now)
+	if run.Backend == BackendGrok && run.GrokResult {
+		r.sink.RecordGrokRun(ctx, now.Truncate(time.Second), run.GrokTokens, rows)
+		return
+	}
+	for _, rec := range rows {
 		r.sink.Record(ctx, rec)
 	}
 }

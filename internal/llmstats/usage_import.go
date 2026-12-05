@@ -115,7 +115,7 @@ func importUsageLine(ctx context.Context, tx *sql.Tx, raw []byte, catalog *uniai
 	} else if requestRecordHasCost(rec) {
 		source = costSourceProvider
 	}
-	if err := insertRequest(ctx, tx, rec, ts, source); err != nil {
+	if err := insertRequest(ctx, tx, rec, ts, source, false); err != nil {
 		return &stateimport.Reject{Error: err.Error(), Raw: string(raw)}
 	}
 	return nil

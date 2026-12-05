@@ -297,7 +297,8 @@ func TestCoderGrokRunHasUsageAndNoQuota(t *testing.T) {
 	recorder := coderusage.NewRecorder(usagePath, nil)
 	quotaReads := 0
 	tool := newCoderTool(coderToolDeps{Runner: &execDirectSubtaskRunner{}, Env: fakeCoderEnv(t), Usage: func() *coderusage.Recorder { return recorder }, RunSessions: func(_ context.Context, req CoderRequest) (string, error) {
-		req.Report(coderusage.Run{Turns: 1, Models: []coderusage.ModelUsage{{Model: "grok-4.7-build", InputTokens: 100, CachedInputTokens: 20, OutputTokens: 10}}}, nil)
+		tokens := int64(110)
+		req.Report(coderusage.Run{GrokResult: true, GrokTokens: &tokens, Turns: 1, Models: []coderusage.ModelUsage{{Model: "grok-4.7-build", InputTokens: 100, CachedInputTokens: 20, OutputTokens: 10}}}, nil)
 		return "done", nil
 	}, ReadAgyQuota: func(context.Context, shellenv.CoderEnv) (coderusage.Quota, error) {
 		quotaReads++
@@ -325,6 +326,11 @@ func TestCoderGrokRunHasUsageAndNoQuota(t *testing.T) {
 	}
 	if r := records[0]; r.APIHost != "grok-build" || r.Provider != "grok-build" || r.Operation != llmstats.OperationCoder || r.Model != "grok-4.7-build" || r.InputTokens != 100 || r.CachedInputTokens != 20 {
 		t.Fatalf("record = %+v", r)
+	}
+	activity, err := store.ReadGrokActivity(ctx, coderusage.Host(coderusage.BackendGrok))
+	if err != nil || activity.RecordedRuns != 1 || activity.LegacyUsage || activity.PartialTokens ||
+		activity.ReportedTokens == nil || *activity.ReportedTokens != 110 {
+		t.Fatalf("Grok activity = %+v, %v", activity, err)
 	}
 	quotas, err := coderusage.LoadQuotas(ctx, store)
 	if err != nil || len(quotas) != 0 {

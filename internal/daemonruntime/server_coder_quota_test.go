@@ -14,6 +14,7 @@ import (
 
 	"github.com/quailyquaily/mistermorph/internal/agentsettings"
 	"github.com/quailyquaily/mistermorph/internal/coderusage"
+	"github.com/quailyquaily/mistermorph/internal/llmstats"
 	"github.com/quailyquaily/mistermorph/internal/shellenv"
 	"github.com/spf13/viper"
 )
@@ -283,7 +284,7 @@ func TestCoderQuotaRoutesWithAgy(t *testing.T) {
 // `grok usage --json` printed (grok 2.0.7, 2026-12-03). Its plan's usage limit is kept in usage.db;
 // a missing sign-in, a CLI that cannot say and a team's limits are notes, not errors and not
 // quotas; a failed read is an error and keeps the last quota. No other coder's reader runs on it.
-func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
+func TestCoderQuotaRoutesGrok(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script stand-in")
 	}
@@ -300,6 +301,8 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 		"shell-route) printf '%s\\n' \"Error: \\`grok usage\\` can't show your plan's usage here yet. Run /usage inside grok instead.\" >&2; exit 1 ;;\n" +
 		"team) printf '%s\\n' 'Usage limits are managed by your team.' ;;\n" +
 		"used) printf '%s\\n' '{\"status\":\"ok\",\"plan\":\"SuperGrok\",\"period\":\"weekly\",\"usedPercent\":41.5,\"resetsAt\":\"2026-12-28T00:55:02Z\"}' ;;\n" +
+		"reset-only) printf '%s\\n' '{\"status\":\"ok\",\"resetsAt\":\"2026-12-28T00:55:02Z\"}' ;;\n" +
+		"no-limit) printf '%s\\n' '{\"status\":\"ok\",\"plan\":\"Free\"}' ;;\n" +
 		"odd) printf '%s\\n' '{\"status\":\"unavailable\"}' ;;\n" +
 		"broken) echo 'Error: connection refused' >&2; exit 1 ;;\n" +
 		"*) printf '%s\\n' '" + usage + "' ;;\nesac\n"
@@ -345,13 +348,16 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	if len(payload.Available) != 4 || !payload.Available["grok"] || payload.Available["codex"] || len(payload.Quotas) != 0 || len(payload.Errors) != 0 || len(payload.Notes) != 0 {
 		t.Fatalf("GET = %+v", payload)
 	}
+	if payload.GrokQuotaCurrent || payload.GrokActivity == nil || *payload.GrokActivity != (llmstats.GrokActivity{}) {
+		t.Fatalf("initial Grok activity = %+v, current = %t", payload.GrokActivity, payload.GrokQuotaCurrent)
+	}
 	if got := runs(); len(got) != 0 {
 		t.Fatalf("grok was started by a GET: %v", got)
 	}
 
 	// A refresh runs `grok usage --json`, once, in the coder's environment, and keeps the answer.
 	payload, body := call(http.MethodPost, "/stats/coder/quota/refresh")
-	if len(payload.Quotas) != 1 || len(payload.Errors) != 0 || len(payload.Notes) != 0 {
+	if !payload.GrokQuotaCurrent || len(payload.Quotas) != 1 || len(payload.Errors) != 0 || len(payload.Notes) != 0 {
 		t.Fatalf("refresh = %s", body)
 	}
 	q := payload.Quotas[0]
@@ -378,7 +384,7 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	}
 	// The saved quota is what a GET gives, without another run.
 	payload, _ = call(http.MethodGet, "/stats/coder/quota")
-	if len(payload.Quotas) != 1 || payload.Quotas[0].Backend != "grok" || payload.Quotas[0].Plan != "Free" || len(runs()) != 1 {
+	if payload.GrokQuotaCurrent || len(payload.Quotas) != 1 || payload.Quotas[0].Backend != "grok" || payload.Quotas[0].Plan != "Free" || len(runs()) != 1 {
 		t.Fatalf("GET after the refresh = %+v (runs %v)", payload, runs())
 	}
 
@@ -387,10 +393,11 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 		{"signed-out", coderusage.ErrGrokSignIn.Error()},
 		{"shell-route", coderusage.ErrGrokNoUsageHere.Error()},
 		{"team", coderusage.ErrGrokTeamManaged.Error()},
+		{"no-limit", coderusage.ErrGrokNoLimit.Error()},
 	} {
 		setMode(c.mode)
 		payload, body = call(http.MethodPost, "/stats/coder/quota/refresh")
-		if payload.Notes["grok"] != c.note || len(payload.Errors) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
+		if payload.GrokQuotaCurrent || payload.Notes["grok"] != c.note || len(payload.Errors) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
 			t.Fatalf("%s refresh = %s", c.mode, body)
 		}
 	}
@@ -398,7 +405,7 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	for _, c := range []struct{ mode, want string }{{"odd", `status "unavailable"`}, {"broken", "connection refused"}} {
 		setMode(c.mode)
 		payload, body = call(http.MethodPost, "/stats/coder/quota/refresh")
-		if !strings.Contains(payload.Errors["grok"], c.want) || len(payload.Notes) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
+		if payload.GrokQuotaCurrent || !strings.Contains(payload.Errors["grok"], c.want) || len(payload.Notes) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
 			t.Fatalf("%s refresh = %s", c.mode, body)
 		}
 	}
@@ -411,6 +418,15 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	if q := payload.Quotas[0]; q.Plan != "SuperGrok" || q.Windows[0].Kind != "weekly" || q.Windows[0].WindowMinutes != 10080 || *q.Windows[0].UsedPercent != 41.5 {
 		t.Fatalf("grok quota = %+v", q)
 	}
+	setMode("reset-only")
+	payload, body = call(http.MethodPost, "/stats/coder/quota/refresh")
+	if !payload.GrokQuotaCurrent || len(payload.Quotas) != 1 || len(payload.Quotas[0].Windows) != 1 {
+		t.Fatalf("partial quota = %s", body)
+	}
+	if w := payload.Quotas[0].Windows[0]; w.UsedPercent != nil || w.ResetsAt == "" {
+		t.Fatalf("partial window = %+v", w)
+	}
+
 	// Every run was the one command.
 	for _, got := range runs() {
 		if got != "usage_--json" {

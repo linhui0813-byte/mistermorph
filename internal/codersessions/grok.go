@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -210,9 +211,10 @@ func (s *session) grok(ctx context.Context, req Request) (string, coderusage.Run
 	if err = json.Unmarshal(raw, &result); err != nil {
 		return answer.String(), run, fmt.Errorf("grok answered the prompt with a result this host cannot read: %w", err)
 	}
-	if models := grokUsage(result.Meta.Usage, firstNonEmptyString(result.Meta.ModelID, s.model)); len(models) > 0 {
+	run.Models, run.GrokTokens = grokUsage(result.Meta.Usage, firstNonEmptyString(result.Meta.ModelID, s.model))
+	run.GrokResult = result.Stop != "" || len(run.Models) > 0 || run.GrokTokens != nil
+	if len(run.Models) > 0 {
 		run.Turns = 1
-		run.Models = models
 	}
 	switch {
 	case result.Stop == "end_turn":
@@ -462,47 +464,78 @@ func (s *session) grokPlan(ctx context.Context, req Request, params json.RawMess
 	return map[string]any{"outcome": "cancelled"}, nil
 }
 
-// grokUsage reads the prompt's usage per model from the result's `_meta.usage`. Nothing about
-// its form is promised: what cannot be read records no usage and never fails the task.
-// inputTokens counts cached reads too, as ModelUsage does.
-func grokUsage(raw json.RawMessage, model string) []coderusage.ModelUsage {
-	type counts struct {
-		Input     int64 `json:"inputTokens"`
-		Output    int64 `json:"outputTokens"`
-		Read      int64 `json:"cachedReadTokens"`
-		Write     int64 `json:"cacheCreationTokens"`
-		Reasoning int64 `json:"reasoningTokens"`
+type grokTokenCounts struct {
+	Input     *int64 `json:"inputTokens"`
+	Output    *int64 `json:"outputTokens"`
+	Total     *int64 `json:"totalTokens"`
+	Read      int64  `json:"cachedReadTokens"`
+	Write     int64  `json:"cacheCreationTokens"`
+	Reasoning int64  `json:"reasoningTokens"`
+}
+
+func (c grokTokenCounts) total() *int64 {
+	if c.Total != nil && *c.Total >= 0 {
+		return c.Total
 	}
+	if c.Input == nil || c.Output == nil || *c.Input < 0 || *c.Output < 0 || *c.Input > math.MaxInt64-*c.Output {
+		return nil
+	}
+	sum := *c.Input + *c.Output
+	return &sum
+}
+
+// grokUsage reads a prompt's own usage, never session totals. Model rows keep whatever input
+// and output figures are present for pricing. The card's total needs a complete token count.
+func grokUsage(raw json.RawMessage, model string) ([]coderusage.ModelUsage, *int64) {
 	var usage struct {
-		counts
+		grokTokenCounts
 		Models map[string]json.RawMessage `json:"modelUsage"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &usage) != nil {
-		return nil
+		return nil, nil
 	}
-	row := func(model string, c counts) (coderusage.ModelUsage, bool) {
-		if c.Input < 0 || c.Output < 0 || c.Read < 0 || c.Write < 0 || c.Reasoning < 0 || c.Input+c.Output == 0 {
+	row := func(model string, c grokTokenCounts) (coderusage.ModelUsage, bool) {
+		var input, output int64
+		if c.Input != nil {
+			input = *c.Input
+		}
+		if c.Output != nil {
+			output = *c.Output
+		}
+		if input < 0 || output < 0 || c.Read < 0 || c.Write < 0 || c.Reasoning < 0 || input > math.MaxInt64-output || input+output == 0 {
 			return coderusage.ModelUsage{}, false
 		}
-		return coderusage.ModelUsage{Model: model, InputTokens: c.Input, CachedInputTokens: c.Read, CacheCreationInputTokens: c.Write, OutputTokens: c.Output, ReasoningTokens: c.Reasoning}, true
+		return coderusage.ModelUsage{Model: model, InputTokens: input, CachedInputTokens: c.Read, CacheCreationInputTokens: c.Write, OutputTokens: output, ReasoningTokens: c.Reasoning}, true
 	}
 	var out []coderusage.ModelUsage
+	var modelTokens int64
+	completeModels := len(usage.Models) > 0
 	for name, item := range usage.Models {
-		var c counts
+		var c grokTokenCounts
 		if strings.TrimSpace(name) == "" || json.Unmarshal(item, &c) != nil {
+			completeModels = false
 			continue
+		}
+		if total := c.total(); total != nil && modelTokens <= math.MaxInt64-*total {
+			modelTokens += *total
+		} else {
+			completeModels = false
 		}
 		if m, ok := row(name, c); ok {
 			out = append(out, m)
 		}
 	}
 	if len(out) == 0 {
-		if m, ok := row(firstNonEmptyString(model, coderusage.BackendGrok), usage.counts); ok {
+		if m, ok := row(firstNonEmptyString(model, coderusage.BackendGrok), usage.grokTokenCounts); ok {
 			out = append(out, m)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
-	return out
+	total := usage.total()
+	if total == nil && completeModels {
+		total = &modelTokens
+	}
+	return out, total
 }
 
 // grokAuthError tells a missing sign-in: ACP's error -32000, or the service refusing the

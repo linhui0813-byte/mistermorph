@@ -70,19 +70,19 @@ const (
 // it writes and leaves this one at its default.
 const pricingPartsColumnSQL = `ALTER TABLE llm_requests ADD COLUMN pricing_parts TEXT NOT NULL DEFAULT ''`
 
-// ensurePricingPartsColumn adds the column when the table has none yet.
-func ensurePricingPartsColumn(ctx context.Context, db *sql.DB) error {
+// ensureUsageColumn adds an optional column without raising the schema version.
+func ensureUsageColumn(ctx context.Context, db *sql.DB, name, alter string) error {
 	var have int
-	const query = `SELECT COUNT(*) FROM pragma_table_info('llm_requests') WHERE name = 'pricing_parts'`
-	if err := db.QueryRowContext(ctx, query).Scan(&have); err != nil {
+	const query = `SELECT COUNT(*) FROM pragma_table_info('llm_requests') WHERE name = ?`
+	if err := db.QueryRowContext(ctx, query, name).Scan(&have); err != nil {
 		return err
 	}
 	if have > 0 {
 		return nil
 	}
-	if _, err := db.ExecContext(ctx, pricingPartsColumnSQL); err != nil {
+	if _, err := db.ExecContext(ctx, alter); err != nil {
 		// Another process may have added it between the two statements.
-		if again := db.QueryRowContext(ctx, query).Scan(&have); again == nil && have > 0 {
+		if again := db.QueryRowContext(ctx, query, name).Scan(&have); again == nil && have > 0 {
 			return nil
 		}
 		return err
@@ -170,9 +170,17 @@ func OpenUsageStore(ctx context.Context, path string, opts UsageStoreOptions) (*
 			_ = db.Close()
 			return nil, fmt.Errorf("open usage database: create coder quota: %w", err)
 		}
-		if err := ensurePricingPartsColumn(ctx, db); err != nil {
+		if err := ensureUsageColumn(ctx, db, "pricing_parts", pricingPartsColumnSQL); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("open usage database: add pricing parts: %w", err)
+		}
+		if err := ensureUsageColumn(ctx, db, "grok_run_recorded", grokRunRecordedColumnSQL); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open usage database: mark tracked Grok rows: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, grokRunsSchemaSQL); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open usage database: create Grok runs: %w", err)
 		}
 		if err := stateimport.FinishRenames(ctx, db, stateDir, logger); err != nil {
 			logger.Warn("llm_usage_import_rename_failed", "error", err)
@@ -342,6 +350,15 @@ func (s *UsageStore) AppendContext(ctx context.Context, rec RequestRecord) error
 	if s == nil || s.db == nil {
 		return fmt.Errorf("usage store is not open")
 	}
+	if err := s.appendRequest(ctx, s.db, rec, false); err != nil {
+		return err
+	}
+	s.applyRetention(ctx)
+	return nil
+}
+
+// appendRequest also writes model rows inside a Grok invocation transaction.
+func (s *UsageStore) appendRequest(ctx context.Context, db execer, rec RequestRecord, grokRunRecorded bool) error {
 	rec = normalizeRequestRecord(rec)
 	if err := validateRequestRecord(rec); err != nil {
 		return err
@@ -359,18 +376,14 @@ func (s *UsageStore) AppendContext(ctx context.Context, rec RequestRecord) error
 	} else if requestRecordHasCost(rec) {
 		source = costSourceProvider
 	}
-	if err := insertRequest(ctx, s.db, rec, ts, source); err != nil {
-		return err
-	}
-	s.applyRetention(ctx)
-	return nil
+	return insertRequest(ctx, db, rec, ts, source, grokRunRecorded)
 }
 
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func insertRequest(ctx context.Context, db execer, rec RequestRecord, ts time.Time, costSource string) error {
+func insertRequest(ctx context.Context, db execer, rec RequestRecord, ts time.Time, costSource string, grokRunRecorded bool) error {
 	details := "{}"
 	if len(rec.CacheDetails) > 0 {
 		data, err := json.Marshal(rec.CacheDetails)
@@ -390,7 +403,7 @@ func insertRequest(ctx context.Context, db execer, rec RequestRecord, ts time.Ti
 	// The JSONL import runs as a migration step, before the pricing_parts column is added: only
 	// a row that has parts names the column, and an imported row has none.
 	columns, values := "", ""
-	args := make([]any, 0, 26)
+	args := make([]any, 0, 27)
 	if len(rec.PricingParts) > 0 {
 		data, err := json.Marshal(rec.PricingParts)
 		if err != nil {
@@ -398,6 +411,10 @@ func insertRequest(ctx context.Context, db execer, rec RequestRecord, ts time.Ti
 		}
 		columns, values = "pricing_parts, ", "?, "
 		args = append(args, string(data))
+	}
+	if grokRunRecorded {
+		columns += "grok_run_recorded, "
+		values += "1, "
 	}
 	args = append(args,
 		ts.UnixMilli(), rec.RunID, rec.OriginEventID, rec.Provider, rec.APIBase, rec.APIHost, rec.Model,
@@ -495,6 +512,9 @@ func (s *UsageStore) PurgeOlderThan(ctx context.Context, days int, force bool) (
 		if n == 0 {
 			break
 		}
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM grok_runs WHERE ts < ?`, cutoff); err != nil {
+		return total, err
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, metaRetentionRun, now.Format(time.RFC3339))

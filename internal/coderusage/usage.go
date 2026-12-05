@@ -89,6 +89,10 @@ type Run struct {
 	// NotSignedIn says the run failed because the CLI had no sign-in (the Antigravity CLI, Grok
 	// Build).
 	NotSignedIn bool
+	// GrokResult marks a Grok prompt answered by the CLI, with or without usage.
+	GrokResult bool
+	// GrokTokens is the reported token total for that prompt, nil when unknown.
+	GrokTokens *int64
 }
 
 // Empty reports whether the run reported no usage at all.

@@ -873,7 +873,8 @@ func TestGrokUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := coderusage.ModelUsage{Model: "grok-test-build", InputTokens: 100, CachedInputTokens: 20, OutputTokens: 10, ReasoningTokens: 3}
-	if len(g.report.Models) != 1 || fmt.Sprintf("%+v", g.report.Models[0]) != fmt.Sprintf("%+v", want) || g.report.Backend != "grok" {
+	if !g.report.GrokResult || g.report.GrokTokens == nil || *g.report.GrokTokens != 110 ||
+		len(g.report.Models) != 1 || fmt.Sprintf("%+v", g.report.Models[0]) != fmt.Sprintf("%+v", want) || g.report.Backend != "grok" {
 		t.Fatalf("report = %+v", g.report)
 	}
 	// Without a per-model part: the totals, under the model the result names.
@@ -883,10 +884,10 @@ func TestGrokUsage(t *testing.T) {
 	if len(g.report.Models) != 1 || g.report.Models[0].Model != "grok-test" || g.report.Models[0].InputTokens != 100 {
 		t.Fatalf("report = %+v", g.report)
 	}
-	// Absent or malformed: no usage, and the task's outcome is unchanged.
+	// Absent or malformed tokens still leave a recorded prompt result.
 	for _, task := range []string{"usage-none", "usage-bad"} {
 		out, err := g.run(task)
-		if err != nil || out != "done" || len(g.report.Models) != 0 || !g.report.Empty() {
+		if err != nil || out != "done" || len(g.report.Models) != 0 || !g.report.Empty() || !g.report.GrokResult || g.report.GrokTokens != nil {
 			t.Fatalf("%s: out=%q err=%v report=%+v", task, out, err, g.report)
 		}
 	}
@@ -900,18 +901,24 @@ func TestGrokUsageParsing(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string
 		want      int
+		tokens    int64 // -1 for an unknown total
 	}{
-		{"empty", ``, 0},
-		{"not an object", `[1,2]`, 0},
-		{"negative", `{"inputTokens":-5,"outputTokens":1}`, 0},
-		{"zero", `{"inputTokens":0,"outputTokens":0}`, 0},
-		{"one bad model", `{"modelUsage":{"a":{"inputTokens":5,"outputTokens":1},"b":"x","":{"inputTokens":5}}}`, 1},
-		{"two models", `{"modelUsage":{"b":{"inputTokens":5,"outputTokens":1},"a":{"inputTokens":7,"outputTokens":2}}}`, 2},
+		{"empty", ``, 0, -1},
+		{"not an object", `[1,2]`, 0, -1},
+		{"negative", `{"inputTokens":-5,"outputTokens":1}`, 0, -1},
+		{"zero", `{"inputTokens":0,"outputTokens":0}`, 0, 0},
+		{"missing output", `{"inputTokens":5}`, 1, -1},
+		{"one bad model", `{"modelUsage":{"a":{"inputTokens":5,"outputTokens":1},"b":"x","":{"inputTokens":5}}}`, 1, -1},
+		{"two models", `{"modelUsage":{"b":{"inputTokens":5,"outputTokens":1},"a":{"inputTokens":7,"outputTokens":2}}}`, 2, 15},
+		{"prompt total takes precedence", `{"totalTokens":19,"modelUsage":{"a":{"inputTokens":5,"outputTokens":1}}}`, 1, 19},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := grokUsage(json.RawMessage(tc.raw), "grok-x")
+			got, total := grokUsage(json.RawMessage(tc.raw), "grok-x")
 			if len(got) != tc.want {
 				t.Fatalf("usage = %+v", got)
+			}
+			if (tc.tokens < 0 && total != nil) || (tc.tokens >= 0 && (total == nil || *total != tc.tokens)) {
+				t.Fatalf("total = %v, want %d", total, tc.tokens)
 			}
 			if tc.want == 2 && (got[0].Model != "a" || got[1].Model != "b") {
 				t.Fatalf("order = %+v", got)

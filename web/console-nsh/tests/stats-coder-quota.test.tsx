@@ -359,7 +359,10 @@ test("Grok Build is a fourth coder: its plan and its one window, read with the o
       "GET /proxy:/stats/coder/quota": { body: { quotas: [], available: { codex: false, claude: false, agy: false, grok: true } } },
       "POST /proxy:/stats/coder/quota/refresh": () => {
         reads++;
-        return { body: { quotas: [GROK], available: { codex: false, claude: false, agy: false, grok: true } } };
+        return { body: {
+          quotas: [GROK], available: { grok: true }, grok_quota_current: true,
+          grok_activity: { recorded_runs: 2, reported_tokens: 1234, partial_tokens: true },
+        } };
       },
     },
   });
@@ -375,21 +378,30 @@ test("Grok Build is a fourth coder: its plan and its one window, read with the o
   expect(app.shows("label:usage: 100% left, Resets in 3h10m")).toBe(true);
   expect(app.shows("id:stats-coder-grok-note")).toBe(false);
   expect(app.shows("id:stats-coder-grok-error")).toBe(false);
+  expect(app.shows("id:stats-coder-grok-unavailable")).toBe(false);
+  expect(app.shows("id:stats-coder-grok-last-reported")).toBe(false);
+  expect(app.texts()).toContain("Grok usage in MorphHui");
+  expect(app.texts()).toContain("2 recorded runs");
+  expect(app.texts()).toContain("1234 reported tokens (partial)");
 });
 
-test("Grok Build with nothing to read says why in a note, not as an error, and keeps what it had", async () => {
+test("Grok Build labels unavailable quota and marks a saved observation as last reported", async () => {
   const note = "grok is not signed in: run `grok login` in a terminal, then try again";
   const { app } = await openConsole({
     location: "/e/default/coders",
     api: {
       ...USAGE,
       "GET /proxy:/stats/coder/quota": { body: { quotas: [CODEX], available: { codex: true, grok: true } } },
-      "POST /proxy:/stats/coder/quota/refresh": { body: { quotas: [CODEX], available: { codex: true, grok: true }, notes: { grok: note } } },
+      "POST /proxy:/stats/coder/quota/refresh": {
+        body: { quotas: [CODEX], available: { codex: true, grok: true }, notes: { grok: note }, grok_activity: { recorded_runs: 0 } },
+      },
     },
   });
   await app.waitFor("id:stats-coder-grok-note");
   expect(app.texts()).toContain(note);
-  // The note is all its panel says: no red error, and no "Nothing reported yet." beside it.
+  expect(app.texts()).toContain("Quota not available");
+  expect(app.texts()).toContain("No recorded runs");
+  expect(app.shows("id:stats-coder-grok-tokens")).toBe(false);
   expect(app.shows("id:stats-coder-grok-error")).toBe(false);
   expect(app.shows("id:stats-coder-grok-empty")).toBe(false);
   expect(app.shows("id:stats-coder-codex-primary")).toBe(true);
@@ -409,5 +421,107 @@ test("Grok Build with nothing to read says why in a note, not as an error, and k
   });
   await kept.app.waitFor("id:stats-coder-grok-note");
   expect(kept.app.shows("id:stats-coder-grok-usage-tank")).toBe(true);
+  expect(kept.app.texts()).toContain("Last reported quota");
+  expect(kept.app.texts()).toContain("Run count unavailable");
   expect(kept.app.texts()).toContain("grok usage limits are managed by your team");
+});
+
+test("Grok Build reads a reset without assuming a share and recognizes a reported zero", async () => {
+  const { app } = await openConsole({
+    location: "/e/default/coders",
+    api: {
+      "GET /proxy:/stats/coder/quota": { body: { available: { grok: true } } },
+      "POST /proxy:/stats/coder/quota/refresh": { body: {
+        quotas: [{ ...GROK, windows: [{ kind: "usage", resets_at: LATER }] }],
+        available: { grok: true },
+        grok_quota_current: true,
+        grok_activity: { recorded_runs: 1, reported_tokens: 0 },
+      } },
+    },
+  });
+  await app.waitFor("id:stats-coder-grok-reset");
+  expect(app.texts()).toContain("Resets in 3h10m");
+  expect(app.texts()).toContain("Quota not available");
+  expect(app.texts()).toContain("1 recorded run");
+  expect(app.texts()).toContain("0 reported tokens");
+  expect(app.shows("id:stats-coder-grok-usage-tank")).toBe(false);
+});
+
+test("Grok Build history stays reachable when the CLI is gone, including legacy model rows", async () => {
+  let reads = 0;
+  const { app } = await openConsole({
+    location: "/e/default/stats",
+    api: {
+      ...USAGE,
+      "GET /proxy:/stats/coder/quota": { body: { available: { grok: false }, grok_activity: { recorded_runs: 0, legacy_usage: true } } },
+      "POST /proxy:/stats/coder/quota/refresh": () => {
+        reads++;
+        return { body: {} };
+      },
+    },
+  });
+  await app.press("id:stats-coders-open");
+  await app.waitFor("id:stats-coder-grok-activity");
+  expect(app.texts()).toContain("Run count unavailable");
+  expect(app.texts()).toContain("Earlier usage has no run count.");
+  expect(app.texts()).toContain("Quota not available");
+  expect(app.shows("id:stats-coder-grok-tokens")).toBe(false);
+  expect(reads).toBe(0);
+});
+
+test("while Grok refreshes, it labels saved quota and keeps history when the refresh fails", async () => {
+  let answer: (() => void) | undefined;
+  const { app } = await openConsole({
+    location: "/e/default/stats",
+    api: {
+      ...USAGE,
+      "GET /proxy:/stats/coder/quota": { body: { quotas: [GROK], available: { grok: true }, grok_activity: { recorded_runs: 3 } } },
+      "POST /proxy:/stats/coder/quota/refresh": () => new Promise((resolve) => {
+        answer = () => resolve({ status: 503, body: { error: "Agent unavailable" } });
+      }),
+    },
+  });
+  const pressed = app.press("id:stats-coders-open");
+  await until(() => !!answer && app.shows("id:stats-coder-grok-last-reported"));
+  expect(app.texts()).toContain("Reading…");
+  expect(app.texts()).toContain("3 recorded runs");
+  answer!();
+  await pressed;
+  await app.waitFor("id:stats-coder-grok-unavailable");
+  expect(app.texts()).toContain("Last reported quota");
+  expect(app.texts()).toContain("3 recorded runs");
+  expect(app.shows("id:stats-coder-grok-tokens")).toBe(false);
+});
+
+test("the four cards fit desktop and Android tablet fixtures with the same Grok figures", async () => {
+  const api = {
+    "GET /proxy:/stats/coder/quota": { body: { available: { codex: true, claude: true, agy: true, grok: true } } },
+    "POST /proxy:/stats/coder/quota/refresh": { body: {
+      available: { codex: true, claude: true, agy: true, grok: true }, quotas: [CODEX, CLAUDE, AGY, GROK],
+      grok_quota_current: true, grok_activity: { recorded_runs: 4, reported_tokens: 8000 },
+    } },
+  };
+  for (const device of [{ width: 1440, os: "macos" }, { width: 960, platform: "android" }] as const) {
+    const { app } = await openConsole({ ...device, height: 1100, location: "/e/default/coders", api });
+    await app.waitFor("id:stats-coder-grok-usage-tank");
+    const page = app.layout("id:coders-page")!;
+    const cards = ["codex", "claude", "agy", "grok"].map((coder) => app.layout(`id:stats-coder-${coder}`)!);
+    for (const [i, card] of cards.entries()) {
+      expect(card.x).toBeGreaterThanOrEqual(page.x);
+      expect(card.x + card.width).toBeLessThanOrEqual(page.x + page.width);
+      if (i === 0) continue;
+      const previous = cards[i - 1];
+      if (device.width === 1440) {
+        expect(card.y).toBe(previous.y);
+        expect(card.x).toBeGreaterThan(previous.x + previous.width);
+      } else {
+        expect(card.x).toBe(previous.x);
+        expect(card.y).toBeGreaterThan(previous.y + previous.height);
+      }
+    }
+    expect(app.shows("id:stats-coder-grok-usage >> text:100%")).toBe(true);
+    expect(app.texts()).toContain("4 recorded runs");
+    expect(app.texts()).toContain("8000 reported tokens");
+    app.dispose();
+  }
 });

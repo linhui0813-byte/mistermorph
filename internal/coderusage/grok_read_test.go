@@ -96,7 +96,7 @@ func TestParseGrokUsageWithoutAQuota(t *testing.T) {
 		{"another status", `{"status":"unavailable","message":"billing is down\nmore"}`, nil, `grok usage: status "unavailable": billing is down`},
 		{"a bare status", `{"status":"limited"}`, nil, `grok usage: status "limited"`},
 		{"no status", `{"plan":"Free","usedPercent":3}`, nil, "grok usage: no status reported"},
-		{"ok with nothing", `{"status":"ok","plan":"Free"}`, nil, "grok usage: no usage limit reported"},
+		{"ok with nothing", `{"status":"ok","plan":"Free"}`, ErrGrokNoLimit, ""},
 		{"not JSON", "Plan: Free\nUsage: 0%\n", nil, "grok usage: invalid character"},
 		{"empty", "", nil, "grok usage: unexpected end of JSON input"},
 	}

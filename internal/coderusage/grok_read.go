@@ -30,12 +30,14 @@ var (
 	// ErrGrokTeamManaged says the account's limits are its team's ("Usage limits are managed by
 	// your team.", exit 0): there is no limit of the user's own to show.
 	ErrGrokTeamManaged = errors.New("grok usage limits are managed by your team")
+	// ErrGrokNoLimit says the CLI answered without a share or reset.
+	ErrGrokNoLimit = errors.New("grok usage: no usage limit reported")
 )
 
 // IsQuotaNote reports whether a quota read's error says there is nothing to read (no sign-in, a
-// CLI that cannot say, a plan whose limits are a team's) rather than that the read failed.
+// CLI without figures, a plan whose limits are a team's) rather than that the read failed.
 func IsQuotaNote(err error) bool {
-	return errors.Is(err, ErrGrokSignIn) || errors.Is(err, ErrGrokNoUsageHere) || errors.Is(err, ErrGrokTeamManaged)
+	return errors.Is(err, ErrGrokSignIn) || errors.Is(err, ErrGrokNoUsageHere) || errors.Is(err, ErrGrokTeamManaged) || errors.Is(err, ErrGrokNoLimit)
 }
 
 // grokUsageEnvelope is the part of `grok usage --json` read here, as grok 2.0.7 printed it for a
@@ -110,7 +112,7 @@ func ParseGrokUsage(data []byte, now time.Time) (Quota, error) {
 		w.ResetsAt = reset.UTC().Format(time.RFC3339)
 	}
 	if w.UsedPercent == nil && w.ResetsAt == "" {
-		return Quota{}, fmt.Errorf("grok usage: no usage limit reported")
+		return Quota{}, ErrGrokNoLimit
 	}
 	return Quota{
 		Backend:    BackendGrok,

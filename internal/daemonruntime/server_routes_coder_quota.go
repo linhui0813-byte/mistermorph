@@ -57,6 +57,9 @@ type coderQuotaPayload struct {
 	Available   map[string]bool    `json:"available"`
 	Errors      map[string]string  `json:"errors,omitempty"`
 	Notes       map[string]string  `json:"notes,omitempty"`
+	// Only a successful read in this request makes a Grok limit current.
+	GrokQuotaCurrent bool                   `json:"grok_quota_current,omitempty"`
+	GrokActivity     *llmstats.GrokActivity `json:"grok_activity,omitempty"`
 }
 
 // registerCoderQuotaRoutes serves the local coding CLIs' subscription quotas: GET
@@ -81,6 +84,7 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 			return
 		}
 		defer func() { _ = store.Close() }()
+		var freshGrok *coderusage.Quota
 		if refresh {
 			var mu sync.Mutex
 			var wg sync.WaitGroup
@@ -99,6 +103,9 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 					}
 					switch {
 					case err == nil:
+						if backend == coderusage.BackendGrok {
+							freshGrok = &quota
+						}
 					case coderusage.IsQuotaNote(err):
 						// Nothing to read is not a failed read: said once, plainly.
 						if payload.Notes == nil {
@@ -122,6 +129,19 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 		}
 		if payload.Quotas == nil {
 			payload.Quotas = []coderusage.Quota{}
+		}
+		if freshGrok != nil {
+			// Send the sample from this request even if another refresh has already saved a newer one.
+			for i := range payload.Quotas {
+				if payload.Quotas[i].Backend == coderusage.BackendGrok {
+					payload.Quotas[i] = *freshGrok
+					payload.GrokQuotaCurrent = true
+					break
+				}
+			}
+		}
+		if activity, err := store.ReadGrokActivity(r.Context(), coderusage.Host(coderusage.BackendGrok)); err == nil {
+			payload.GrokActivity = &activity
 		}
 		payload.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
 		w.Header().Set("Content-Type", "application/json")
