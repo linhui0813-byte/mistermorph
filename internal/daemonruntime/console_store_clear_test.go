@@ -456,6 +456,41 @@ func TestClearTopicPreservesInterruptedTaskInOtherTopic(t *testing.T) {
 	assertOtherTaskUnchanged("after the Console polled the retained task", open())
 }
 
+func TestAdmitTaskInCurrentGenerationStillRecoversInterruptedChat(t *testing.T) {
+	f := newEditStoreFixture(t)
+	store := f.store
+	topic, err := store.ClearTopic(f.topicID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := TaskInfo{ID: "live-reply", TopicID: topic.ID, Status: TaskQueued}
+	trigger := TaskTrigger{Source: "agentlink", Event: "reply"}
+	if err := store.AdmitTaskInGeneration(&reply, trigger, topic.Generation+1); !errors.Is(err, ErrTopicNotFound) {
+		t.Fatalf("future generation admission = %v, want ErrTopicNotFound", err)
+	}
+	session, release, err := store.AcquireChatSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := TaskInfo{ID: "active-chat", TopicID: topic.ID, Status: TaskRunning}
+	admitErr := store.AdmitTask(&chat, TaskTrigger{Source: "chat", Ref: session}, "")
+	busyErr := store.AdmitTaskInGeneration(&reply, trigger, topic.Generation)
+	release()
+	if admitErr != nil {
+		t.Fatal(admitErr)
+	}
+	if !errors.Is(busyErr, ErrTopicBusy) {
+		t.Fatalf("admission during a live chat = %v, want ErrTopicBusy", busyErr)
+	}
+	if err := store.AdmitTaskInGeneration(&reply, trigger, topic.Generation); err != nil || reply.TopicGeneration != topic.Generation {
+		t.Fatalf("live admission after interruption = %+v, err=%v", reply, err)
+	}
+	recovered, _, err := store.PeekTaskWithTopic(chat.ID)
+	if err != nil || recovered == nil || recovered.Status != TaskCanceled {
+		t.Fatalf("interrupted chat should be recovered before live admission: %+v, err=%v", recovered, err)
+	}
+}
+
 func TestClearTopicSavesLatestModelProfile(t *testing.T) {
 	for _, tc := range []struct {
 		task, profile, want string

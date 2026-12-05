@@ -16,7 +16,7 @@ func (r *consoleLocalRuntime) topicGeneration(id string) uint64 {
 	if id = strings.TrimSpace(id); id == "" {
 		id = daemonruntime.ConsoleDefaultTopicID
 	}
-	if topic, ok := r.store.GetTopic(id); ok {
+	if topic, ok := r.store.PeekTopic(id); ok {
 		return topic.Generation
 	}
 	return 0

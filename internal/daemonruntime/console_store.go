@@ -315,6 +315,7 @@ func (s *ConsoleFileStore) AdmitDerivedTask(info *TaskInfo, trigger TaskTrigger,
 }
 
 // AdmitTaskInGeneration records delayed work in the generation where it originated.
+// Admission to an archived generation skips recovery of interrupted chats.
 func (s *ConsoleFileStore) AdmitTaskInGeneration(info *TaskInfo, trigger TaskTrigger, generation uint64) error {
 	return s.putTask(info, trigger, "", "", &generation)
 }
@@ -329,7 +330,7 @@ func (s *ConsoleFileStore) putTask(admitted *TaskInfo, trigger TaskTrigger, topi
 	}
 	now := time.Now().UTC()
 
-	unlock, err := s.lockShared()
+	unlock, err := s.lockSharedProjection()
 	if err != nil {
 		return err
 	}
@@ -351,6 +352,14 @@ func (s *ConsoleFileStore) putTask(admitted *TaskInfo, trigger TaskTrigger, topi
 		info.TopicGeneration = *generation
 	} else if source, ok := s.items[sourceID]; ok && source.TopicID == info.TopicID {
 		info.TopicGeneration = source.TopicGeneration
+	}
+	// Use the refreshed generation under the journal lock to decide whether to
+	// recover. Live admission still needs recovery before checking for a busy topic.
+	if generation == nil || info.TopicGeneration == currentTopic.Generation {
+		if err := s.recoverSharedTasksLocked(); err != nil {
+			return err
+		}
+		previous = s.items[info.ID]
 	}
 	if !existed && topicDeleted(currentTopic) {
 		return fmt.Errorf("topic %q was deleted", info.TopicID)
@@ -673,6 +682,15 @@ func (s *ConsoleFileStore) TopicStartedFromSolo(id string) bool {
 }
 
 func (s *ConsoleFileStore) GetTopic(id string) (*TopicInfo, bool) {
+	return s.getTopic(id, s.lockShared)
+}
+
+// PeekTopic reads the current topic from the journal projection without recovering tasks.
+func (s *ConsoleFileStore) PeekTopic(id string) (*TopicInfo, bool) {
+	return s.getTopic(id, s.lockSharedProjection)
+}
+
+func (s *ConsoleFileStore) getTopic(id string, lock func() (func(), error)) (*TopicInfo, bool) {
 	if s == nil {
 		return nil, false
 	}
@@ -680,7 +698,7 @@ func (s *ConsoleFileStore) GetTopic(id string) (*TopicInfo, bool) {
 	if id == "" {
 		return nil, false
 	}
-	unlock, err := s.lockShared()
+	unlock, err := lock()
 	if err != nil {
 		return nil, false
 	}
@@ -689,8 +707,7 @@ func (s *ConsoleFileStore) GetTopic(id string) (*TopicInfo, bool) {
 	if !ok {
 		return nil, false
 	}
-	cp := topic
-	return &cp, true
+	return &topic, true
 }
 
 func (s *ConsoleFileStore) GetTrigger(taskID string) (TaskTrigger, bool) {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/quailyquaily/mistermorph/agent"
 	"github.com/quailyquaily/mistermorph/internal/agentlink"
 	"github.com/quailyquaily/mistermorph/internal/audience"
+	busruntime "github.com/quailyquaily/mistermorph/internal/bus"
 	agentlinkruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/agentlink"
 	"github.com/quailyquaily/mistermorph/internal/contextcheckpoint"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
@@ -388,15 +390,48 @@ func TestConsoleClearStopsOldRunAndIsolatesFirstModelRequest(t *testing.T) {
 	}
 }
 
+func TestConsoleClearDropsStaleQueuedJobWithoutRecoveringOtherTopic(t *testing.T) {
+	f := newEditRuntimeFixture(t)
+	ctx := context.Background()
+	accepted, err := f.rt.submitTask(ctx, daemonruntime.SubmitTaskRequest{Task: "Queued before clear", TopicID: f.topicID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, ok := f.rt.takePendingJob(accepted.ID)
+	if !ok || job.TopicGeneration != 0 {
+		t.Fatalf("expected a queued job in generation zero, got %+v", job)
+	}
+	// Another writer clears the topic while the job is still queued in the Console.
+	writer := f.openStore(t)
+	assertOtherTaskPreserved := interruptTaskInOtherTopic(t, writer)
+	cleared, err := writer.ClearTopic(f.topicID, job.TopicGeneration)
+	if err != nil {
+		job.Generation.release()
+		t.Fatal(err)
+	}
+	assertOtherTaskPreserved("after clear")
+
+	f.rt.handleTaskJob(ctx, job.runKey(), job)
+	assertOtherTaskPreserved("after dequeuing the stale job")
+	archived, topic, err := writer.PeekTaskWithTopic(accepted.ID)
+	if err != nil || archived == nil || archived.TopicGeneration != job.TopicGeneration ||
+		topic.Generation != cleared.Generation || archived.Status != daemonruntime.TaskCanceled || archived.StartedAt != nil {
+		t.Fatalf("stale job should be dropped without starting: task=%+v, topic=%+v, err=%v", archived, topic, err)
+	}
+}
+
 func TestConsoleClearArchivesLateAgentLinkReply(t *testing.T) {
-	f := newConsoleSteerFixture(t)
+	f := newEditRuntimeFixture(t)
+	writer := f.openStore(t)
+	assertOtherTaskPreserved := interruptTaskInOtherTopic(t, writer)
 	topic, err := f.rt.clearTopic(f.topicID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertOtherTaskPreserved("after clear")
 	key := buildConsoleConversationKey(f.topicID)
 	ctx := context.Background()
-	fresh, err := f.control.StartLease(ctx, time.Minute, runtimecontrol.ActiveRun{
+	fresh, err := f.rt.runControl.StartLease(ctx, time.Minute, runtimecontrol.ActiveRun{
 		Runtime: "console", ConversationKey: daemonruntime.ConsoleRunKey(key, topic.Generation), TaskID: "fresh",
 	})
 	if err != nil {
@@ -406,19 +441,36 @@ func TestConsoleClearArchivesLateAgentLinkReply(t *testing.T) {
 	reply := agentlinkruntime.LateReply{
 		Origin:    agentlink.Origin{Runtime: "console", TopicID: f.topicID, ConversationKey: key},
 		ContactID: "peer",
-		Message:   agentlink.Message{MessageID: "old-reply"},
+		Message: agentlink.Message{
+			MessageID: "old-reply", Envelope: busruntime.MessageEnvelope{Text: "Answer from the previous conversation"},
+		},
 	}
 	if err := f.rt.deliverAgentLinkLateReply(ctx, reply); err != nil {
 		t.Fatal(err)
 	}
+	assertOtherTaskPreserved("after archiving the late Agent Link reply")
 	if got := fresh.SteerQueue.Drain(); len(got) != 0 {
 		t.Fatalf("fresh run got old reply: %v", got)
 	}
-	if items := f.store.List(daemonruntime.TaskListOptions{TopicID: f.topicID}); len(items) != 0 {
-		t.Fatalf("fresh transcript contains old reply: %+v", items)
+	mux := http.NewServeMux()
+	daemonruntime.RegisterRoutes(mux, daemonruntime.RoutesOptions{Mode: "console", AuthToken: "token",
+		TaskTopic: daemonruntime.TaskTopicRoutes{TaskReader: f.store}})
+	req := httptest.NewRequest(http.MethodGet, "/tasks?topic_id="+f.topicID, nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var history struct {
+		Generation uint64                   `json:"topic_generation"`
+		Items      []daemonruntime.TaskInfo `json:"items"`
 	}
-	if archived, ok := f.store.Get("agentlink-reply:old-reply"); !ok || archived.TopicGeneration != 0 || archived.Status != daemonruntime.TaskDone {
-		t.Fatalf("archived late reply = %+v", archived)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &history) != nil ||
+		history.Generation != topic.Generation || history.Items == nil || len(history.Items) != 0 {
+		t.Fatalf("fresh transcript = %d %s", rec.Code, rec.Body)
+	}
+	archived, _, err := writer.PeekTaskWithTopic("agentlink-reply:old-reply")
+	if err != nil || archived == nil || archived.TopicGeneration != 0 || archived.Status != daemonruntime.TaskDone ||
+		!strings.Contains(archived.Task, reply.Message.Envelope.Text) {
+		t.Fatalf("archived late reply = %+v, err=%v", archived, err)
 	}
 	reply.Origin.ConversationKey = daemonruntime.ConsoleRunKey(key, topic.Generation)
 	reply.Message.MessageID = "fresh-reply"
@@ -427,6 +479,38 @@ func TestConsoleClearArchivesLateAgentLinkReply(t *testing.T) {
 	}
 	if got := fresh.SteerQueue.Drain(); len(got) != 1 {
 		t.Fatalf("fresh run did not get its own reply: %v", got)
+	}
+}
+
+func interruptTaskInOtherTopic(t *testing.T, store *daemonruntime.ConsoleFileStore) func(string) {
+	t.Helper()
+	other, err := store.CreateNamedTopic("Other topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, release, err := store.AcquireChatSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted := daemonruntime.TaskInfo{
+		ID: "interrupted-chat", TopicID: other.ID, Status: daemonruntime.TaskRunning,
+		Result: map[string]any{"final": map[string]any{"output": "recorded before interruption"}},
+	}
+	err = store.AdmitTask(&interrupted, daemonruntime.TaskTrigger{Source: "chat", Ref: session}, "")
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(stage string) {
+		t.Helper()
+		got, _, err := store.PeekTaskWithTopic(interrupted.ID)
+		if err != nil || got == nil {
+			t.Fatalf("%s: cannot read interrupted task: task=%+v err=%v", stage, got, err)
+		}
+		if got.Status != interrupted.Status || !reflect.DeepEqual(got.Result, interrupted.Result) {
+			t.Errorf("%s: other task status=%q result=%v, want status=%q result=%v",
+				stage, got.Status, got.Result, interrupted.Status, interrupted.Result)
+		}
 	}
 }
 
