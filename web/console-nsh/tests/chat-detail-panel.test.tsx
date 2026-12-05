@@ -74,8 +74,8 @@ function userMessageShown(app: App) {
   return app.shows("id:chat-item-user >> text:Clean the disk");
 }
 
-async function openChat(options: { kv?: Record<string, string>; api?: Record<string, unknown> } = {}) {
-  const { app, calls } = await openConsole({ location: CHAT, kv: options.kv, api: { ...API, ...(options.api || {}) } });
+async function openChat(options: { clock?: boolean; kv?: Record<string, string>; api?: Record<string, unknown> } = {}) {
+  const { app, calls } = await openConsole({ location: CHAT, clock: options.clock, kv: options.kv, api: { ...API, ...(options.api || {}) } });
   await app.waitFor("id:chat-status-card");
   return { app, calls };
 }
@@ -317,7 +317,7 @@ test("the workbench's edge resizes it by drag, within its room, and the height i
     const writes = app.host.calls().filter((call) => call.name === "morph.kv.set" && (call.data as any)?.key === KEY);
     return writes.length ? Number((writes.at(-1)!.data as any).value) : null;
   };
-  const { app } = await openChat();
+  const { app } = await openChat({ clock: true });
   await app.press("id:chat-status-plan");
   await app.waitFor("id:workbench");
   expect(kept(app)).toBe(null);

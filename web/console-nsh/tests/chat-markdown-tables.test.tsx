@@ -65,7 +65,7 @@ async function atStart(app: App, selector: string) {
 const near = (a: number, b: number, by = 1.5) => Math.abs(a - b) <= by;
 
 async function openPhone(platform?: "android") {
-  const app = await open(FIXTURE, { width: 390, height: 844, locale: "en-US", ...(platform ? { platform } : {}) });
+  const app = await open(FIXTURE, { width: 390, height: 844, locale: "en-US", clock: {}, ...(platform ? { platform } : {}) });
   await app.waitUntil(() => {
     const frames = state(app).frames;
     return ["column", "page", "reply", "question", "panel", "list", "fit", "prose", "empty", "stream"].every((name) => name in frames);

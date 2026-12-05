@@ -68,6 +68,7 @@ test("brought back up, the navigation goes to another page, which has it as alwa
   await app.waitFor("id:mobile-nav-peek-button");
   await app.press("id:mobile-nav-peek-button");
   await app.waitUntil(() => app.enabled("id:mobile-nav-handle"));
+  await app.waitUntil(() => app.enabled("id:mobile-nav-contacts"));
   await app.press("id:mobile-nav-contacts");
   await app.waitFor("id:mobile-nav-handle", { state: "gone" });
   expect(app.count("id:mobile-bottom-nav")).toBe(1);

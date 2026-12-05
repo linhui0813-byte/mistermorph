@@ -188,7 +188,7 @@ test("an item dropped inside the page forgets column 3, whose scroller may have 
 });
 
 test("content that arrives after the page is restored once it is there, and stays remembered until then", async () => {
-  const app = await start();
+  const app = await start(true);
   await app.scroll("id:list", 900);
   await app.scroll("id:tree", 700);
   await app.waitUntil(() => live(app, TREE) === 700);
