@@ -121,8 +121,8 @@ test("an edit is saved by itself once the form is still: no Save, every item sen
   await app.type("id:todo-title", "Weekly review");
   const sent = await saved(app, calls);
   expect(sent.tasks).toEqual([
-    { id: "task-1", title: "Weekly review", content: "Original content", cron: "15 9 * * 1,3", tz: "UTC+9" },
-    { id: "task-2", title: "Report", content: "Write it", at: "2030-01-02 12:30", tz: "UTC" },
+    { id: "task-1", title: "Weekly review", content: "Original content", cron: "15 9 * * 1,3", tz: "UTC+9", notify_wecom: false },
+    { id: "task-2", title: "Report", content: "Write it", at: "2030-01-02 12:30", tz: "UTC", notify_wecom: false },
   ]);
   // The save is the page's own: no "Saved" each time, and the form stayed open to typing.
   expect(app.texts()).not.toContain("Saved");
@@ -1365,7 +1365,7 @@ test("the page offers no poke or message trigger to add; one a job already has i
   expect(sent[2].triggers).toEqual([{ kind: "poke", id: "hook" }]);
   expect(sent[0]).toMatchObject({ id: "report", cron: "0 9 * * *", tz: "UTC" });
   expect(sent[0].triggers).toEqual([{ kind: "schedule", id: "trg-schedule", cron: "0 9 * * *", tz: "UTC" }]);
-  expect(sent[1]).toEqual({ id: "digest", title: "Team digest", content: "Rewrite it", triggers: [], uses: [{ job_id: "report" }] });
+  expect(sent[1]).toEqual({ id: "digest", title: "Team digest", content: "Rewrite it", triggers: [], uses: [{ job_id: "report" }], notify_wecom: false });
 });
 
 test("a job's page lists what it uses and what uses it, and each name opens that job", async () => {
