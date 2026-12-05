@@ -463,3 +463,15 @@ Scheduled ship merged reviewed head `29e7765a82a85859d01f8538f274a7f627a3edab` c
 `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`
 
 The same gate failed identically on unchanged `master`; Codex independently verified the logs and that FT1 does not change the flagged file. The gate did not reach `go test ./...`. Rolled back the temporary merge and moved FT1 back to `review/`. No base push or release tag.
+
+## factory · review · 2026-12-05 08:35
+head: 29e7765a82a85859d01f8538f274a7f627a3edab
+verdict: fix
+fix:
+- [P1] cmd/mistermorph/consolecmd/streaming.go:747: a late WebSocket frame from a cleared topic calls GetTopic, which recovers tasks across the store. That canceled an interrupted task in another topic and erased its recorded output. Read the task and its generation with PeekTaskWithTopic, which does not recover other tasks.
+notes:
+- Ship sent this head back because go vet stops at internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer. That file matches origin/master, and the same warning reproduces there. Not an FT1 finding. Not fixed on this branch. origin/master is already in the branch.
+- The isolation tests still hold. Clearing a linked work thread leaves the Solo card and transcript unchanged. An interrupted task in another topic keeps its status and output through the history request after clear. Both failed on their pre-fix revisions and passed on this head.
+- gofmt passed. go vet stopped at the base warning above. A separate go test ./... failed only the three macOS installer subtests in TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails. Those subtests also failed on origin/master.
+- nsh check passed with pinned nsh 0.8.0 and rustc 1.99.1. The Console script finished 228 files, 13 failed. Those failures also failed on origin/master. All 62 focused /clear tests passed.
+- No physical tablet or installed desktop app was checked. No installs.
