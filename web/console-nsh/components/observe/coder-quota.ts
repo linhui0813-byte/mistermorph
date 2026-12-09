@@ -46,6 +46,8 @@ export interface CoderQuotaPayload {
    * sign-in, or with limits its team manages).
    */
   notes: Record<string, string>;
+  /** The Console used one reading for an explicitly opted-in Grok Build quota pool. */
+  sharedGrok?: boolean;
 }
 
 /** The coders, in the order shown, with their names. */
@@ -91,7 +93,10 @@ export function normalizeCoderQuota(data: any): CoderQuotaPayload {
     }
     return out;
   };
-  return { quotas, available, errors: texts(data?.errors), notes: texts(data?.notes) };
+  return {
+    quotas, available, errors: texts(data?.errors), notes: texts(data?.notes),
+    sharedGrok: data?.shared_grok === true && quotas.some((q: CoderQuota) => q.backend === "grok" && q.windows.length > 0),
+  };
 }
 
 /** The coders the page shows, in the fixed order: those whose CLI is installed here. */
@@ -102,6 +107,7 @@ export function shownCoders(payload: CoderQuotaPayload) {
     available: true,
     error: payload.errors[coder.backend] ?? "",
     note: payload.notes[coder.backend] ?? "",
+    shared: coder.backend === "grok" && payload.sharedGrok === true,
   }));
 }
 

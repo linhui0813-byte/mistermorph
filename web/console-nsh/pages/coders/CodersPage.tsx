@@ -20,8 +20,8 @@
 // as fit, sharing its width in proportion to their least widths (packCoderRows).
 //
 // It opens from Usage (its bar's Coding agents button) and goes back there.
-import { batch, effect, signal, Text, untracked, View } from "nsh";
-import { endpointState, runtimeApiFetch } from "../../lib/core/context.js";
+import { batch, cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { endpointState, runtimeApiFetchForEndpoint } from "../../lib/core/context.js";
 import { endpointRoutePath } from "../../lib/core/endpoint-routes.js";
 import { useScrollMemory } from "../../lib/scrollMemory";
 import { onSystemBack, openParentPage } from "../../lib/systemBack";
@@ -67,40 +67,49 @@ export function CodersPage() {
   const back = () => void openParentPage(endpointRoutePath(endpointState.selectedRef, "/stats"));
   onSystemBack(() => true, back);
 
-  const installed = () => CODERS.some((coder) => payload().available[coder.backend] === true);
-
-  /** The saved quotas (GET), or each installed coder's read now (POST …/refresh). */
-  async function load(read: boolean) {
-    batch(() => {
-      if (read) reading.set(true);
-      err.set("");
-    });
-    try {
-      const data = read ? await runtimeApiFetch("/stats/coder/quota/refresh", { method: "POST" }) : await runtimeApiFetch("/stats/coder/quota");
-      payload.set(normalizeCoderQuota(data));
-    } catch (e: any) {
-      err.set(e?.message || t("msg_load_failed"));
-    } finally {
-      batch(() => {
-        if (read) reading.set(false);
-        loaded.set(true);
-      });
-    }
-  }
-
+  let generation = 0;
   effect(() => {
     const ref = String(endpointState.selectedRef || "").trim();
+    const request = ++generation;
+    const active = () => request === generation && endpointState.selectedRef === ref;
     untracked(() => {
-      if (!ref) return;
-      payload.set(EMPTY);
-      loaded.set(false);
-      // The saved quotas at once, then the installed coders' read now.
-      void load(false).then(() => {
-        if (untracked(installed)) void load(true);
+      batch(() => {
+        payload.set(EMPTY);
+        loaded.set(false);
+        reading.set(false);
+        err.set("");
       });
+      if (ref) void load();
     });
+
+    async function load() {
+      try {
+        const saved = await runtimeApiFetchForEndpoint(ref, "/stats/coder/quota");
+        if (!active()) return;
+        const initial = normalizeCoderQuota(saved);
+        const installed = CODERS.some((coder) => initial.available[coder.backend] === true);
+        batch(() => {
+          payload.set(initial);
+          loaded.set(true);
+          reading.set(installed);
+        });
+        if (!installed) return;
+        const share = initial.available.grok && saved?.grok_share?.pool && saved?.grok_share?.instance_id;
+        const path = `/stats/coder/quota/refresh${share ? "?share=grok" : ""}`;
+        const fresh = await runtimeApiFetchForEndpoint(ref, path, { method: "POST" });
+        if (active()) payload.set(normalizeCoderQuota(fresh));
+      } catch (e: any) {
+        if (active()) err.set(e?.message || t("msg_load_failed"));
+      } finally {
+        if (active()) batch(() => {
+          loaded.set(true);
+          reading.set(false);
+        });
+      }
+    }
   });
 
+  cleanup(() => { generation += 1; });
 
   const memory = useScrollMemory({ column: 2, area: "body", ready: () => loaded() });
   return (
@@ -216,6 +225,11 @@ export function CodersBoard(props: { payload: CoderQuotaPayload; reading: boolea
                         )}
                       </Each>
                     </View>
+                  </If>
+                  <If when={coder().shared}>
+                    <Text class={reasonClass()} testID={`stats-coder-${coder().backend}-shared`}>
+                      {t("stats_coders_shared_quota")}
+                    </Text>
                   </If>
                   <If when={coder().note && !props.reading}>
                     <Text class={reasonClass()} testID={`stats-coder-${coder().backend}-note`}>
