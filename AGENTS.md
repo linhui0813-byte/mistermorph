@@ -69,6 +69,11 @@ Android app are all built from it; the CLI embeds its web build.
 - Add new models to the lookup checks in `llm/model_context_window_catalog_test.go`.
 - The Console's Models page shows each provider's latest generation by default: the newest release of each line it sells, listed in `llm/model_latest.yaml`. With each uniai bump, add a new model there when it is the newest of its line and take out the one it replaces, and set `checked_at`. `internal/modelslibrary` fails when the list names a model the catalog does not price.
 
+## Fork Branch Policy
+
+- Keep the fork's `master` identical to `upstream/master`. Update it only by fast-forwarding to upstream.
+- Make and publish all fork-specific changes on separate branches, such as `morphhui`.
+
 ## Commit & Pull Request Guidelines
 
 - This checkout may not include Git history; if it does, match existing conventions. Otherwise, use Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`).
