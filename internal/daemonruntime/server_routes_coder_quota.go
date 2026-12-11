@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -16,9 +18,9 @@ import (
 
 // findCoderCommand and readCoderQuota are the CLI lookups the quota routes use (tests replace
 // them): Codex's app server, Claude Code's /usage, the Antigravity CLI's /usage, Grok Build's
-// `grok usage --json`; none uses quota.
+// `grok usage --json` (dashboard /usage on older builds); none uses quota.
 // The CLIs are found and started as the coder tool does it: in the bash tool's environment, with
-// the coder's PATH.
+// the coder's PATH. The Grok usage reader adds the runtime's proxy only to its own child.
 var (
 	// coderEnvFromSettings reads the coder's environment settings for a request.
 	coderEnvFromSettings = func(settings agentsettings.Reader) shellenv.CoderEnv {
@@ -61,8 +63,8 @@ type coderQuotaPayload struct {
 
 // registerCoderQuotaRoutes serves the local coding CLIs' subscription quotas: GET
 // /stats/coder/quota gives the last ones saved; POST /stats/coder/quota/refresh reads each
-// installed coder's first, at once (Codex's app server, Claude Code's /usage, the Antigravity
-// CLI's /usage, Grok Build's `grok usage --json`).
+// installed coder's at once. The Grok card is refresh-only: it must not present a prior account's
+// limit, or one left over from a failed read, as current.
 func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore func(context.Context) (*llmstats.UsageStore, error), settings agentsettings.Reader) {
 	serve := func(w http.ResponseWriter, r *http.Request, refresh bool) {
 		if !checkAuth(r, authToken) {
@@ -81,6 +83,7 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 			return
 		}
 		defer func() { _ = store.Close() }()
+		var freshGrok *coderusage.Quota
 		if refresh {
 			var mu sync.Mutex
 			var wg sync.WaitGroup
@@ -96,6 +99,9 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 					defer mu.Unlock()
 					if err == nil {
 						err = coderusage.StoreQuota(r.Context(), store, quota)
+						if err == nil && backend == coderusage.BackendGrok {
+							freshGrok = &quota
+						}
 					}
 					switch {
 					case err == nil:
@@ -119,6 +125,15 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		// Use this refresh's result, not the database row, which another request
+		// could have just updated under a different coder environment.
+		payload.Quotas = slices.DeleteFunc(payload.Quotas, func(q coderusage.Quota) bool {
+			return q.Backend == coderusage.BackendGrok
+		})
+		if freshGrok != nil {
+			payload.Quotas = append(payload.Quotas, *freshGrok)
+			sort.Slice(payload.Quotas, func(i, j int) bool { return payload.Quotas[i].Backend < payload.Quotas[j].Backend })
 		}
 		if payload.Quotas == nil {
 			payload.Quotas = []coderusage.Quota{}

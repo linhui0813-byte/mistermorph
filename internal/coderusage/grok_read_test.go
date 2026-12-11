@@ -141,7 +141,7 @@ func TestReadGrokQuota(t *testing.T) {
 		}
 	}
 	t.Setenv("SERVICE_SECRET", "do-not-leak")
-	env := []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "HTTPS_PROXY=", "NO_PROXY=*"}
 
 	write(t, "cat <<'JSON'\n"+grokUsageSample+"\nJSON\n")
 	q, err := ReadGrokQuota(context.Background(), grok, env)
@@ -222,16 +222,16 @@ func TestInstalledGrokUsage(t *testing.T) {
 	if os.Getenv("MISTERMORPH_TEST_GROK") != "1" {
 		t.Skip("set MISTERMORPH_TEST_GROK=1 to read the installed CLI's usage")
 	}
-	command, env, err := shellenv.CoderEnv{}.Command(BackendGrok)
+	name := firstNonEmpty(os.Getenv("MISTERMORPH_TEST_GROK_COMMAND"), BackendGrok)
+	command, env, err := (shellenv.CoderEnv{}).Command(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	q, err := ReadGrokQuota(context.Background(), command, env)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("installed Grok did not return a quota (details withheld)")
 	}
 	if q.Backend != BackendGrok || len(q.Windows) != 1 {
-		t.Fatalf("quota = %+v", q)
+		t.Fatal("installed Grok returned an unexpected quota shape")
 	}
-	t.Logf("plan=%q %s", q.Plan, q.Note(time.Now()))
 }

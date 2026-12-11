@@ -534,7 +534,28 @@ test("Grok Build is a fourth coder: its plan and its one window, read with the o
   expect(app.shows("id:stats-coder-grok-error")).toBe(false);
 });
 
-test("Grok Build with nothing to read says why in a note, not as an error, and keeps what it had", async () => {
+test("a fresh Grok dashboard reading shows the weekly share left on the existing card", async () => {
+  const weekly = {
+    ...GROK,
+    plan: "SuperGrok Plus",
+    observed_at: new Date().toISOString(),
+    windows: [{ kind: "weekly", window_minutes: 10080, used_percent: 63, resets_at: LATER, status: "allowed" }],
+  };
+  const { app } = await openConsole({
+    location: "/e/default/coders",
+    api: {
+      ...USAGE,
+      "GET /proxy:/stats/coder/quota": { body: { quotas: [], available: { grok: true } } },
+      "POST /proxy:/stats/coder/quota/refresh": { body: { quotas: [weekly], available: { grok: true } } },
+    },
+  });
+  await app.waitFor("id:stats-coder-grok-weekly");
+  expect(app.shows("id:stats-coder-grok >> text:SuperGrok Plus")).toBe(true);
+  expect(app.shows("id:stats-coder-grok-weekly >> text:37%")).toBe(true);
+  expect(app.shows("label:7d: 37% left, Resets in 3h10m")).toBe(true);
+});
+
+test("Grok Build with nothing to read shows the note, not an error or an old quota", async () => {
   const note = "grok is not signed in: run `grok login` in a terminal, then try again";
   const { app } = await openConsole({
     location: "/e/default/coders",
@@ -554,18 +575,18 @@ test("Grok Build with nothing to read says why in a note, not as an error, and k
   expect(app.shows("id:stats-coder-codex-note")).toBe(false);
   await app.dispose();
 
-  // With a quota saved earlier, the tank stays and the note is under it.
+  // Even if an older GET response included a saved quota, the fresh response can clear it.
   const kept = await openConsole({
     location: "/e/default/coders",
     api: {
       ...USAGE,
       "GET /proxy:/stats/coder/quota": { body: { quotas: [GROK], available: { grok: true } } },
       "POST /proxy:/stats/coder/quota/refresh": {
-        body: { quotas: [GROK], available: { grok: true }, notes: { grok: "grok usage limits are managed by your team" } },
+        body: { quotas: [], available: { grok: true }, notes: { grok: "grok usage limits are managed by your team" } },
       },
     },
   });
   await kept.app.waitFor("id:stats-coder-grok-note");
-  expect(kept.app.shows("id:stats-coder-grok-usage-tank")).toBe(true);
+  expect(kept.app.shows("id:stats-coder-grok-usage-tank")).toBe(false);
   expect(kept.app.texts()).toContain("grok usage limits are managed by your team");
 });

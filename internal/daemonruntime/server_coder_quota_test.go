@@ -282,18 +282,22 @@ func TestCoderQuotaRoutesWithAgy(t *testing.T) {
 // Four coders: Grok Build is found and read as the others, with a stand-in grok replaying what
 // `grok usage --json` printed (grok 2.0.7, 2026-12-03). Its plan's usage limit is kept in usage.db;
 // a missing sign-in, a CLI that cannot say and a team's limits are notes, not errors and not
-// quotas; a failed read is an error and keeps the last quota. No other coder's reader runs on it.
-func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
+// quotas; a failed read is an error and doesn't show a stale quota. No other coder's reader runs
+// on it, and the runtime's proxy goes to the quota subprocess, not the rest of its environment.
+func TestCoderQuotaRoutesWithGrok(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script stand-in")
 	}
 	paths := testRuntimePaths(t.TempDir())
 	binDir := t.TempDir()
 	ran := filepath.Join(binDir, "ran")
-	envFile := filepath.Join(binDir, "env")
 	mode := filepath.Join(binDir, "mode")
 	usage := `{"status":"ok","plan":"Free","period":null,"usedPercent":0.0,"resetsAt":"2026-12-28T00:55:02Z","payAsYouGo":{"mode":"disabled"},"partialFailure":null}`
-	script := "#!/bin/sh\n[ \"$*\" = 'usage --json' ] || exit 64\necho \"$@\" >> '" + ran + "'\nenv > '" + envFile + "'\n" +
+	script := "#!/bin/sh\n[ \"$*\" = 'usage --json' ] || exit 64\n" +
+		`[ "$HTTPS_PROXY" = 'http://proxy.fixture.invalid:3128' ] && [ "$NO_PROXY" = 'private.fixture.invalid,localhost,127.0.0.1,::1,[::1]' ] || { echo 'missing quota proxy or bypass'; exit 65; }
+[ "$PATH" = '/usr/bin:/bin:` + binDir + `' ] && [ -z "${SERVICE_SECRET+x}" ] || { echo 'unexpected quota environment'; exit 66; }
+` +
+		"echo \"$@\" >> '" + ran + "'\n" +
 		"case \"$(cat '" + mode + "' 2>/dev/null)\" in\n" +
 		"signed-out) printf '%s\\n' 'Error: Not signed in. To authenticate without a browser, run:' '  grok login --device-code' >&2; exit 1 ;;\n" +
 		"shell-route) printf '%s\\n' \"Error: \\`grok usage\\` can't show your plan's usage here yet. Run /usage inside grok instead.\" >&2; exit 1 ;;\n" +
@@ -313,6 +317,11 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	}
 	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("SERVICE_SECRET", "do-not-leak")
+	for _, key := range []string{"HTTP_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "REQUEST_METHOD"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("HTTPS_PROXY", "http://proxy.fixture.invalid:3128")
+	t.Setenv("NO_PROXY", "private.fixture.invalid")
 	origEnv := coderEnvFromSettings
 	t.Cleanup(func() { coderEnvFromSettings = origEnv })
 	coderEnvFromSettings = func(settings agentsettings.Reader) shellenv.CoderEnv {
@@ -368,20 +377,13 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	if got := runs(); len(got) != 1 || got[0] != "usage_--json" {
 		t.Fatalf("grok runs = %v", got)
 	}
-	seen, err := os.ReadFile(envFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := "\n" + string(seen); !strings.Contains(got, "\nPATH=/usr/bin:/bin:"+binDir+"\n") || strings.Contains(got, "SERVICE_SECRET") {
-		t.Fatalf("the grok read's environment:\n%s", got)
-	}
-	// The saved quota is what a GET gives, without another run.
+	// The saved Grok quota is not presented as current before a successful refresh.
 	payload, _ = call(http.MethodGet, "/stats/coder/quota")
-	if len(payload.Quotas) != 1 || payload.Quotas[0].Backend != "grok" || payload.Quotas[0].Plan != "Free" || len(runs()) != 1 {
+	if len(payload.Quotas) != 0 || !payload.Available["grok"] || len(runs()) != 1 {
 		t.Fatalf("GET after the refresh = %+v (runs %v)", payload, runs())
 	}
 
-	// States with nothing to read: a note each, no error, and the last quota stays.
+	// States with nothing to read: a note each, no error, and no stale Grok value.
 	for _, c := range []struct{ mode, note string }{
 		{"signed-out", coderusage.ErrGrokSignIn.Error()},
 		{"shell-route", coderusage.ErrGrokNoUsageHere.Error()},
@@ -389,7 +391,7 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	} {
 		setMode(c.mode)
 		payload, body = call(http.MethodPost, "/stats/coder/quota/refresh")
-		if payload.Notes["grok"] != c.note || len(payload.Errors) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
+		if payload.Notes["grok"] != c.note || len(payload.Errors) != 0 || len(payload.Quotas) != 0 {
 			t.Fatalf("%s refresh = %s", c.mode, body)
 		}
 	}
@@ -397,7 +399,7 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	for _, c := range []struct{ mode, want string }{{"odd", `status "unavailable"`}, {"broken", "connection refused"}} {
 		setMode(c.mode)
 		payload, body = call(http.MethodPost, "/stats/coder/quota/refresh")
-		if !strings.Contains(payload.Errors["grok"], c.want) || len(payload.Notes) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
+		if !strings.Contains(payload.Errors["grok"], c.want) || len(payload.Notes) != 0 || len(payload.Quotas) != 0 {
 			t.Fatalf("%s refresh = %s", c.mode, body)
 		}
 	}

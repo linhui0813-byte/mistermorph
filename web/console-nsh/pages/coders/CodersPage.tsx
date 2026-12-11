@@ -6,8 +6,8 @@
 // share of the window left (components/observe/QuotaTank.tsx). Under each tank that share, in
 // amber or red near the limit, and when the window starts again.
 //
-// Opening the page shows the saved quotas at once and reads every installed coder's now (Codex's
-// app server, Claude Code's and the Antigravity CLI's /usage, `grok usage --json`: no quota used);
+// Opening the page shows any saved quotas and reads every installed coder's now (no quota used).
+// The API only returns Grok's limit when that refresh succeeds, not as a saved value;
 // the panels say "Reading…" meanwhile (a spinner in its place in a panel too narrow for the word,
 // as half a phone's row is), and the water moves to the new levels when the read answers. A coder
 // run saves its coder's quota too. Only a coder whose CLI is installed here has a panel. One with
