@@ -14,6 +14,7 @@ use crate::desktop_log::DesktopLog;
 pub const BACKEND_BIN_ENV: &str = "MISTERMORPH_DESKTOP_BACKEND_BIN";
 pub const AUTO_DOWNLOAD_ENV: &str = "MISTERMORPH_DESKTOP_BACKEND_AUTO_DOWNLOAD";
 pub const BACKEND_VERSION_ENV: &str = "MISTERMORPH_DESKTOP_BACKEND_VERSION";
+pub const REMOTE_CONSOLE_ENV: &str = "MISTERMORPH_DESKTOP_REMOTE_CONSOLE";
 const APP_DIR_ENV: &str = "APPDIR";
 
 pub const DEFAULT_BASE_PATH: &str = "/";
@@ -30,6 +31,8 @@ pub struct BackendConfig {
     /// The backend's environment, built once at launch from the inherited snapshot
     /// (`proxy::Launch::backend_env`); none while the saved network proxy blocks the start.
     pub env: Option<crate::proxy::Env>,
+    /// A Console managed on another host. It has no local child process.
+    remote_console: Option<String>,
 }
 
 impl BackendConfig {
@@ -40,6 +43,7 @@ impl BackendConfig {
             startup_timeout: STARTUP_TIMEOUT,
             health_interval: HEALTH_INTERVAL,
             env: Some(std::env::vars_os().collect()),
+            remote_console: None,
         }
     }
 
@@ -48,6 +52,40 @@ impl BackendConfig {
         self.env = env;
         self
     }
+
+    pub fn with_remote_console(mut self, origin: Option<String>) -> BackendConfig {
+        self.remote_console = origin;
+        self
+    }
+}
+
+fn connect_remote_console(raw: &str) -> Result<String, String> {
+    let url = url::Url::parse(raw.trim()).map_err(|_| "invalid remote Console URL".to_owned())?;
+    if !(url.scheme() == "https" || url.scheme() == "http" && crate::http::is_loopback(url.as_str()))
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("remote Console URL must be an HTTPS origin or an HTTP loopback origin".to_owned());
+    }
+    let origin = url.origin().ascii_serialization();
+    let health = format!("{origin}/health");
+    let mut response = crate::http::agent_for(&health, Some(Duration::from_secs(10)))
+        .get(&health)
+        .call()
+        .map_err(|err| format!("connect to remote Console at {origin}: {err}"))?;
+    if response.status().as_u16() != 200 {
+        return Err(format!("remote Console at {origin} returned HTTP {}", response.status().as_u16()));
+    }
+    let body = response.body_mut().read_to_string().map_err(|_| "could not read remote Console health response".to_owned())?;
+    let body: serde_json::Value = serde_json::from_str(&body).map_err(|_| "invalid remote Console health response".to_owned())?;
+    if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err("remote Console is not ready".to_owned());
+    }
+    Ok(origin)
 }
 
 /// Why a start is refused while the saved network proxy could not be loaded.
@@ -568,6 +606,14 @@ impl Supervisor {
                 while let Ok(request) = rx.recv() {
                     match request {
                         Request::Start(reply) => {
+                            if let Some(origin) = &cfg.remote_console {
+                                let result = connect_remote_console(origin);
+                                if let Ok(origin) = &result {
+                                    log.line(&format!("desktop host connected to remote Console: {origin}"));
+                                }
+                                let _ = reply.send(result);
+                                continue;
+                            }
                             let result = match &running {
                                 Some(backend) => Ok(backend.addr.clone()),
                                 None => Backend::start(&cfg, &log).map(|backend| {
@@ -594,7 +640,7 @@ impl Supervisor {
         Supervisor { tx }
     }
 
-    /// Starts the backend (or keeps the running one) and waits until it is ready: its address.
+    /// Waits for a local backend or connects to the configured remote Console.
     pub fn start(&self) -> Result<String, String> {
         let (tx, rx) = mpsc::channel();
         self.tx.send(Request::Start(tx)).map_err(|_| "the backend thread stopped".to_owned())?;

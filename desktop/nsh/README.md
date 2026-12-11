@@ -85,6 +85,12 @@ error view (Restart, Open Log, Copy Diagnostics, Quit). On Linux the backend get
 the app dies without quitting (`PR_SET_PDEATHSIG`); on quit it gets `SIGINT`, then `SIGKILL`
 after 4 s.
 
+For a remotely managed Console, write its HTTPS origin into
+`<config dir>/mistermorph/desktop/remote-console-url` or set
+`MISTERMORPH_DESKTOP_REMOTE_CONSOLE`. The native shell connects to that Console
+without starting a local backend. Restart and Quit only affect the desktop
+connection. An HTTP loopback origin is also supported for an existing private tunnel.
+
 Files, as the Wails app kept them (`<config>` and `<cache>` are the OS's user config and cache
 folders, `~/.config` and `~/.cache` on Linux):
 

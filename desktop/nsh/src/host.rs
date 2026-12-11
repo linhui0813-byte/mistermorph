@@ -179,9 +179,11 @@ impl Desktop {
 
     /// The app's boot data (`Boot` in platform.ts).
     pub fn boot(&self) -> Value {
+        let origin = self.origin();
         json!({
             "runtime": "desktop",
-            "origin": self.origin(),
+            "secureContext": origin.starts_with("https://").then_some(true),
+            "origin": origin,
             "basePath": crate::backend::DEFAULT_BASE_PATH,
             "location": lock(&self.app_state).location.clone(),
             "kv": lock(&self.kv).values().clone(),
@@ -589,7 +591,7 @@ pub fn install(host: &HostChannel, desktop: &Arc<Desktop>) {
             // The saved settings come from the backend, which reads the config wherever it is: a
             // `--config` file, or agent.db, where the file read below can no longer look. Without
             // the backend (not up yet, or refusing), the file and the launch-time value still do.
-            let addr = d.origin().trim_start_matches("http://").to_owned();
+            let addr = d.origin();
             let saved = if addr.is_empty() {
                 None
             } else {

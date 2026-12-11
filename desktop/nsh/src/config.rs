@@ -6,6 +6,22 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 pub const CHECK_UPDATE_ARG: &str = "--check-update";
 
+pub fn remote_console_url() -> Result<Option<String>, String> {
+    match std::env::var(crate::backend::REMOTE_CONSOLE_ENV) {
+        Ok(value) => return Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => {}
+        Err(err) => return Err(format!("read remote Console environment: {err}")),
+    }
+    let Some(path) = crate::paths::config_root().map(|dir| dir.join("remote-console-url")) else {
+        return Ok(None);
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("read {}: {err}", path.display())),
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AutoUpdate {
     pub enabled: bool,
@@ -94,11 +110,12 @@ pub struct FetchError {
     pub message: String,
 }
 
-/// Fetches `auto_update` from the backend at `addr` (`127.0.0.1:<port>`) under `base_path`, with
+/// Fetches `auto_update` from the backend at `addr` (a loopback address or remote origin), with
 /// the Console's session token when there is one, as the Console's own requests send it.
 pub fn fetch_backend_auto_update(addr: &str, base_path: &str, token: Option<&str>) -> Result<AutoUpdate, FetchError> {
     let base = base_path.trim().trim_end_matches('/');
-    let url = format!("http://{}{}/api/settings/auto-update", addr.trim(), base);
+    let origin = console_origin(addr);
+    let url = format!("{origin}{base}/api/settings/auto-update");
     let failed = |message: String| FetchError { unauthorized: false, message };
     let agent = crate::http::agent_for(&url, Some(std::time::Duration::from_secs(10)));
     let mut request = agent.get(&url);
@@ -115,6 +132,11 @@ pub fn fetch_backend_auto_update(addr: &str, base_path: &str, token: Option<&str
         return Err(failed(format!("get {url}: status {status}")));
     }
     parse_settings_auto_update(&body).map_err(failed)
+}
+
+pub fn console_origin(addr: &str) -> String {
+    let addr = addr.trim().trim_end_matches('/');
+    if addr.starts_with("http://") || addr.starts_with("https://") { addr.to_owned() } else { format!("http://{addr}") }
 }
 
 /// Reads `auto_update` from the backend, waiting for a Console login when the backend asks for

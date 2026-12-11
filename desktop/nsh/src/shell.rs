@@ -271,7 +271,7 @@ impl Shell {
             }
             Ui::Save { name, bytes, reply } => self.save(name, bytes, reply, cx),
             Ui::BackendReady(addr) => {
-                self.desktop.set_origin(format!("http://{addr}"));
+                self.desktop.set_origin(crate::config::console_origin(&addr));
                 self.app.read(cx).load(NshApp::Js(self.bundle.clone()));
                 self.state = State::Running;
                 let focus = self.app.read(cx).focus_handle(cx);
