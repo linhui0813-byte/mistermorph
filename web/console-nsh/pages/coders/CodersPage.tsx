@@ -192,7 +192,13 @@ export function CodersBoard(props: { payload: CoderQuotaPayload; reading: boolea
   // Side by side, in the fixed order, while every panel's tanks fit at their least width; in rows
   // otherwise, the panels with the most tanks first.
   const wide = () => codersFitOneRow(coders(), width());
-  const rows = () => (wide() ? [coders()] : packCoderRows(coders(), width())).map((row) => ({ key: row.map((c) => c.backend).join("+"), coders: row }));
+  // Reserve Grok's single-window position during a refresh, without using a saved quota
+  // for layout or rendering a stale tank. A finished, empty read sorts last as usual.
+  const rows = () => {
+    const panels = coders();
+    const packed = wide() ? [panels] : packCoderRows(panels, width(), (c) => c.backend === "grok" && isReading("grok"));
+    return packed.map((row) => ({ key: row.map((c) => c.backend).join("+"), coders: row }));
+  };
   const look = (): Look => ({
     tankHeight: wide() ? 300 : phone() ? 112 : 160,
     tankGap: phone() ? 10 : TANK_GAP,

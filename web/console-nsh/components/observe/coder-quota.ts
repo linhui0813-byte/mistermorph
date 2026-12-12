@@ -154,8 +154,10 @@ export function codersFitOneRow(coders: { quota: { windows: unknown[] } | null }
  * filled with as many as fit at their least widths and the gaps between them. A panel always gets
  * a row, however narrow the width.
  */
-export function packCoderRows<T extends { quota: { windows: unknown[] } | null }>(coders: readonly T[], width: number): T[][] {
-  const tanks = (coder: T) => coder.quota?.windows.length ?? 0;
+export function packCoderRows<T extends { quota: { windows: unknown[] } | null }>(
+  coders: readonly T[], width: number, pendingSingleWindow?: (coder: T) => boolean,
+): T[][] {
+  const tanks = (coder: T) => coder.quota?.windows.length ?? (pendingSingleWindow?.(coder) ? 1 : 0);
   // Array.prototype.sort is stable: equals keep the order given.
   const ordered = [...coders].sort((a, b) => tanks(b) - tanks(a));
   const rows: T[][] = [];

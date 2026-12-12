@@ -357,6 +357,8 @@ test("while it reads, a panel half a phone's row wide has a spinner where a full
   const pressed = app.press("id:stats-coders-open");
   await until(() => answer !== null && app.shows("id:stats-coder-codex-reading"));
   expect(app.shows("id:stats-coder-grok-reading")).toBe(true);
+  expect(app.shows("id:stats-coder-grok-usage-tank")).toBe(false);
+  expect(app.shows("id:stats-coder-grok-loading")).toBe(true);
   expect(app.shows("id:stats-coder-codex >> text:Reading…")).toBe(false);
   expect(app.shows("label:Reading…")).toBe(true);
   expect(app.shows("id:stats-coder-claude >> text:Reading…")).toBe(true);
