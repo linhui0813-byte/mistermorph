@@ -282,8 +282,8 @@ func TestCoderQuotaRoutesWithAgy(t *testing.T) {
 // Four coders: Grok Build is found and read as the others, with a stand-in grok replaying what
 // `grok usage --json` printed (grok 2.0.7, 2026-12-03). Its plan's usage limit is kept in usage.db;
 // a missing sign-in, a CLI that cannot say and a team's limits are notes, not errors and not
-// quotas; a failed read is an error and keeps the last quota. No other coder's reader runs on it.
-func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
+// quotas; a failed read is an error and does not show the last quota. No other reader runs on it.
+func TestCoderQuotaRoutesShowOnlyFreshGrok(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script stand-in")
 	}
@@ -375,13 +375,13 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	if got := "\n" + string(seen); !strings.Contains(got, "\nPATH=/usr/bin:/bin:"+binDir+"\n") || strings.Contains(got, "SERVICE_SECRET") {
 		t.Fatalf("the grok read's environment:\n%s", got)
 	}
-	// The saved quota is what a GET gives, without another run.
+	// GET shows availability without presenting a prior Grok account's limit.
 	payload, _ = call(http.MethodGet, "/stats/coder/quota")
-	if len(payload.Quotas) != 1 || payload.Quotas[0].Backend != "grok" || payload.Quotas[0].Plan != "Free" || len(runs()) != 1 {
+	if len(payload.Quotas) != 0 || !payload.Available["grok"] || len(runs()) != 1 {
 		t.Fatalf("GET after the refresh = %+v (runs %v)", payload, runs())
 	}
 
-	// States with nothing to read: a note each, no error, and the last quota stays.
+	// States with nothing to read: a note each, no error, and no stale Grok reading.
 	for _, c := range []struct{ mode, note string }{
 		{"signed-out", coderusage.ErrGrokSignIn.Error()},
 		{"shell-route", coderusage.ErrGrokNoUsageHere.Error()},
@@ -389,7 +389,7 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	} {
 		setMode(c.mode)
 		payload, body = call(http.MethodPost, "/stats/coder/quota/refresh")
-		if payload.Notes["grok"] != c.note || len(payload.Errors) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
+		if payload.Notes["grok"] != c.note || len(payload.Errors) != 0 || len(payload.Quotas) != 0 {
 			t.Fatalf("%s refresh = %s", c.mode, body)
 		}
 	}
@@ -397,7 +397,7 @@ func TestCoderQuotaRoutesLeaveGrokAlone(t *testing.T) {
 	for _, c := range []struct{ mode, want string }{{"odd", `status "unavailable"`}, {"broken", "connection refused"}} {
 		setMode(c.mode)
 		payload, body = call(http.MethodPost, "/stats/coder/quota/refresh")
-		if !strings.Contains(payload.Errors["grok"], c.want) || len(payload.Notes) != 0 || len(payload.Quotas) != 1 || payload.Quotas[0].Plan != "Free" {
+		if !strings.Contains(payload.Errors["grok"], c.want) || len(payload.Notes) != 0 || len(payload.Quotas) != 0 {
 			t.Fatalf("%s refresh = %s", c.mode, body)
 		}
 	}

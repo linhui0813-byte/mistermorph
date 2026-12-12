@@ -2,6 +2,7 @@
 //! bundled backend (`morph console serve`) that this process starts, owns and stops.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod attention;
 mod backend;
 mod config;
 mod desktop_log;
@@ -45,13 +46,32 @@ mod embedded {
 }
 
 fn main() -> ExitCode {
+    let remote_console = match config::remote_console_url() {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
     // The network proxy first, before any thread starts: the inherited environment is kept as a
     // snapshot, the saved setting is loaded, and this process's proxy variables are set for it,
     // once. Every request the app makes afterwards (the update check, the backend download, the
     // Console) follows them; every backend environment is built from the snapshot.
     let launch = Arc::new(proxy::Launch::from_system());
     // SAFETY: nothing has started a thread that reads the environment yet.
-    unsafe { launch.apply_process_env() };
+    unsafe {
+        launch.apply_process_env();
+        // A private tailnet address must resolve and connect through Tailscale, even when
+        // the app's other requests use a proxy.
+        if let Some(url) = remote_console.as_deref().and_then(|value| url::Url::parse(value.trim()).ok())
+            && let Some(host) = url.host_str().filter(|host| host.trim_end_matches('.').ends_with(".ts.net"))
+        {
+            let bypass = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy")).unwrap_or_default();
+            let bypass = if bypass.is_empty() { host.to_owned() } else { format!("{bypass},{host}") };
+            std::env::set_var("NO_PROXY", &bypass);
+            std::env::set_var("no_proxy", &bypass);
+        }
+    }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let started_at = Instant::now();
@@ -101,8 +121,10 @@ fn main() -> ExitCode {
     // Only a config named with --config is passed on: without it the backend keeps the config in
     // agent.db.
     let backend_config = if explicit { config_path.clone() } else { None };
-    let supervisor =
-        backend::Supervisor::spawn(backend::BackendConfig::new(backend_config).with_env(launch.backend_env()), log.clone());
+    let supervisor = backend::Supervisor::spawn(
+        backend::BackendConfig::new(backend_config).with_env(launch.backend_env()).with_remote_console(remote_console),
+        log.clone(),
+    );
     let (ui_tx, mut ui_rx) = futures::channel::mpsc::unbounded();
     let desktop =
         Arc::new(host::Desktop::new(log.clone(), started_at, config_path, auto_update, supervisor, launch.clone(), ui_tx));

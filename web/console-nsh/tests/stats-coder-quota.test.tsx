@@ -534,7 +534,7 @@ test("Grok Build is a fourth coder: its plan and its one window, read with the o
   expect(app.shows("id:stats-coder-grok-error")).toBe(false);
 });
 
-test("Grok Build with nothing to read says why in a note, not as an error, and keeps what it had", async () => {
+test("Grok Build with nothing to read shows a note without presenting an old quota", async () => {
   const note = "grok is not signed in: run `grok login` in a terminal, then try again";
   const { app } = await openConsole({
     location: "/e/default/coders",
@@ -554,7 +554,7 @@ test("Grok Build with nothing to read says why in a note, not as an error, and k
   expect(app.shows("id:stats-coder-codex-note")).toBe(false);
   await app.dispose();
 
-  // With a quota saved earlier, the tank stays and the note is under it.
+  // Legacy responses may include the saved quota even when the read had no result.
   const kept = await openConsole({
     location: "/e/default/coders",
     api: {
@@ -566,7 +566,7 @@ test("Grok Build with nothing to read says why in a note, not as an error, and k
     },
   });
   await kept.app.waitFor("id:stats-coder-grok-note");
-  expect(kept.app.shows("id:stats-coder-grok-usage-tank")).toBe(true);
+  expect(kept.app.shows("id:stats-coder-grok-usage-tank")).toBe(false);
   expect(kept.app.texts()).toContain("grok usage limits are managed by your team");
 });
 

@@ -90,6 +90,9 @@ export function CodersPage() {
         const saved = await runtimeApiFetchForEndpoint(ref, "/stats/coder/quota");
         if (!active()) return;
         const initial = normalizeCoderQuota(saved);
+        // A legacy server can return an unlabelled saved limit. Only a verified shared
+        // preview is safe to show before this request has read the current subscription.
+        if (!initial.grokPreview) initial.quotas = initial.quotas.filter((q) => q.backend !== "grok");
         const installed = CODERS.some((coder) => initial.available[coder.backend] === true);
         batch(() => {
           payload.set(initial);
@@ -112,7 +115,14 @@ export function CodersPage() {
         }
         const path = `/stats/coder/quota/refresh${share ? "?share=grok" : ""}`;
         const fresh = await runtimeApiFetchForEndpoint(ref, path, { method: "POST" });
-        if (active()) payload.set(normalizeCoderQuota(fresh));
+        if (active()) {
+          const next = normalizeCoderQuota(fresh);
+          if (next.notes.grok || next.errors.grok) {
+            next.quotas = next.quotas.filter((q) => q.backend !== "grok");
+            next.sharedGrok = next.grokPreview = false;
+          }
+          payload.set(next);
+        }
       } catch (e: any) {
         if (active()) err.set(e?.message || t("msg_load_failed"));
       } finally {
