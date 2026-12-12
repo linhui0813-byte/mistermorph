@@ -173,8 +173,9 @@ if [[ "$format" == apk ]]; then
   badging=$("$build_tools/aapt2" dump badging "$built")
   app_labels=$(grep "^application-label" <<<"$badging" || true)
   launcher=$(grep "^launchable-activity:" <<<"$badging" || true)
-  if [[ "$app_labels" != *"application-label:'Morph'"* ]] || grep -qv ":'Morph'$" <<<"$app_labels" ||
-    [[ -z "$launcher" ]] || grep -qvE " label='(Morph)?' " <<<"$launcher"; then
+  label="${MORPH_ANDROID_LABEL:-Morph}"
+  if [[ "$app_labels" != *"application-label:'$label'"* ]] || grep -qv ":'$label'$" <<<"$app_labels" ||
+    [[ -z "$launcher" ]] || grep -qvE " label='($label)?' " <<<"$launcher"; then
     echo "the APK is not labelled Morph ($app_labels; $launcher): did nsh stop linking its manifest with aapt2?" >&2
     exit 1
   fi
