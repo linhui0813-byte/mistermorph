@@ -187,3 +187,9 @@ notes:
 - Icon: ChannelsSection.tsx:183 sets testID settings-channel-wecom-logo, matching settings-channels-grid.test.tsx:115 and :197. Icon forwards testID to Image. Not executed: nsh is not installed, so the grid test was not run.
 - Translations: en, zh, ja, zh-tw, es, ko and fr each have the same 53 nonempty WeCom keys. ja, zh-tw, es, ko and fr match English variables, line breaks and literal names. Not executed through nsh.
 - Not run: nsh check and web/console-nsh/scripts/test.sh. No live WeCom socket, credential or inactivity delivery test. Those remain the pilot gate.
+
+## factory · 2026-12-13 20:09
+
+**Ship blocked — remains in `ready/`.** The reviewed `7bc8a00c` merged cleanly for testing into `release/hui-v0.3.182` at `d854a819`. On both local merge attempts and on the unmodified base, the required command stopped at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separately, `go test ./...` failed on both merge attempts in `TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails`, `TestRemoteSkillInstallMovesTheFetchedFilesIn`, and `TestRemoteSkillReviewCannotReplaceSkillFile`. All three also failed on the base, which had additional settings failures. No unrelated changes or exceptions to the release check were made.
+
+Formatting, the affected Go packages including `internal/wecom`, `nsh check`, and the two targeted Console suites (`settings-channels-grid`, `i18n-languages`) passed on the merged tree. The full Console suite and live pilot were not run during this ship attempt. Temporary isolated Go 1.25.5, Node 22.20.0, mise 2026.12.7, Rust 1.99.1 and nsh 0.8.0; no persistent installs. Local merge rolled back; no release branch push, tag or deployment.
