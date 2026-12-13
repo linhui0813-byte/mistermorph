@@ -34,9 +34,12 @@ const (
 )
 
 type connection struct {
+	reconnect   <-chan struct{}
 	bot, secret string
 	dial        func(context.Context) (socket, error)
 	running     atomic.Bool
+	tick        func(context.Context, string, func(frame) error)
+	acknowledge func(context.Context, string, frame)
 }
 
 func dialPublic(ctx context.Context) (socket, error) {
@@ -82,8 +85,14 @@ func (c *connection) run(ctx context.Context, report func(connectionStatus), rec
 			ws.Close()
 			if status == rejected || status == displaced {
 				report(status)
-				<-ctx.Done()
-				return ctx.Err()
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-c.reconnect:
+					report(connecting)
+					delay = time.Second
+					continue
+				}
 			}
 			if healthy {
 				delay = time.Second
@@ -150,6 +159,9 @@ func (c *connection) serve(ctx context.Context, ws socket, report func(connectio
 	heartbeat := time.NewTicker(30 * time.Second)
 	defer heartbeat.Stop()
 	healthy := false
+	usedRequests := map[string]bool{request: true}
+	work := time.NewTicker(200 * time.Millisecond)
+	defer work.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -158,9 +170,23 @@ func (c *connection) serve(ctx context.Context, ws socket, report func(connectio
 			return reconnecting, healthy
 		case <-timer.C:
 			return reconnecting, healthy
+		case <-work.C:
+			if healthy && c.tick != nil {
+				c.tick(ctx, generation, func(f frame) error {
+					if usedRequests[f.Headers.RequestID] {
+						return errFrame
+					}
+					usedRequests[f.Headers.RequestID] = true
+					if ctx.Err() != nil || ws.SetWriteDeadline(time.Now().Add(ackBudget)) != nil {
+						return errNotWritten
+					}
+					return ws.WriteJSON(f)
+				})
+			}
 		case <-heartbeat.C:
 			if healthy && request == "" {
 				request, expected = randomToken(), ping
+				usedRequests[request] = true
 				if !write(command(ping, request, nil)) {
 					return reconnecting, true
 				}
@@ -187,6 +213,10 @@ func (c *connection) serve(ctx context.Context, ws socket, report func(connectio
 				continue
 			}
 			if !healthy {
+				continue
+			}
+			if f.Code != nil && c.acknowledge != nil {
+				c.acknowledge(ctx, generation, f)
 				continue
 			}
 			if f.Command == eventCallback && f.Code == nil {

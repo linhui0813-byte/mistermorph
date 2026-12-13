@@ -124,6 +124,14 @@ func privateCallback(f frame, bot string) (callback, error) {
 		!identifier(c.From.User) || c.From.User == bot || !identifier(c.MessageID) {
 		return callback{}, errFrame
 	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(f.Body, &fields) != nil || bytes.Equal(fields["chatid"], []byte("null")) {
+		return callback{}, errFrame
+	}
+	var sender map[string]json.RawMessage
+	if json.Unmarshal(fields["from"], &sender) != nil || bytes.Equal(sender["corpid"], []byte("null")) {
+		return callback{}, errFrame
+	}
 	switch c.Type {
 	case "text":
 		if c.Text == nil || strings.TrimSpace(c.Text.Content) == "" {
@@ -158,3 +166,5 @@ func finishedReply(request, stream, content string) (frame, error) {
 		"stream":  map[string]any{"id": stream, "finish": true, "content": content},
 	}), nil
 }
+
+func ValidBotID(id string) bool { return identifier(id) }

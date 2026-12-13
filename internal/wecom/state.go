@@ -8,17 +8,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quailyquaily/mistermorph/guard"
+
 	"github.com/quailyquaily/mistermorph/internal/fsstore"
 )
 
 var (
-	errState = errors.New("WeCom state unavailable")
-	errScope = errors.New("WeCom authorization expired")
+	errNoChange = errors.New("no WeCom state change")
+	errState    = errors.New("WeCom state unavailable")
+	errScope    = errors.New("WeCom authorization expired")
 )
 
 type binding struct {
 	Handle, Bot, User, Organization string
 	Activated                       time.Time
+	Eligible                        bool
 }
 
 type authorization struct {
@@ -26,34 +30,54 @@ type authorization struct {
 	Epoch   string
 }
 
+type Turn struct {
+	ID, Role, Text string
+	At             time.Time
+}
+
 type task struct {
 	Scope                         authorization
 	ID, Request, Generation, Text string
 	State                         string
 	Created                       time.Time
+	Delayed                       bool
+	Approval                      string
 }
 
 type installationState struct {
 	Key, Installation, Epoch string
+	Revision                 string
 	Enabled                  bool
 	Binding                  *binding
+	Credential               string
+	Turns                    []Turn
 	Receipts                 map[string]time.Time
 	Tasks                    map[string]task
 	Deliveries               map[string]delivery
+	Asks                     map[string]peerAsk
+	Approvals                map[string]pendingApproval
+	Jobs                     map[string]jobRun
+	Sends                    map[string]time.Time
+}
+
+type revisionFence struct {
+	Current, Pending string
 }
 
 type store struct {
-	mu       sync.Mutex
-	path     string
-	lockPath string
-	save     func(string, installationState) error
-	failed   bool
+	mu           sync.Mutex
+	path         string
+	lockPath     string
+	revisionPath string
+	save         func(string, installationState) error
+	failed       bool
 }
 
 func newStore(root string) *store {
 	return &store{
-		path:     filepath.Join(root, "wecom.json"),
-		lockPath: filepath.Join(root, "wecom.lock"),
+		path:         filepath.Join(root, "wecom.json"),
+		revisionPath: filepath.Join(root, "wecom.revision"),
+		lockPath:     filepath.Join(root, "wecom.lock"),
 		save: func(path string, state installationState) error {
 			return fsstore.WriteJSONAtomic(path, state, fsstore.FileOptions{})
 		},
@@ -63,6 +87,14 @@ func newStore(root string) *store {
 // update serializes both state transitions and the start of externally visible
 // operations. No action may start following an ambiguous state write.
 func (s *store) update(ctx context.Context, change func(*installationState) error, start func() error) error {
+	return s.access(ctx, change, start, true)
+}
+
+func (s *store) view(ctx context.Context, read func(*installationState) error) error {
+	return s.access(ctx, read, nil, false)
+}
+
+func (s *store) access(ctx context.Context, change func(*installationState) error, start func() error, persist bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failed {
@@ -72,6 +104,13 @@ func (s *store) update(ctx context.Context, change func(*installationState) erro
 		var state installationState
 		found, err := fsstore.ReadJSONStrict(s.path, &state)
 		if err != nil {
+			s.failed = true
+			return errState
+		}
+		var fence revisionFence
+		fenced, err := fsstore.ReadJSONStrict(s.revisionPath, &fence)
+		if err != nil || (!fenced && state.Revision != "") ||
+			(fenced && state.Revision != fence.Current && (fence.Pending == "" || state.Revision != fence.Pending)) {
 			s.failed = true
 			return errState
 		}
@@ -89,11 +128,16 @@ func (s *store) update(ctx context.Context, change func(*installationState) erro
 			return err
 		}
 		if err := change(&state); err != nil {
+			if errors.Is(err, errNoChange) {
+				return nil
+			}
 			return err
 		}
-		if err := s.save(s.path, state); err != nil {
-			s.failed = true
-			return errState
+		if persist {
+			if err := s.commit(state); err != nil {
+				s.failed = true
+				return errState
+			}
 		}
 		if start != nil {
 			if err := ctx.Err(); err != nil {
@@ -103,6 +147,23 @@ func (s *store) update(ctx context.Context, change func(*installationState) erro
 		}
 		return nil
 	})
+}
+
+// Advance the independent revision fence before starting an external
+// operation. A crash between state replacement and fence promotion still
+// permits recovery of exactly the prepared revision.
+func (s *store) commit(state installationState) error {
+	next := randomToken()
+	if err := fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{
+		Current: state.Revision, Pending: next,
+	}, fsstore.FileOptions{}); err != nil {
+		return err
+	}
+	state.Revision = next
+	if err := s.save(s.path, state); err != nil {
+		return err
+	}
+	return fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{Current: next}, fsstore.FileOptions{})
 }
 
 func (state *installationState) authorized(scope authorization) bool {
@@ -116,9 +177,12 @@ func (s *store) setEnabled(ctx context.Context, enabled, unpair bool) error {
 			state.Epoch = randomToken()
 			clear(state.Tasks)
 			clear(state.Deliveries)
+			state.purgeAsks("")
+			clear(state.Approvals)
 		}
 		if unpair {
 			state.Binding = nil
+			state.Turns = nil
 		}
 		state.Enabled = enabled
 		return nil
@@ -135,7 +199,7 @@ func (s *store) bind(ctx context.Context, owner candidate, now time.Time) error 
 	}, nil)
 }
 
-func (s *store) admit(ctx context.Context, c callback, generation string, now, verifiedCreated time.Time) (task, error) {
+func (s *store) admit(ctx context.Context, c callback, generation string, now, verifiedCreated time.Time, approvalEnabled ...bool) (task, error) {
 	var result task
 	err := s.update(ctx, func(state *installationState) error {
 		b := state.Binding
@@ -155,18 +219,53 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 		}
 		receipt := fingerprint(state.Key, c.Bot+"\x00"+c.MessageID)
 		if _, exists := state.Receipts[receipt]; exists {
-			return nil
+			return errNoChange
 		}
 		state.Receipts[receipt] = now.Add(7 * 24 * time.Hour)
-		if c.Type != "text" || c.Text == nil || strings.HasPrefix(strings.TrimSpace(c.Text.Content), "/") {
+		scope := authorization{Binding: b.Handle, Epoch: state.Epoch}
+		if c.Type != "text" {
+			state.Deliveries[randomToken()] = delivery{
+				Scope: scope, Final: randomToken(), Content: "Only plain text is supported.",
+				State: "pending", Generation: generation, Request: c.RequestID,
+				Expires: now.Add(ackBudget), Notice: true,
+			}
+			return nil
+		}
+		if c.Text == nil || len(c.Quote) != 0 {
+			return nil
+		}
+		if c.Text.Content == "/clear" {
+			state.Turns = nil
+			clear(state.Tasks)
+			clear(state.Deliveries)
+			state.purgeAsks("")
+			clear(state.Approvals)
+			result.State = "clear"
+			return nil
+		}
+		for prefix, decision := range map[string]guard.ApprovalStatus{"/approve ": guard.ApprovalApproved, "/deny ": guard.ApprovalDenied} {
+			if id, found := strings.CutPrefix(c.Text.Content, prefix); found && identifier(id) {
+				if decision == guard.ApprovalDenied || (len(approvalEnabled) != 0 && approvalEnabled[0]) {
+					_ = state.decideApproval(id, decision, "", now)
+				}
+				return nil
+			}
+		}
+		if strings.HasPrefix(strings.TrimSpace(c.Text.Content), "/") {
 			return nil
 		}
 		result = task{
 			Scope: authorization{Binding: b.Handle, Epoch: state.Epoch},
-			ID:    randomToken(), Request: c.RequestID, Generation: generation,
+			ID:    "wcom-" + randomToken(), Request: c.RequestID, Generation: generation,
 			Text: c.Text.Content, State: "pending", Created: now,
 		}
+		if len(state.Tasks) >= 1024 {
+			return errState
+		}
+		b.Eligible = true
 		state.Tasks[result.ID] = result
+		state.addTurn(Turn{ID: result.ID, Role: "user", Text: result.Text, At: now})
+
 		return nil
 	}, nil)
 	if err != nil {
@@ -181,7 +280,7 @@ func (s *store) startTask(ctx context.Context, id string, now time.Time, start f
 	var claimed task
 	return s.update(ctx, func(state *installationState) error {
 		t, ok := state.Tasks[id]
-		if !ok || t.State != "pending" || !state.authorized(t.Scope) || !now.Before(t.Created.Add(time.Hour)) {
+		if !ok || (t.State != "pending" && t.State != "approval_ready") || !state.authorized(t.Scope) || !now.Before(t.Created.Add(time.Hour)) {
 			return errScope
 		}
 		claimed = t
@@ -189,4 +288,79 @@ func (s *store) startTask(ctx context.Context, id string, now time.Time, start f
 		state.Tasks[id] = t
 		return nil
 	}, func() error { return start(claimed) })
+}
+
+func (state *installationState) addTurn(turn Turn) {
+	state.Turns = append(state.Turns, turn)
+	if len(state.Turns) > 8 {
+		state.Turns = append([]Turn(nil), state.Turns[len(state.Turns)-8:]...)
+	}
+}
+
+func (s *store) maintain(ctx context.Context, generation string, now time.Time, delayed bool) error {
+	return s.update(ctx, func(state *installationState) error {
+		changed := false
+		before := len(state.Turns)
+		for len(state.Turns) > 0 && !now.Before(state.Turns[0].At.Add(24*time.Hour)) {
+			state.Turns = state.Turns[1:]
+		}
+		changed = len(state.Turns) != before
+		for id, expiry := range state.Sends {
+			if !now.Before(expiry) {
+				delete(state.Sends, id)
+				changed = true
+			}
+		}
+		for id, t := range state.Tasks {
+			switch {
+			case now.Sub(t.Created) >= 25*time.Hour:
+				delete(state.Tasks, id)
+				delete(state.Approvals, t.Approval)
+				delete(state.Deliveries, id)
+				changed = true
+			case t.State == "pending" && !now.Before(t.Created.Add(time.Hour)):
+				t.State, t.Text = "expired", ""
+				state.Tasks[id], changed = t, true
+			case (t.State == "approval_wait" || t.State == "approval_ready") && !now.Before(state.Approvals[t.Approval].Record.ExpiresAt):
+				t.State = "expired"
+				state.Tasks[t.ID] = t
+				delete(state.Approvals, t.Approval)
+				delete(state.Deliveries, t.ID+":approval")
+				changed = true
+			case delayed && !t.Delayed && (t.State == "pending" || t.State == "running") &&
+				(t.Generation != generation || !now.Before(t.Created.Add(2*time.Second))):
+				t.Delayed = true
+				state.Tasks[id], changed = t, true
+				if t.Generation == generation {
+					state.Deliveries[id+":status"] = statusDelivery(t, now)
+				}
+			}
+		}
+		for key, d := range state.Deliveries {
+			if d.Notice && now.After(d.Expires.Add(time.Minute)) {
+				delete(state.Deliveries, key)
+				changed = true
+			}
+		}
+		if !changed {
+			return errNoChange
+		}
+		return nil
+	}, nil)
+}
+
+// Keep only committed replay markers when the owner invalidates private work.
+func (state *installationState) purgeAsks(task string) {
+	for id, ask := range state.Asks {
+		if task != "" && ask.Task != task {
+			continue
+		}
+		if ask.ReplyID == "" {
+			delete(state.Asks, id)
+			continue
+		}
+		ask.Prompt, ask.Findings, ask.Question, ask.Answer = "", "", "", ""
+		ask.State = "closed"
+		state.Asks[id] = ask
+	}
 }

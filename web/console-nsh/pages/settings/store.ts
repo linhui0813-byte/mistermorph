@@ -1195,6 +1195,10 @@ export function createSettingsStore() {
   }
 
   function channelFieldSet(kind: string, field: string): boolean {
+    if (kind === "wecom") {
+      const path = `wecom.${field}`;
+      return !!consoleFieldStates()[path]?.configured || trimText(consoleConfigValues()[path]) !== "";
+    }
     if (kind === "x" && field === "login") {
       return state.x.login?.logged_in === true || channelFieldSet("x", "refresh_token");
     }

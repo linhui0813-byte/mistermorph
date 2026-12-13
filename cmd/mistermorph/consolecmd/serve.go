@@ -425,6 +425,9 @@ func newServer(cfg serveConfig) (*server, error) {
 	localRuntime.skillEnabler = srv.enableSkill
 	localRuntime.configSaved = srv.noteConfigSaved
 	srv.agentLink = newAgentLinkSupervisor(srv)
+	if srv.agentLink != nil && srv.managed != nil {
+		srv.managed.agentLink = srv.agentLink.node
+	}
 	srv.ensureEndpointStates()
 	return srv, nil
 }
@@ -617,6 +620,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc(apiPrefix+"/auth/logout", s.withAuth(s.handleLogout))
 	mux.HandleFunc(apiPrefix+"/auth/me", s.withAuth(s.handleAuthMe))
 	registerConsoleOwnedSettings(mux, apiPrefix, s.withAuth)
+	mux.HandleFunc(apiPrefix+"/settings/wecom", s.withAuth(s.handleWeCom))
 	mux.HandleFunc(apiPrefix+"/secrets/info", s.withAuth(s.handleSecretsInfo))
 	mux.HandleFunc(apiPrefix+"/secrets/reveal", s.withAuth(s.handleSecretReveal))
 	mux.HandleFunc(apiPrefix+"/secrets/keys", s.withAuth(s.handleSecretKeys))

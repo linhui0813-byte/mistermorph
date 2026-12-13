@@ -980,6 +980,17 @@ discord:
 
 # WeChat bot mode (`morph wechat`, Tencent iLink protocol, private chats only).
 # Run `morph wechat login` (or connect in Console) to scan the QR code; it fills these in.
+# Managed Intelligent Robot. Add "wecom" to console.managed_runtimes to subscribe.
+wecom:
+  bot_id: "" # placeholder: BOT_ID
+  bot_secret: "" # use the Console secret store or MISTER_MORPH_WECOM_BOT_SECRET
+  freshness_verified: false # enable only after the authorized identity and replay pilot
+  verified_proactive_limit: 0 # pilot only, set to the verified Markdown byte limit (64–20480)
+  host_actions: false # offer approved foreground Bash commands in the configured workspace
+  heartbeat: false # opt in to text summaries from the existing Console heartbeat
+  allowed_peers: [] # pilot only, entries have the form NAME=INSTANCE_ID
+
+
 wechat:
   # Bot token from the QR login. Prefer env var: MISTER_MORPH_WECHAT_BOT_TOKEN
   bot_token: ""
