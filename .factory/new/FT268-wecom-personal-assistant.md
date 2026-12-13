@@ -154,3 +154,16 @@ notes:
 - WeCom, Agent Link, bus, cron, rolesets and consolecmd packages passed, including internal/wecom and the reserved-reply test.
 - Code inspection, not a live tenant test: private callback gate, pairing confirmation, binding-scoped history, approval actor and one-time consume, reserved Agent Link ingress before seen/AskOrigin, one finished passive frame, proactive chatid from the bound userid, late acknowledgment of the same attempt, one Console resend, and reminder intent before WeCom trigger retirement.
 - Not run: nsh check and the Console browser suite. nsh is not installed here. The build report already left that suite unresolved. No live WeCom socket, credential, or inactivity delivery test. Those remain the pilot gate in docs/wecom-v1-pilot.md.
+
+## factory · 2026-12-13 16:37
+
+Returned to `new/` at Hui’s request after the Console rerun on `4afaf98e`. Keep the existing branch for the next fix round. Two regressions were absent on the unchanged base `d854a819`:
+
+- `settings-channels-grid`: restore the expected WeCom icon identifier in channel settings (22 failures; base 22/22 passed).
+- `i18n-languages`: supply the 53 missing WeCom translations in each of five languages (9 failures; base 17/17 passed).
+
+The Console type check and all 39 Chrome tests passed. Rerun the Console checks after the fixes, distinguish baseline failures, and return the updated branch for independent review. No release or pilot approval.
+
+## Hui · 2026-12-13 16:37
+
+Yes, back to new/
