@@ -39,3 +39,10 @@ On the custom base at `d854a819`, `desktop/nsh/Cargo.toml` disables `nsh-platfor
 **Non-green checks.** Headless plugin canvas: 16/17 passed, including action validation and dispatch. The plugin load/unload and panel drag test timed out again on its own on this branch and the clean base. The browser fixture could not run without a supported browser. Formatting passed. The required Go command failed again on retry at `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate `go test ./...` outside the coder sandbox failed only in `TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails`, `TestRemoteSkillInstallMovesTheFetchedFilesIn` and `TestRemoteSkillReviewCannotReplaceSkillFile`. Identical vet output and three test names on a clean base snapshot; unrelated failures left unchanged for review.
 
 **Tooling.** Temporary isolated Node 22.20.0, mise 2026.12.7, Rust 1.99.1, Go 1.25.5, nsh 0.8.0. No persistent installs. Cargo added 91 lockfile package versions for the feature including lb-wry 0.53.3 and objc2-web-kit 0.3.2 and cross-target optional dependencies, without replacing previous locked versions. No new packages linked into the checked Windows or Linux graphs for WebView.
+
+## factory · review · 2026-12-13 20:06
+head: d37356a92141b800ef33f3080cd7112d84ffde03
+verdict: pass
+notes:
+- `gofmt -l .` is clean. `go vet ./...` and `go test ./...` fail here and on `release/hui-v0.3.182` at `d854a819` with the same pre-existing results: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`, plus `TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails`, `TestRemoteSkillInstallMovesTheFetchedFilesIn` and `TestRemoteSkillReviewCannotReplaceSkillFile`.
+- The desktop feature regression passed, 1/1, compiled with `gpui_platform/runtime_shaders` because this machine has no Metal compiler. `cargo tree --locked` shows `lb-wry` on the host target and not on Linux or Windows. A normal release build and hands-on Solo checks were not repeated.
