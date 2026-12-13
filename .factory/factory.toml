@@ -2,7 +2,7 @@
 # It lives on the orphan branch factory_board, which holds only .factory/.
 
 # The branch builds start from, and a ship run merges into. The remote is origin.
-base = "master"
+base = "release/hui-v0.3.182"
 
 # Names whose "## name · time" sections count as yours.
 owners = ["lyric", "factory"]
