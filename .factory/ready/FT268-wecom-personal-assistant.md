@@ -177,3 +177,13 @@ Yes, back to new/
 **Go.** Formatting passed. Required command failed again on retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate `go test ./...` runs failed only in `TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails`, `TestRemoteSkillInstallMovesTheFetchedFilesIn` and `TestRemoteSkillReviewCannotReplaceSkillFile`. Identical vet finding and three tests reproduced on a clean release snapshot; unrelated issues left unchanged.
 
 **Tools and limits.** Temporary isolated Node 22.20.0, mise 2026.12.7, Go 1.25.5, Rust 1.99.1, nsh 0.8.0 with web runtime, Puppeteer browsers 2.11.0 and Chrome for Testing 159.0.8154.59. No project dependency or persistent tool changes. No manual visual inspection, live WeCom connection, credentials or inactivity delivery test. Pilot and release still require separate approval. The prior review covered the old head only.
+
+## factory · review · 2026-12-13 19:34
+head: 7bc8a00c7eec4548eee36cb41235dbf50bb95b02
+verdict: pass
+notes:
+- Reviewed the full diff from release/hui-v0.3.182 at d854a819 to 7bc8a00c. Clean descendant, no merge conflict, no path in never changed. No implementation edits. Round 2 changes only ChannelsSection.tsx and lib/i18n/index.js.
+- Required command with Go 1.25.5: gofmt passed. go vet failed only at internal/secref/os_store_darwin.go:198:52, possible misuse of unsafe.Pointer. go test ./... failed only in cmd/mistermorph TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails and cmd/mistermorph/skillscmd TestRemoteSkillInstallMovesTheFetchedFilesIn plus TestRemoteSkillReviewCannotReplaceSkillFile. The same vet line and the same three tests failed on a clean base worktree at d854a819. Not FT268 regressions.
+- Icon: ChannelsSection.tsx:183 sets testID settings-channel-wecom-logo, matching settings-channels-grid.test.tsx:115 and :197. Icon forwards testID to Image. Not executed: nsh is not installed, so the grid test was not run.
+- Translations: en, zh, ja, zh-tw, es, ko and fr each have the same 53 nonempty WeCom keys. ja, zh-tw, es, ko and fr match English variables, line breaks and literal names. Not executed through nsh.
+- Not run: nsh check and web/console-nsh/scripts/test.sh. No live WeCom socket, credential or inactivity delivery test. Those remain the pilot gate.
