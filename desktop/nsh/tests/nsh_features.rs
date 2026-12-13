@@ -46,7 +46,7 @@ fn builds_every_default_runtime_feature_it_does_not_leave_out() {
         Some(false),
         "Cargo.toml no longer turns nsh-platform-gpui's defaults off: drop this test or turn them off again"
     );
-    let mut enabled = strings(dependency.get("features"));
+    let enabled = strings(dependency.get("features"));
     let macos = &app["target"][r#"cfg(target_os = "macos")"#]["dependencies"]["nsh-platform-gpui"];
     assert_eq!(
         macos.get("default-features").and_then(toml::Value::as_bool),
@@ -58,11 +58,11 @@ fn builds_every_default_runtime_feature_it_does_not_leave_out() {
         "the shared dependency must leave WebView off"
     );
     let macos_features = strings(macos.get("features"));
-    assert!(
-        macos_features.contains("webview"),
-        "macOS plugin canvases require the native WebView"
+    assert_eq!(
+        macos_features,
+        BTreeSet::from(["webview".to_owned()]),
+        "WebView must be the only macOS-specific feature"
     );
-    enabled.extend(macos_features);
     let defaults = strings(runtime["features"].get("default"));
     assert!(
         !defaults.is_empty(),
@@ -75,7 +75,9 @@ fn builds_every_default_runtime_feature_it_does_not_leave_out() {
         .collect();
     let missing: Vec<&String> = defaults
         .iter()
-        .filter(|name| !enabled.contains(*name) && !left_out.contains(*name))
+        .filter(|name| {
+            name.as_str() != "webview" && !enabled.contains(*name) && !left_out.contains(*name)
+        })
         .collect();
     assert!(
         missing.is_empty(),
