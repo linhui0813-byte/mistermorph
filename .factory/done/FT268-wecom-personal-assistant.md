@@ -197,3 +197,11 @@ Formatting, the affected Go packages including `internal/wecom`, `nsh check`, an
 ## factory · 2026-12-13 20:23
 
 **Ship retry blocked.** The reviewed head `7bc8a00c` and base `d854a819` were unchanged. Formatting and the affected Go packages passed. Both local merges and the unmodified base produced the same `go vet` failure: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. The required command stopped before the full Go suite. The merged tree matched the prior attempt; Console checks were not repeated. Temporary Go 1.25.5 and Node 22.20.0 only. Both merges were rolled back; no release push or tag. FT268 stays in `ready/`.
+
+## factory · 2026-12-14 00:07
+
+**Shipped.** Merged the reviewed head `7bc8a00c7eec4548eee36cb41235dbf50bb95b02` into `release/hui-v0.3.182` on top of FT270 at `5b5fae7e`. Merge commit: `d22f2e04bd1e4d278197b8443aa2dd3132630efd`. Pushed the branch and annotated tag `v0.3.175` together and verified both on the fork. No linked issues or PRs to close. Retained `factory/FT268-wecom-personal-assistant` (no branch cleanup configured).
+
+**Checks.** Affected Go packages and the required gofmt, go vet and go test command passed (179 packages with tests). Console type check and 77 targeted settings and localization tests passed, including the channel grid and language regressions. The wider Console run timed out and was continued in batches. JavaScript 82/82 and Chrome 39/39 passed. Headless was not fully green: of 19 failures in 11 files rechecked by name, 15 also failed on the unmodified release base, and the other four passed on rerun. No changes to the reviewed code.
+
+**Scope.** Temporary Go 1.25.5, Node 22.20.0, mise 2026.12.7, Rust 1.99.1 and nsh 0.8.0 with web runtime, no persistent installs. No deployment, live tenant test, enablement or pairing. WeCom is off by default. The controlled pilot is still required to verify identity, delayed delivery and reminders before live use.
