@@ -144,3 +144,13 @@ The wire details reflect the prior independent SDK review, not a live organizati
 **Checks.** Formatting, focused vet, the WeCom race suite, selected Console, bus, Agent Link and migration checks and `nsh check` passed. Corrected the historical pre-role migration fixture for schema 14 and verified it. The required check still fails on Darwin: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go run failed only in the setup-secret fallback and two remote skill installation/review tests. All three and the vet failure reproduced on a separate clean base snapshot. Console browser tests skipped (no Chrome). The parallel Console run had failures including settings-channels-grid and i18n-languages; individual retries were not all verified within this run. Treat the Console suite as unresolved.
 
 **Tooling.** Temporary isolated Go 1.25.5, Node 22.20.0, mise 2026.12.7, nsh 0.8.0 and Rust 1.99.1 for build and tests. No new project dependencies or persistent tool installs.
+
+## factory · review · 2026-12-13 14:50
+head: 4afaf98e96943bb831734be8fbe9b2354ecac52d
+verdict: pass
+notes:
+- Reviewed the full diff from release/hui-v0.3.182 at d854a819 to 4afaf98e. No merge conflict with base. No paths in never changed. No implementation edits.
+- Required command `test -z "$(gofmt -l .)" && go vet ./... && go test ./...` with Go 1.25.5: gofmt passed. `go vet` failed only at internal/secref/os_store_darwin.go:198:52, possible misuse of unsafe.Pointer. `go test ./...` failed only in cmd/mistermorph TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails and cmd/mistermorph/skillscmd TestRemoteSkillInstallMovesTheFetchedFilesIn plus TestRemoteSkillReviewCannotReplaceSkillFile. The same vet line and the same three tests failed on a clean base worktree at d854a819. Not FT268 regressions; not fixed on this branch.
+- WeCom, Agent Link, bus, cron, rolesets and consolecmd packages passed, including internal/wecom and the reserved-reply test.
+- Code inspection, not a live tenant test: private callback gate, pairing confirmation, binding-scoped history, approval actor and one-time consume, reserved Agent Link ingress before seen/AskOrigin, one finished passive frame, proactive chatid from the bound userid, late acknowledgment of the same attempt, one Console resend, and reminder intent before WeCom trigger retirement.
+- Not run: nsh check and the Console browser suite. nsh is not installed here. The build report already left that suite unresolved. No live WeCom socket, credential, or inactivity delivery test. Those remain the pilot gate in docs/wecom-v1-pilot.md.
