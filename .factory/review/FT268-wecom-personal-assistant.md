@@ -1,6 +1,6 @@
 ---
 branch: factory/FT268-wecom-personal-assistant
-round: 1
+round: 2
 ---
 # WeCom for Morph · V1 personal assistant · Revision 2.1
 
@@ -167,3 +167,13 @@ The Console type check and all 39 Chrome tests passed. Rerun the Console checks 
 ## Hui · 2026-12-13 16:37
 
 Yes, back to new/
+
+## factory · 2026-12-13 17:38
+
+**Round 2 — fixed and returned for independent review.** `7bc8a00c7eec4548eee36cb41235dbf50bb95b02` on the existing FT268 branch, following `4afaf98e`. The visible WeCom icon now exposes `settings-channel-wecom-logo` on phone and desktop. Added all 53 WeCom messages to each of Japanese, Traditional Chinese, Spanish, Korean and French (265 entries). Only the two Console sources changed in this round; no fallback, test edits or changes to runtime behaviour. No protected paths changed against `d854a819`.
+
+**Console.** `nsh check` passed. Both targeted files passed alone and in the required parallel `scripts/test.sh` run: `settings-channels-grid` 22/22 and `i18n-languages` 17/17. Chrome 39/39 in all 13 files; the script’s JavaScript checks passed 82/82. The script still exited 1: headless UI 2,768/2,791, with 23 failures in 11 of 248 files after retries. Of those, 22 also failed by test name when checked on the unchanged `d854a819` release, and the remaining `dialog-sheet` case passed in isolation on both. Timing-sensitive failures remain; this is not a green suite. Separately `node --test lib/core/*.test.mjs` passed 356/358 on each revision with the same two worker name-set failures.
+
+**Go.** Formatting passed. Required command failed again on retry: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. Separate `go test ./...` runs failed only in `TestProtectInstallSetupSecretsFallsBackToConfigWhenStoreFails`, `TestRemoteSkillInstallMovesTheFetchedFilesIn` and `TestRemoteSkillReviewCannotReplaceSkillFile`. Identical vet finding and three tests reproduced on a clean release snapshot; unrelated issues left unchanged.
+
+**Tools and limits.** Temporary isolated Node 22.20.0, mise 2026.12.7, Go 1.25.5, Rust 1.99.1, nsh 0.8.0 with web runtime, Puppeteer browsers 2.11.0 and Chrome for Testing 159.0.8154.59. No project dependency or persistent tool changes. No manual visual inspection, live WeCom connection, credentials or inactivity delivery test. Pilot and release still require separate approval. The prior review covered the old head only.
