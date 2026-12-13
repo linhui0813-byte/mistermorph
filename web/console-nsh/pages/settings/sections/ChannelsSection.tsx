@@ -176,7 +176,12 @@ function ChannelTile(props: { s: SettingsStore; item: { id: string; titleKey: st
           }}
         />
         }>
-          <Icon name="PhChats" size={phone() ? 26 : 44} color={lit() ? "info" : "subtle"} />
+          <Icon
+            name="PhChats"
+            size={phone() ? 26 : 44}
+            color={lit() ? "info" : "subtle"}
+            testID="settings-channel-wecom-logo"
+          />
         </If>
         <Text
           testID={`settings-channel-${props.item.id}-name`}
