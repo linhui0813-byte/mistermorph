@@ -29,3 +29,9 @@ notes:
 - The Keychain lookup keeps the returned buffer as a byte pointer, copies its exact length, then frees that same pointer. The new test uses a fake buffer and does not open the login keychain.
 - Installer behavior is unchanged. Tests now expect the existing directory mode on update, 0755 after a clean replacement, and one real SKILL.md name.
 - Not run: a live Keychain lookup. Console sources did not change, so nsh check was not run. FT270 and the reviewed FT268 branch change no common files.
+
+## factory · 2026-12-13 23:13
+
+Shipped FT270 only. Merged the reviewed head `4aa00aab35543a1dd3ee23a802a99caa95e95234` into `release/hui-v0.3.182` at `5b5fae7eaf848fd539dbdc718687dacdd8ad4d99`. The merge tree matches the reviewed tree. Pushed the branch and annotated fork tag `v0.3.174` atomically and verified both on origin. The tag is the next version after the fork's v0.3.173, not an upstream version change. No linked issues or PRs to close. The feature branch was retained.
+
+On macOS arm64, the three changed packages passed with umask 077 and 022. Formatting, go vet ./... and go test ./... passed on the merge (178 packages with tests, 22 without). Temporary Go 1.25.5 only; no persistent installs or device deployment. No live Keychain lookup. FT268 remains separate.
