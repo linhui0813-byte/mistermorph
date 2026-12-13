@@ -2,11 +2,11 @@
 // right (a sheet on phones). Closing the pane keeps the draft: it stays in the save bar, and the
 // tile shows it is unsaved.
 import type { JSX } from "nsh";
-import { Image, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import { Image, Scroll, cleanup, effect, signal, Text, untracked, View, windowSize } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { endpointApiFetch } from "../../../lib/core/context.js";
 import { CHANNEL_TRIGGER_CONFIG_GROUPS } from "../../../lib/core/config-field-groups.js";
-import { Button, DropdownMenu, Kicker, MenuIconTrigger, SelectField, SidePane, TextField } from "../../../components/ui";
+import { Button, Icon, DropdownMenu, Kicker, MenuIconTrigger, SelectField, SidePane, TextField } from "../../../components/ui";
 import { SCROLLBAR } from "../../../components/motion";
 import { ConfigSettingsPanel, type ConfigGroup } from "../../../components/settings/ConfigSettingsPanel";
 import { EnvManagedField } from "../../../components/settings/EnvManagedField";
@@ -28,6 +28,7 @@ type Field =
   | { kind: "envText"; field: string; key: string; note?: boolean }
   | { kind: "list"; field: string; key: string; rows: number; placeholderKey?: string }
   | { kind: "trigger" }
+  | { kind: "wecom" }
   | { kind: "wechat" }
   | { kind: "xlogin" };
 
@@ -105,6 +106,7 @@ const CHANNEL_FIELDS: Record<string, { metaKey: string; fields: Field[] }> = {
       { kind: "trigger" },
     ],
   },
+  wecom: { metaKey: "settings_wecom_note", fields: [{ kind: "wecom" }] },
   wechat: { metaKey: "settings_console_wechat_note", fields: [{ kind: "wechat" }] },
   whatsapp: {
     metaKey: "settings_console_whatsapp_note",
@@ -162,6 +164,7 @@ function ChannelTile(props: { s: SettingsStore; item: { id: string; titleKey: st
         }`}
         style={phone() ? { aspectRatio: 1 } : undefined}
       >
+        <If when={props.item.id === "wecom"} else={
         <Image
           src={CHANNEL_LOGOS[props.item.id]}
           accessibilityElementsHidden
@@ -172,6 +175,14 @@ function ChannelTile(props: { s: SettingsStore; item: { id: string; titleKey: st
             opacity: props.item.configured ? 1 : hovered() ? 0.8 : 0.45,
           }}
         />
+        }>
+          <Icon
+            name="PhChats"
+            size={phone() ? 26 : 44}
+            color={lit() ? "info" : "subtle"}
+            testID="settings-channel-wecom-logo"
+          />
+        </If>
         <Text
           testID={`settings-channel-${props.item.id}-name`}
           class="max-w-full text-center text-xs text-(--text-xs) leading-(--leading-16-2) text-subtle"
@@ -304,6 +315,8 @@ function ChannelField(props: { s: SettingsStore; channel: string; field: Field }
         </SettingField>
       );
     }
+    case "wecom":
+      return <WeComPanel s={s} />;
     case "wechat":
       return (
         <SettingField label={t("settings_console_wechat_account_label")}>
@@ -346,6 +359,164 @@ function ChannelField(props: { s: SettingsStore; channel: string; field: Field }
         </SettingField>
       );
   }
+}
+
+type WeComCandidate = { id: string; bot: string; organization: string; user: string };
+type WeComStatus = {
+  connection: string;
+  candidate?: WeComCandidate;
+  freshness_verified?: boolean;
+  job_target?: string;
+  bound?: boolean;
+  approvals?: { id: string; tool: string; summary: string }[];
+  tasks?: { id: string; state: string; delivery?: string; duplicate_risk?: boolean;
+    resend?: { final: string; part: number; destination: string } }[];
+};
+
+function WeComPanel(props: { s: SettingsStore }) {
+  const s = props.s;
+  const status = signal<WeComStatus>({ connection: "disabled" });
+  const code = signal("");
+  const busy = signal(false);
+  const failed = signal(false);
+  const job = signal("");
+  const confirmResend = signal("");
+  let refreshVersion = 0;
+
+  async function refresh() {
+    const version = ++refreshVersion;
+    try {
+      const result = await endpointApiFetch(s.settingsEndpointRef(), "/settings/wecom");
+      if (version === refreshVersion) status.set(result as WeComStatus);
+    } catch {
+      if (version === refreshVersion) failed.set(true);
+    }
+  }
+
+  async function control(action: string, fields: Record<string, unknown> = {}) {
+    if (busy()) return;
+    busy.set(true);
+    code.set("");
+    failed.set(false);
+    try {
+      const result: any = await endpointApiFetch(s.settingsEndpointRef(), "/settings/wecom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ...fields }),
+      });
+      if (action === "pair") code.set(result.code || "");
+      await refresh();
+    } catch {
+      failed.set(true);
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  effect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 2500);
+    cleanup(() => {
+      clearInterval(timer);
+      refreshVersion++;
+    });
+  });
+
+  return (
+    <View class="gap-3">
+      <ConfigSettingsPanel
+        groups={[{ id: "wecom", fields: [
+          { path: "wecom.bot_id", type: "string", label: t("settings_wecom_bot_id"), placeholder: "BOT_ID" },
+          { path: "wecom.bot_secret", type: "string", label: t("settings_wecom_bot_secret"), secret: true, writeOnly: true },
+        ] }]}
+        values={s.consoleConfigValues()}
+        fieldStates={s.consoleFieldStates()}
+        loading={s.consoleLoading()}
+        embedded
+        hideSingleGroupHeading
+        saveScope="console"
+        onSave={(update) => void s.saveConfigSettings("console", update)}
+      />
+      <Text>{t("settings_wecom_state_" + status().connection)}</Text>
+      <If when={status().connection === "unpaired" && !status().freshness_verified}>
+        <Text>{t("settings_wecom_pilot_gate")}</Text>
+      </If>
+      <If when={failed()}><Text>{t("settings_wecom_control_error")}</Text></If>
+      <If when={status().connection === "unpaired" && status().freshness_verified}>
+        <Button disabled={busy()} onPress={() => void control("pair")}>{t("settings_wecom_pair")}</Button>
+      </If>
+      <If when={code() && status().connection === "unpaired"}>
+        <Text>{t("settings_wecom_pair_instruction")}</Text>
+        <TextField value={"/pair " + code()} readonly accessibilityLabel={t("settings_wecom_pair")} />
+      </If>
+      <If when={status().candidate}>
+        {(candidate) => (
+          <View class="gap-2">
+            <Text>{t("settings_wecom_bot_id") + " · " + candidate().bot}</Text>
+            <Text>{t("settings_wecom_organization") + " · " + (candidate().organization || t("settings_wecom_bot_scope"))}</Text>
+            <Text>{t("settings_wecom_user") + " · " + candidate().user}</Text>
+            <Button disabled={busy()} onPress={() => void control("confirm", { candidate: candidate() })}>
+              {t("settings_wecom_confirm")}
+            </Button>
+          </View>
+        )}
+      </If>
+      <If when={status().connection === "credentials_rejected" || status().connection === "displaced"}>
+        <Button disabled={busy()} onPress={() => void control("reconnect")}>{t("settings_wecom_reconnect")}</Button>
+      </If>
+      <Each of={status().approvals || []} key={(approval) => approval.id}>
+        {(approval) => (
+          <View class="gap-2">
+            <Text>{t("settings_wecom_approval") + " · " + approval().tool}</Text>
+            <Text>{approval().summary}</Text>
+            <Button disabled={busy()} onPress={() => void control("approve", { approval: approval().id })}>{t("settings_wecom_approve")}</Button>
+            <Button disabled={busy()} onPress={() => void control("deny", { approval: approval().id })}>{t("settings_wecom_deny")}</Button>
+          </View>
+        )}
+      </Each>
+      <If when={status().job_target}>
+        <SettingField label={t("settings_wecom_reminder_job")} note={t("settings_wecom_reminder_note")}>
+          <Text>{status().job_target}</Text>
+          <Text>{"wecom_user:" + status().job_target?.slice("wecom:".length)}</Text>
+          <TextField value={job()} onChange={(value) => job.set(value)} />
+          <Button disabled={busy() || !job().trim()} onPress={() => void control("target_job", { job: job().trim(), target: status().job_target })}>{t("settings_wecom_reminder_use")}</Button>
+        </SettingField>
+      </If>
+      <If when={status().bound}>
+        <Button disabled={busy()} onPress={() => void control("clear")}>{t("settings_wecom_clear")}</Button>
+        <Button disabled={busy()} onPress={() => void control("unpair")}>{t("settings_wecom_unpair")}</Button>
+      </If>
+      <Each of={status().tasks || []} key={(task) => task.id}>
+        {(task) => (
+          <View class="gap-1">
+            <Text>{task().id + " · " + t("settings_wecom_task_" + task().state)}</Text>
+            <If when={task().delivery}><Text>{t("settings_wecom_delivery_" + task().delivery)}</Text></If>
+            <If when={task().duplicate_risk}><Text>{t("settings_wecom_duplicate_risk")}</Text></If>
+            <If when={task().resend}>
+              {(retry) => (
+                <View class="gap-1">
+                  <If when={confirmResend() === retry().final} else={
+                    <Button disabled={busy()} onPress={() => confirmResend.set(retry().final)}>{t("settings_wecom_resend")}</Button>
+                  }>
+                    <Text>{t("settings_wecom_resend_warning") + " · " + retry().destination + " · " + retry().part}</Text>
+                    <Button disabled={busy()} onPress={() => {
+                      const { final, part } = retry();
+                      confirmResend.set("");
+                      void control("resend", { task: task().id, final, part });
+                    }}>{t("settings_wecom_resend_confirm")}</Button>
+                    <Button disabled={busy()} onPress={() => confirmResend.set("")}>{t("settings_wecom_cancel")}</Button>
+                  </If>
+                </View>
+              )}
+            </If>
+            <If when={["pending", "running", "peer_wait", "approval_wait", "approval_ready"].includes(task().state) || ["pending", "unknown", "attempting"].includes(task().delivery || "")}>
+              <Button disabled={busy()} onPress={() => void control("stop", { task: task().id })}>{t("settings_wecom_stop")}</Button>
+            </If>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
 }
 
 function ChannelPaneBody(props: { s: SettingsStore }) {

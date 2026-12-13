@@ -210,6 +210,8 @@ func ConsoleFields() []Field {
 		Field{Path: "discord.allowed_guild_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "discord.allowed_channel_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "discord.allowed_user_ids", Kind: KindStringList, ApplyMode: ApplyRuntimeRestart},
+		Field{Path: "wecom.bot_id", Kind: KindString, ApplyMode: ApplyRuntimeRestart},
+		Field{Path: "wecom.bot_secret", Kind: KindString, Sensitive: true, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "wechat.bot_token", Kind: KindString, Sensitive: true, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "wechat.bot_id", Kind: KindString, ApplyMode: ApplyRuntimeRestart},
 		Field{Path: "wechat.base_url", Kind: KindString, ApplyMode: ApplyRuntimeRestart},

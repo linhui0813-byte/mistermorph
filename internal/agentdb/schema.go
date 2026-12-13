@@ -21,6 +21,7 @@ func migrations() []sqlitedb.Migration {
 		{Name: "create the models last set per inference provider", SQL: providerModelsSQL},
 		{Name: "create role sets and roles", SQL: roleSetsSQL},
 		{Name: "give the models last set per inference provider their API base", SQL: providerAPIBasesSQL},
+		{Name: "record WeCom job target revisions", SQL: wecomJobTargetsSQL},
 	}
 }
 
@@ -431,5 +432,13 @@ CREATE TABLE roles (
 	prompt        TEXT NOT NULL DEFAULT '',
 	model_profile TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (set_id, id)
+);
+`
+
+const wecomJobTargetsSQL = `
+CREATE TABLE IF NOT EXISTS job_wecom_targets (
+	job_id TEXT PRIMARY KEY,
+	target TEXT NOT NULL,
+	revision TEXT NOT NULL
 );
 `

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -266,15 +265,17 @@ func TestMigrationAddsTheTables(t *testing.T) {
 	}
 	_ = db.Close()
 
-	// What the version before left: no role tables, and none of the steps after them (the API base
-	// beside the models last set per provider).
+	// Version 11 predates role sets, provider API bases, and WeCom job targets.
 	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`DROP TABLE roles`, `DROP TABLE role_sets`, `ALTER TABLE llm_provider_models DROP COLUMN api_base`,
-		`PRAGMA user_version = ` + strconv.Itoa(version-2),
+		`DROP TABLE roles`,
+		`DROP TABLE role_sets`,
+		`ALTER TABLE llm_provider_models DROP COLUMN api_base`,
+		`DROP TABLE job_wecom_targets`,
+		`PRAGMA user_version = 11`,
 	} {
 		if _, err := raw.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
