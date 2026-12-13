@@ -1,3 +1,7 @@
+---
+branch: factory/FT268-wecom-personal-assistant
+round: 1
+---
 # WeCom for Morph · V1 personal assistant · Revision 2.1
 
 ## factory · 2026-12-13 12:12
@@ -120,3 +124,23 @@ Use fake sockets, synthetic callbacks, a controllable clock, isolated state and 
 The wire details reflect the prior independent SDK review, not a live organization test. Before implementing protocol constants, pin a reviewed provider/SDK version and fixtures for callback identity, single-chat field shape, proactive addressing and eligibility, supported message types, byte limits, acknowledgments, rate limits, single finished replies and late response correlation. If evidence conflicts, revise the contract; do not loosen identity checks or invent a fallback. Public-cloud references: [Long connection](https://developer.work.weixin.qq.com/document/path/101463), [Inbound messages](https://developer.work.weixin.qq.com/document/path/100719), [Setup and permissions](https://open.work.weixin.qq.com/help?doc_id=21657), [Official SDK](https://github.com/WecomTeam/aibot-node-sdk).
 
 **Separate owner authorization required.** Use a dedicated, visibility-restricted test robot. Document setup, secret rotation, recovery from displacement, disable and rollback. Record the organization permissions needed and sanitized evidence for private identity and pairing, one harmless approved action, a 30-minute peer result with the client closed and no new inbound text, proactive delivery after longer inactivity, a scheduled reminder, reconnection and revocation. Verify receipt in the intended chat, not just server acceptance. Verify the single finished frame and separate proactive size limits. Do not infer private deployment support. Until the intended organization passes, delayed replies and reminders remain unverified and disabled outside the controlled pilot. If either fails, report the limitation and return for a scope decision before release.
+
+## factory · plan · 2026-12-13 14:12
+
+**Behaviour.** Disabled on first run. Subscribe once with TLS and fence reconnects; gate strict native callbacks before any shared runtime. Pair a private user via expiring challenge and explicit Console confirmation, then require a fresh text. Persist receipts with work under the original binding and enable epoch. Use normal owner policies, guarded host actions, protected recent turns, scoped stop/clear. Park approvals and peer waits without blocking unrelated work. Handle reserved Agent Link replies before streams and ordinary waiters, committing one continuation; only its fenced worker can synthesize. Choose a single finished reply or short status plus delayed final. Keep uncertain writes for late acceptance or one informed Console resend, never automatic replay. Reserve scheduled occurrences before execution and save the result and intent before one-time cleanup. Reject stale routes and revoke at the action/write boundary.
+
+**Scope.** V1 native private Go channel, integration, settings and localized Console controls, binding-specific durable state, Agent Link, authorized outbound and scheduler paths, fixtures and pilot notes. Preserve personal WeChat, other channels, non-WeCom jobs and Guard defaults. No enterprise groups, media, V2/V3, deployment or live tenant access.
+
+**Decisions.** Use opaque installation and binding handles plus per-enable fencing; no implicit peer or fallback sender. Use existing private storage, websocket and Go dependencies where possible. Anchor synthetic protocol fixtures to @wecom/aibot-node-sdk 1.0.6. Fail closed on missing identity/freshness or unverified proactive capabilities. Never infer receipt from provider acceptance.
+
+**Checking.** Target T01–T06 and T08–T16 with fake transport, controlled time, restart/commit and revocation races and regression checks. Run repository gofmt, vet, Go tests, Console check and parallel Console tests. Separately require an authorized pilot to verify freshness, permissions, byte limits, inactivity delivery, quotas and actual receipt before release.
+
+## factory · 2026-12-13 14:12
+
+**Round 1 — built for review, not a pass.** Four commits through `4afaf98e`, from `release/hui-v0.3.182` at `d854a819`. Implemented a disabled-by-default managed native connection, private admission and pairing, protected task and delivery state, localized Console controls, guarded work, recent turns, peer continuations, scheduled and scoped outbound paths, tests and pilot notes in `docs/wecom-v1-pilot.md`.
+
+**Decisions and open review points.** Freshness and proactive limits require explicit pilot evidence. Provider errors are terminal pending classification; the reminder path uses saved job text. Check these differences against the approved retry and job-summary contracts. Verify the timing and recovery boundaries, approvals, peer synthesis, revocation, and sender scope against the complete request. Do not infer all 15 scenarios passed from targeted coverage. No live tenant test, manual UI inspection, release or deployment.
+
+**Checks.** Formatting, focused vet, the WeCom race suite, selected Console, bus, Agent Link and migration checks and `nsh check` passed. Corrected the historical pre-role migration fixture for schema 14 and verified it. The required check still fails on Darwin: `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer`. A separate full Go run failed only in the setup-secret fallback and two remote skill installation/review tests. All three and the vet failure reproduced on a separate clean base snapshot. Console browser tests skipped (no Chrome). The parallel Console run had failures including settings-channels-grid and i18n-languages; individual retries were not all verified within this run. Treat the Console suite as unresolved.
+
+**Tooling.** Temporary isolated Go 1.25.5, Node 22.20.0, mise 2026.12.7, nsh 0.8.0 and Rust 1.99.1 for build and tests. No new project dependencies or persistent tool installs.
