@@ -846,6 +846,16 @@ func (n *Node) handleDeliver(c *nodeConn, frame Frame) {
 		reply(StatusRejected, ReasonInvalid)
 		return
 	}
+	// Reserved WeCom replies must never become generic tasks or satisfy a
+	// generic reply waiter, including while the channel runtime is absent.
+	if strings.HasPrefix(msg.Envelope.ReplyTo, "wecom_ask_") {
+		if len(msg.Attachments) != 0 {
+			reply(StatusRejected, ReasonFilesUnsupported)
+			return
+		}
+		reply(StatusUnreachable, "")
+		return
+	}
 	if streamed(msg.Attachments) {
 		n.handleStreamDeliver(c, frame.Attempt, msg, reply)
 		return
