@@ -171,6 +171,16 @@ func TestRemoteSkillInstallMovesTheFetchedFilesIn(t *testing.T) {
 			srv := insightSkillServer(t, "v2")
 			dest := t.TempDir()
 			skillDir := insightInstalledSkill(t, dest)
+			// Updates preserve the existing mode, which depends on the process umask.
+			// A clean install replaces the directory and explicitly sets its mode.
+			before, err := os.Stat(skillDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantMode := before.Mode().Perm()
+			if tc.clean {
+				wantMode = 0o755
+			}
 			review := `{"files":[{"url":"` + srv.URL + `/scripts/run.sh","path":"scripts/run.sh"}],"risks":[]}`
 			if err := installSkillFromURL(context.Background(), nil, insightReviewClient{reply: review}, "test-model",
 				dest, srv.URL+"/SKILL.md", 5*time.Second, 512*1024, false, tc.clean, tc.skipExisting, true); err != nil {
@@ -186,8 +196,11 @@ func TestRemoteSkillInstallMovesTheFetchedFilesIn(t *testing.T) {
 				t.Fatalf("notes.txt kept = %v, want %v", err == nil, tc.wantNotes)
 			}
 			info, err := os.Stat(skillDir)
-			if err != nil || info.Mode().Perm() != 0o755 {
-				t.Fatalf("skill folder mode = %v, %v; want 0755", info.Mode().Perm(), err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != wantMode {
+				t.Fatalf("skill folder mode = %04o, want %04o", got, wantMode)
 			}
 			insightOnlySkillIn(t, dest)
 		})
@@ -224,7 +237,12 @@ func TestRemoteSkillReviewCannotReplaceSkillFile(t *testing.T) {
 	if got := insightReadFile(t, filepath.Join(dest, "insight-skill", "SKILL.md")); !strings.Contains(got, "description: v2") {
 		t.Fatalf("SKILL.md = %q, want the reviewed file", got)
 	}
-	if _, err := os.Stat(filepath.Join(dest, "insight-skill", "skill.md")); err == nil {
-		t.Fatal("a second skill.md was written beside SKILL.md")
+	// Stat("skill.md") also finds SKILL.md on case-insensitive filesystems.
+	entries, err := os.ReadDir(filepath.Join(dest, "insight-skill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "SKILL.md" {
+		t.Fatalf("installed entries = %v, want only SKILL.md", entries)
 	}
 }

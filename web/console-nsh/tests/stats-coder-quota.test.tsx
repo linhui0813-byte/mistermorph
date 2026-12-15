@@ -319,6 +319,8 @@ test("while it reads, a panel half a phone's row wide has a spinner where a full
   const pressed = app.press("id:stats-coders-open");
   await until(() => answer !== null && app.shows("id:stats-coder-codex-reading"));
   expect(app.shows("id:stats-coder-grok-reading")).toBe(true);
+  expect(app.shows("id:stats-coder-grok-usage-tank")).toBe(false);
+  expect(app.shows("id:stats-coder-grok-loading")).toBe(true);
   expect(app.shows("id:stats-coder-codex >> text:Reading…")).toBe(false);
   expect(app.shows("label:Reading…")).toBe(true);
   expect(app.shows("id:stats-coder-claude >> text:Reading…")).toBe(true);
@@ -483,7 +485,7 @@ test("Grok Build is a fourth coder: its plan and its one window, read with the o
   expect(app.shows("id:stats-coder-grok-error")).toBe(false);
 });
 
-test("Grok Build with nothing to read says why in a note, not as an error, and keeps what it had", async () => {
+test("Grok Build with nothing to read shows a note without presenting an old quota", async () => {
   const note = "grok is not signed in: run `grok login` in a terminal, then try again";
   const { app } = await openConsole({
     location: "/e/default/coders",
@@ -503,7 +505,7 @@ test("Grok Build with nothing to read says why in a note, not as an error, and k
   expect(app.shows("id:stats-coder-codex-note")).toBe(false);
   await app.dispose();
 
-  // With a quota saved earlier, the tank stays and the note is under it.
+  // Legacy responses may include the saved quota even when the read had no result.
   const kept = await openConsole({
     location: "/e/default/coders",
     api: {
@@ -515,7 +517,7 @@ test("Grok Build with nothing to read says why in a note, not as an error, and k
     },
   });
   await kept.app.waitFor("id:stats-coder-grok-note");
-  expect(kept.app.shows("id:stats-coder-grok-usage-tank")).toBe(true);
+  expect(kept.app.shows("id:stats-coder-grok-usage-tank")).toBe(false);
   expect(kept.app.texts()).toContain("grok usage limits are managed by your team");
 });
 

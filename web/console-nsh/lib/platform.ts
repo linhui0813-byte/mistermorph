@@ -45,6 +45,8 @@ export interface Boot {
   features: string[];
   /** Whether the browser treats the page as a secure context; absent from older hosts. */
   secureContext?: boolean;
+  /** The desktop host pins the remote Console, independently of the login picker. */
+  managedRemote?: boolean;
 }
 
 let config: Boot = {
@@ -97,7 +99,7 @@ export async function boot(overrides: Partial<Boot> = {}) {
   config = { ...config, ...overrides };
   hostServer = { origin: config.origin, basePath: config.basePath, secureContext: config.secureContext };
   // The desktop app on a remote server the user chose: the Console talks to that one.
-  if (config.runtime === "desktop") {
+  if (config.runtime === "desktop" && !config.managedRemote) {
     const remote = mobileHost.parseServer(config.kv[mobileHost.SERVER_KEY] || "");
     if (remote) config = { ...config, ...serverConfig(remote) };
   }
@@ -168,6 +170,7 @@ export const physicalKeyboard = (): PhysicalKeyboard => (MOBILE ? mobileHost.phy
  */
 export const serverAddress = () => {
   void serverSeq();
+  if (isDesktop() && config.managedRemote) return config.origin;
   return isMobile() || isDesktop() ? (mobileHost.parseServer(config.kv[mobileHost.SERVER_KEY] || "")?.address ?? "") : "";
 };
 
@@ -176,7 +179,7 @@ export const serverAddress = () => {
  * of its own), and the desktop app whose host can open on a remote server (`remoteServer`), which
  * then chooses between its local core and a remote server.
  */
-export const canChooseServer = () => isMobile() || (isDesktop() && hasFeature("remoteServer"));
+export const canChooseServer = () => isMobile() || (isDesktop() && !config.managedRemote && hasFeature("remoteServer"));
 
 /** The desktop app talks to a remote server, not to its own local core. */
 export const onRemoteServer = () => isDesktop() && serverAddress() !== "";

@@ -34,10 +34,10 @@ type darwinKeychainStore struct {
 	err  error
 
 	addGenericPassword    func(uintptr, uint32, *byte, uint32, *byte, uint32, *byte, *uintptr) int32
-	findGenericPassword   func(uintptr, uint32, *byte, uint32, *byte, *uint32, *uintptr, *uintptr) int32
+	findGenericPassword   func(uintptr, uint32, *byte, uint32, *byte, *uint32, **byte, *uintptr) int32
 	modifyItem            func(uintptr, uintptr, uint32, *byte) int32
 	deleteItem            func(uintptr) int32
-	freeContent           func(uintptr, uintptr) int32
+	freeContent           func(uintptr, *byte) int32
 	releaseCoreFoundation func(uintptr)
 }
 
@@ -180,7 +180,7 @@ func (s *darwinKeychainStore) find(id string) ([]byte, uintptr, int32) {
 	service := []byte(osKeyringService)
 	account := []byte(id)
 	var length uint32
-	var data uintptr
+	var data *byte
 	var item uintptr
 	status := s.findGenericPassword(
 		0,
@@ -195,7 +195,7 @@ func (s *darwinKeychainStore) find(id string) ([]byte, uintptr, int32) {
 	if status != errSecSuccess {
 		return nil, item, status
 	}
-	value := append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(data)), int(length))...)
+	value := append([]byte(nil), unsafe.Slice(data, length)...)
 	_ = s.freeContent(0, data)
 	return value, item, status
 }

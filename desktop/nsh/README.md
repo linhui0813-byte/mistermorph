@@ -1,9 +1,9 @@
 # MisterMorph Desktop (GPUI + nsh)
 
-The desktop app as a Rust [GPUI](https://www.gpui.rs) shell that draws the nsh console in
-`web/console-nsh` natively, without a WebView. It replaced the Wails app and keeps its behaviour
-and files: it starts the bundled `morph` backend on a random loopback port, waits for it, and
-stops it on quit.
+The desktop app is a Rust [GPUI](https://www.gpui.rs) shell that draws the nsh console in
+`web/console-nsh` natively. On macOS, plugin canvases such as Factory use a native WKWebView. The GPUI shell
+replaced the Wails app and keeps its behaviour and files: it starts the bundled `morph` backend
+on a random loopback port, waits for it, and stops it on quit.
 
 | File | What |
 | --- | --- |
@@ -85,6 +85,14 @@ and polls `/health` every 350 ms for up to 25 s. When that fails the window show
 error view (Restart, Open Log, Copy Diagnostics, Quit). On Linux the backend gets `SIGTERM` if
 the app dies without quitting (`PR_SET_PDEATHSIG`); on quit it gets `SIGINT`, then `SIGKILL`
 after 4 s.
+
+For a remotely managed Console, write its HTTPS origin into
+`<config dir>/mistermorph/desktop/remote-console-url` or set
+`MISTERMORPH_DESKTOP_REMOTE_CONSOLE`. The native shell connects to that Console
+without starting a local backend. Restart and Quit only affect the desktop
+connection. An HTTP loopback origin is also supported for an existing private tunnel.
+This host-managed setting takes precedence over the login picker, without overwriting
+its saved choice. Without a managed origin the normal server picker is available.
 
 Files, as the Wails app kept them (`<config>` and `<cache>` are the OS's user config and cache
 folders, `~/.config` and `~/.cache` on Linux):

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,10 +51,9 @@ var (
 
 type coderQuotaPayload = coderusage.QuotaPayload
 
-// registerCoderQuotaRoutes serves the local coding CLIs' subscription quotas: GET
-// /stats/coder/quota gives the last ones saved; POST /stats/coder/quota/refresh reads each
-// installed coder's first, at once (Codex's app server, Claude Code's /usage, the Antigravity
-// CLI's /usage, Grok Build's `grok usage --json`).
+// registerCoderQuotaRoutes serves the local coding CLIs' subscription quotas: GET returns saved
+// readings other than Grok, and POST reads installed coders in parallel. A Grok value is
+// shown only when it came from this request, not from a potentially different sign-in.
 func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore func(context.Context) (*llmstats.UsageStore, error), settings agentsettings.Reader, instanceID string) {
 	serve := func(w http.ResponseWriter, r *http.Request, refresh bool) {
 		if !checkAuth(r, authToken) {
@@ -91,7 +92,7 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 			}
 			defer func() { _ = store.Close() }()
 		}
-		var filteredGrok *coderusage.Quota
+		var freshGrok *coderusage.Quota
 		if refresh {
 			var mu sync.Mutex
 			var wg sync.WaitGroup
@@ -108,10 +109,11 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 					mu.Lock()
 					defer mu.Unlock()
 					if err == nil {
-						if backend == coderusage.BackendGrok && payload.GrokMode == coderusage.GrokOnly {
-							filteredGrok = &quota
-						} else {
+						if backend != coderusage.BackendGrok || payload.GrokMode != coderusage.GrokOnly {
 							err = coderusage.StoreQuota(r.Context(), store, quota)
+						}
+						if err == nil && backend == coderusage.BackendGrok {
+							freshGrok = &quota
 						}
 					}
 					switch {
@@ -139,21 +141,15 @@ func registerCoderQuotaRoutes(mux *http.ServeMux, authToken string, openStore fu
 				return
 			}
 		}
-		// Filtered requests never reuse a database row from a different Grok sign-in.
-		switch {
-		case payload.GrokMode == coderusage.GrokOnly:
-			payload.Quotas = nil
-			if filteredGrok != nil {
-				payload.Quotas = []coderusage.Quota{*filteredGrok}
-			}
-		case payload.GrokMode == coderusage.GrokSkip || (!refresh && payload.GrokShare != nil):
-			kept := payload.Quotas[:0]
-			for _, quota := range payload.Quotas {
-				if quota.Backend != coderusage.BackendGrok {
-					kept = append(kept, quota)
-				}
-			}
-			payload.Quotas = kept
+		// Never reuse a database row from a prior or concurrent Grok sign-in.
+		payload.Quotas = slices.DeleteFunc(payload.Quotas, func(q coderusage.Quota) bool {
+			return q.Backend == coderusage.BackendGrok
+		})
+		if freshGrok != nil {
+			payload.Quotas = append(payload.Quotas, *freshGrok)
+			slices.SortFunc(payload.Quotas, func(a, b coderusage.Quota) int {
+				return strings.Compare(a.Backend, b.Backend)
+			})
 		}
 		if payload.Quotas == nil {
 			payload.Quotas = []coderusage.Quota{}

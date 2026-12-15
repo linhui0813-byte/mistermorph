@@ -1,6 +1,9 @@
 package agentdb
 
 import (
+	"context"
+	"database/sql"
+
 	"github.com/quailyquaily/mistermorph/internal/sqlitedb"
 	"github.com/quailyquaily/mistermorph/internal/stateimport"
 )
@@ -21,7 +24,11 @@ func migrations() []sqlitedb.Migration {
 		{Name: "create the models last set per inference provider", SQL: providerModelsSQL},
 		{Name: "create role sets and roles", SQL: roleSetsSQL},
 		{Name: "give the models last set per inference provider their API base", SQL: providerAPIBasesSQL},
-		{Name: "let the route table hold every route purpose", SQL: openRoutePurposesSQL},
+		{Name: "record WeCom job target revisions", SQL: wecomJobTargetsSQL},
+		// The fork shipped WeCom as step 14. Stock v0.3.190 used 14 for routes
+		// instead. Rebuilding the route tables preserves every row in either
+		// case; ensure the missing WeCom table in the same transaction.
+		{Name: "let the route table hold every route purpose", SQL: openRoutePurposesSQL, Apply: ensureWeComTargets},
 	}
 }
 
@@ -434,6 +441,19 @@ CREATE TABLE roles (
 	PRIMARY KEY (set_id, id)
 );
 `
+
+const wecomJobTargetsSQL = `
+CREATE TABLE IF NOT EXISTS job_wecom_targets (
+	job_id TEXT PRIMARY KEY,
+	target TEXT NOT NULL,
+	revision TEXT NOT NULL
+);
+`
+
+func ensureWeComTargets(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, wecomJobTargetsSQL)
+	return err
+}
 
 // openRoutePurposesSQL: llm_routes listed the purposes it took, and the list fell behind the code
 // (privacy was never in it, so saving that route failed; speech would have been the next). The

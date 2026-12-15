@@ -35,7 +35,7 @@ export const NOTIFICATION_OPEN_ACTIVITY = "com.mistermorph.console.NotificationO
 export const NOTIFIER_JOB = "com.mistermorph.console.TaskNotifierJob";
 export const SAVE_ACTIVITY = "com.mistermorph.console.SaveDocumentActivity";
 const CREATE_DOCUMENT = "android.intent.action.CREATE_DOCUMENT";
-export const LABEL = "Morph";
+export const LABEL = process.env.MORPH_ANDROID_LABEL || "Morph";
 const LABEL_ATTRIBUTE = /(\sandroid:label\s*=\s*)("[^"]*"|'[^']*')/;
 const LAUNCHER = "android.intent.category.LAUNCHER";
 // The configuration changes nsh's own activity handles, so a rotation does not restart the question.

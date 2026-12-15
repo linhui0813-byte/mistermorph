@@ -225,12 +225,21 @@ impl Desktop {
 
     /// The app's boot data (`Boot` in platform.ts).
     pub fn boot(&self) -> Value {
+        let origin = self.origin();
+        // A host-pinned endpoint takes priority over a saved login choice.
+        // Hide that choice for this boot only; do not erase the user's store.
+        let mut kv = lock(&self.kv).values().clone();
+        if self.supervisor.managed_remote {
+            kv.remove(REMOTE_SERVER_KEY);
+        }
         json!({
+            "managedRemote": self.supervisor.managed_remote,
             "runtime": "desktop",
-            "origin": self.origin(),
+            "secureContext": origin.starts_with("https://").then_some(true),
+            "origin": origin,
             "basePath": crate::backend::DEFAULT_BASE_PATH,
             "location": lock(&self.app_state).location.clone(),
-            "kv": lock(&self.kv).values().clone(),
+            "kv": kv,
             "session": lock(&self.session).clone(),
             "languages": languages(sys_locale::get_locales()),
             "desktopVersion": crate::update::DESKTOP_VERSION,
@@ -255,6 +264,9 @@ impl Desktop {
     /// The remote console server the Console chose on its login page instead of the local core, as
     /// it saved it; none on the local core.
     pub fn remote_server(&self) -> Option<String> {
+        if self.supervisor.managed_remote {
+            return None;
+        }
         lock(&self.kv).values().get(REMOTE_SERVER_KEY).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
     }
 
@@ -680,7 +692,7 @@ pub fn install(host: &HostChannel, desktop: &Arc<Desktop>) {
             // The saved settings come from the backend, which reads the config wherever it is: a
             // `--config` file, or agent.db, where the file read below can no longer look. Without
             // the backend (not up yet, or refusing), the file and the launch-time value still do.
-            let addr = d.origin().trim_start_matches("http://").to_owned();
+            let addr = d.origin();
             let saved = if addr.is_empty() {
                 None
             } else {
@@ -714,6 +726,9 @@ pub fn install(host: &HostChannel, desktop: &Arc<Desktop>) {
     // app opens again; `false`: it runs already, and the Console only points at it.
     let d = desktop.clone();
     host.handle("morph.desktop.useLocal", move |call| {
+        if d.supervisor.managed_remote {
+            return call.reject("a remote Console is configured by the host".to_owned());
+        }
         if let Err(err) = d.set_value("local", REMOTE_SERVER_KEY, None) {
             d.log.line(&format!("desktop_window forget remote server failed: {err}"));
             return call.reject(err);
@@ -793,9 +808,13 @@ mod tests {
     }
 
     fn test_desktop() -> Arc<Desktop> {
+        desktop_with_origin(None)
+    }
+
+    fn desktop_with_origin(origin: Option<String>) -> Arc<Desktop> {
         let (ui, _rx) = futures::channel::mpsc::unbounded();
         let log = Arc::new(DesktopLog::none());
-        let supervisor = Supervisor::spawn(crate::backend::BackendConfig::new(None), log.clone());
+        let supervisor = Supervisor::spawn(crate::backend::BackendConfig::new(None).with_remote_console(origin), log.clone());
         let proxy = Arc::new(crate::proxy::Launch::new(Vec::new(), None, Arc::new(crate::proxy_secret::MemoryStore::default())));
         Arc::new(Desktop::with_stores(
             log,
@@ -808,6 +827,22 @@ mod tests {
             KvStore::default(),
             AppState::default(),
         ))
+    }
+
+    #[test]
+    fn managed_remote_boot_does_not_follow_or_erase_a_previous_login_choice() {
+        let origin = "https://server.example.org";
+        let desktop = desktop_with_origin(Some(origin.to_owned()));
+        desktop.set_origin(crate::config::console_origin(origin));
+        desktop.set_value("local", REMOTE_SERVER_KEY, Some("https://previous.example.org".to_owned())).unwrap();
+        assert_eq!(desktop.remote_server(), None);
+        let boot = desktop.boot();
+        assert_eq!(boot["origin"], origin);
+        assert_eq!(boot["managedRemote"], true);
+        assert_eq!(boot["secureContext"], true);
+        assert!(boot["kv"].get(REMOTE_SERVER_KEY).is_none());
+        assert!(lock(&desktop.kv).values().contains_key(REMOTE_SERVER_KEY));
+        assert_eq!(crate::config::console_origin("127.0.0.1:9000"), "http://127.0.0.1:9000");
     }
 
     #[test]

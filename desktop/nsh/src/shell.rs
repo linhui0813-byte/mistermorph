@@ -275,7 +275,7 @@ impl Shell {
             }
             Ui::Save { name, bytes, reply } => self.save(name, bytes, reply, cx),
             Ui::BackendReady(addr) => {
-                self.desktop.set_origin(format!("http://{addr}"));
+                self.desktop.set_origin(crate::config::console_origin(&addr));
                 self.open_console(window, cx);
             }
             // Only from the start: no local core, the Console talks to the remote server it saved.
