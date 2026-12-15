@@ -95,10 +95,10 @@ func TestManagedPrivateRuntimePairAnswerHistoryAndRevoke(t *testing.T) {
 	})
 	other := owner
 	other.User = "outsider"
-	if r.Confirm(ctx, other) == nil {
+	if r.Confirm(ctx, other, false) == nil {
 		t.Fatal("confirmed a different candidate")
 	}
-	if err := r.Confirm(ctx, owner); err != nil {
+	if err := r.Confirm(ctx, owner, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFreshSecond := func() {

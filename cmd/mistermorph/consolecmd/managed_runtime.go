@@ -271,7 +271,7 @@ func (s *managedRuntimeSupervisor) applyPrepared(prepared *managedRuntimePrepare
 	s.mu.Lock()
 	s.configReader = prepared.reader
 	s.kinds = append([]string(nil), prepared.kinds...)
-	s.wecom = prepareWeCom(prepared.reader, slices.Contains(prepared.kinds, "wecom"), s.agentLink)
+	s.wecom = prepareWeComBridge(prepared.reader, slices.Contains(prepared.kinds, "wecom"), s.agentLink, localRuntime.weComBridge(prepared.reader))
 	children := append([]managedPreparedRuntime(nil), prepared.children...)
 	if channel := s.wecom; channel != nil {
 		if localRuntime != nil {

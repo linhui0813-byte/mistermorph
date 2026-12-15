@@ -9,7 +9,7 @@ import (
 )
 
 func (r *Runtime) Owners() []string {
-	if !r.config.Heartbeat || r.proactiveLimit() == 0 {
+	if r.ConfirmedOwner() || !r.config.Heartbeat || r.proactiveLimit() == 0 {
 		return nil
 	}
 	var owners []string
@@ -49,7 +49,7 @@ func (r *Runtime) captureSend(ctx context.Context, source, operation, target str
 	r.mu.Lock()
 	lifetime := r.lifetime
 	r.mu.Unlock()
-	if lifetime == nil || lifetime.Err() != nil || r.proactiveLimit() == 0 || !identifier(operation) {
+	if r.ConfirmedOwner() || lifetime == nil || lifetime.Err() != nil || r.proactiveLimit() == 0 || !identifier(operation) {
 		return nil, errScope
 	}
 	var scope authorization

@@ -78,8 +78,8 @@ func (p *challenge) observe(now time.Time, generation string, c callback) {
 	}
 }
 
-func (p *challenge) confirm(now time.Time, expected candidate, generation string, freshnessVerified bool) (candidate, error) {
-	if !freshnessVerified || p.candidate == nil || !now.Before(p.expires) ||
+func (p *challenge) confirm(now time.Time, expected candidate, generation string, pairingAllowed bool) (candidate, error) {
+	if !pairingAllowed || p.candidate == nil || !now.Before(p.expires) ||
 		generation == "" || generation != expected.Generation || *p.candidate != expected {
 		return candidate{}, errPairing
 	}

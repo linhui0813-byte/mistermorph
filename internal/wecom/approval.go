@@ -18,11 +18,13 @@ type pendingApproval struct {
 
 type approvalStore struct {
 	store                      *store
+	runtime                    *Runtime
+	request                    Request
 	task, conversation, prompt string
 }
 
 func (r *Runtime) Approvals(request Request) guard.ApprovalStore {
-	return approvalStore{store: r.store, task: request.ID, conversation: request.Conversation, prompt: request.Text}
+	return approvalStore{store: r.store, runtime: r, request: request, task: request.ID, conversation: request.Conversation, prompt: request.Text}
 }
 
 func (a approvalStore) Create(ctx context.Context, rec guard.ApprovalRecord) (string, error) {
@@ -31,6 +33,10 @@ func (a approvalStore) Create(ctx context.Context, rec guard.ApprovalRecord) (st
 		t, ok := state.Tasks[a.task]
 		if !ok || t.State != "running" || !state.authorized(t.Scope) || rec.ActionHash == "" ||
 			a.conversation != state.conversation(t) || len(rec.ResumeState) > 2<<20 {
+			return errScope
+		}
+		owner := a.runtime != nil && a.runtime.ConfirmedOwner()
+		if owner && (!a.runtime.DelayedDeliveryAvailable() || !a.runtime.ownerRequest(state, t, a.request) || rec.ToolName != "bash" || rec.Status != guard.ApprovalPending || strings.TrimSpace(rec.ActionSummaryRedacted) == "" || !time.Now().Before(rec.ExpiresAt)) {
 			return errScope
 		}
 		if state.Approvals == nil {
@@ -43,7 +49,9 @@ func (a approvalStore) Create(ctx context.Context, rec guard.ApprovalRecord) (st
 		t.Approval = id
 		t.State = "approval_wait"
 		state.Tasks[t.ID] = t
-		if !t.Delayed {
+		if !t.Delayed && owner {
+			state.Deliveries[t.ID+":approval"] = delivery{Scope: t.Scope, Final: randomToken(), Content: "Review the exact command in Morph → Settings → Channels → WeCom. Approve or deny it there.", State: "pending", Request: t.Request, Generation: t.Generation, Expires: t.Created.Add(ackBudget), SendBy: t.Created.Add(ackBudget), Notice: true}
+		} else if !t.Delayed {
 			state.Deliveries[t.ID+":approval"] = delivery{
 				Scope: t.Scope, Final: randomToken(), Content: "Approval required for " + rec.ToolName + ". Review the action in Console.\n\n/approve " + id + "\n/deny " + id,
 				State: "pending", Request: t.Request, Generation: t.Generation,
@@ -109,6 +117,9 @@ func (a approvalStore) ConsumeApproved(ctx context.Context, id string) (guard.Ap
 			p.Record.Status != guard.ApprovalApproved || p.Record.ConsumedAt != nil || !now.Before(p.Record.ExpiresAt) {
 			return errScope
 		}
+		if a.runtime != nil && a.runtime.ConfirmedOwner() && (p.ConsoleActor == "" || !a.runtime.ownerRequest(state, t, a.request)) {
+			return errScope
+		}
 		result = p.Record
 		p.Record.ConsumedAt = &now
 		p.Record.ResumeState, p.Record.FinishedState = nil, nil
@@ -154,6 +165,12 @@ func (r *Runtime) Decide(ctx context.Context, id string, approved bool, actor st
 		status = guard.ApprovalApproved
 	}
 	return r.store.update(ctx, func(state *installationState) error {
+		if approved && r.ConfirmedOwner() {
+			_, t, ok := state.matchApproval(id)
+			if !ok || !r.ownerLive(t) {
+				return errScope
+			}
+		}
 		return state.decideApproval(id, status, actor, time.Now())
 	}, nil)
 }

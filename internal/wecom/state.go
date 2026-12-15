@@ -20,6 +20,8 @@ var (
 )
 
 type binding struct {
+	direct                          *consoleConsent // authenticated with the memory seal, never serialized in the pairing
+	memoryConsent                   string          // transient, never change the strict pairing format
 	Handle, Bot, User, Organization string
 	Activated                       time.Time
 	Eligible                        bool
@@ -127,6 +129,7 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		s.readMemoryConsent(&state)
 		if err := change(&state); err != nil {
 			if errors.Is(err, errNoChange) {
 				return nil
@@ -153,6 +156,12 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 // operation. A crash between state replacement and fence promotion still
 // permits recovery of exactly the prepared revision.
 func (s *store) commit(state installationState) error {
+	sharing := state.Enabled && state.Binding != nil && state.Binding.memoryConsent != ""
+	if !sharing {
+		if err := s.removeMemoryConsent(); err != nil {
+			return err
+		}
+	}
 	next := randomToken()
 	if err := fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{
 		Current: state.Revision, Pending: next,
@@ -163,7 +172,13 @@ func (s *store) commit(state installationState) error {
 	if err := s.save(s.path, state); err != nil {
 		return err
 	}
-	return fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{Current: next}, fsstore.FileOptions{})
+	if err := fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{Current: next}, fsstore.FileOptions{}); err != nil {
+		return err
+	}
+	if sharing {
+		return s.writeMemoryConsent(&state)
+	}
+	return nil
 }
 
 func (state *installationState) authorized(scope authorization) bool {
@@ -179,6 +194,9 @@ func (s *store) setEnabled(ctx context.Context, enabled, unpair bool) error {
 			clear(state.Deliveries)
 			state.purgeAsks("")
 			clear(state.Approvals)
+		}
+		if !enabled && state.Binding != nil {
+			state.Binding.memoryConsent = ""
 		}
 		if unpair {
 			state.Binding = nil
@@ -199,30 +217,64 @@ func (s *store) bind(ctx context.Context, owner candidate, now time.Time) error 
 	}, nil)
 }
 
+func (state *installationState) ownerScope(c callback) (authorization, error) {
+	b := state.Binding
+	organization := ""
+	if c.From.Organization != nil {
+		organization = *c.From.Organization
+	}
+	if !state.Enabled || b == nil || b.Bot != c.Bot || b.User != c.From.User || b.Organization != organization {
+		return authorization{}, errScope
+	}
+	return authorization{Binding: b.Handle, Epoch: state.Epoch}, nil
+}
+
+func messageReceipt(key string, c callback) string { return fingerprint(key, c.Bot+"\x00"+c.MessageID) }
+
+// Keep the original bot-scoped receipt namespace across restarts, re-pairing
+// and policy changes. The caller commits the receipt with the resulting work.
+func (state *installationState) reserveMessage(c callback, now time.Time) error {
+	for id, expiry := range state.Receipts {
+		if !now.Before(expiry) {
+			delete(state.Receipts, id)
+		}
+	}
+	receipt := messageReceipt(state.Key, c)
+	if _, exists := state.Receipts[receipt]; exists {
+		return errNoChange
+	}
+	state.Receipts[receipt] = now.Add(7 * 24 * time.Hour)
+	return nil
+}
+
+func (state *installationState) enqueueText(scope authorization, request, generation, text string, now time.Time) (task, error) {
+	return state.enqueueRequest(scope, request, generation, text, now, true)
+}
+
+func (state *installationState) enqueueRequest(scope authorization, request, generation, text string, now time.Time, history bool) (task, error) {
+	if len(state.Tasks) >= 1024 {
+		return task{}, errState
+	}
+	t := task{Scope: scope, ID: "wcom-" + randomToken(), Request: request, Generation: generation,
+		Text: text, State: "pending", Created: now}
+	state.Tasks[t.ID] = t
+	if history {
+		state.addTurn(Turn{ID: t.ID, Role: "user", Text: text, At: now})
+	}
+	return t, nil
+}
+
 func (s *store) admit(ctx context.Context, c callback, generation string, now, verifiedCreated time.Time, approvalEnabled ...bool) (task, error) {
 	var result task
 	err := s.update(ctx, func(state *installationState) error {
-		b := state.Binding
-		organization := ""
-		if c.From.Organization != nil {
-			organization = *c.From.Organization
-		}
-		if !state.Enabled || b == nil || b.Bot != c.Bot || b.User != c.From.User || b.Organization != organization ||
-			generation == "" || !verifiedCreated.After(b.Activated) || verifiedCreated.After(now) ||
+		scope, err := state.ownerScope(c)
+		if err != nil || generation == "" || !verifiedCreated.After(state.Binding.Activated) || verifiedCreated.After(now) ||
 			now.Sub(verifiedCreated) > 5*time.Minute {
 			return errScope
 		}
-		for id, expiry := range state.Receipts {
-			if !now.Before(expiry) {
-				delete(state.Receipts, id)
-			}
+		if err := state.reserveMessage(c, now); err != nil {
+			return err
 		}
-		receipt := fingerprint(state.Key, c.Bot+"\x00"+c.MessageID)
-		if _, exists := state.Receipts[receipt]; exists {
-			return errNoChange
-		}
-		state.Receipts[receipt] = now.Add(7 * 24 * time.Hour)
-		scope := authorization{Binding: b.Handle, Epoch: state.Epoch}
 		if c.Type != "text" {
 			state.Deliveries[randomToken()] = delivery{
 				Scope: scope, Final: randomToken(), Content: "Only plain text is supported.",
@@ -254,18 +306,11 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 		if strings.HasPrefix(strings.TrimSpace(c.Text.Content), "/") {
 			return nil
 		}
-		result = task{
-			Scope: authorization{Binding: b.Handle, Epoch: state.Epoch},
-			ID:    "wcom-" + randomToken(), Request: c.RequestID, Generation: generation,
-			Text: c.Text.Content, State: "pending", Created: now,
+		result, err = state.enqueueText(scope, c.RequestID, generation, c.Text.Content, now)
+		if err != nil {
+			return err
 		}
-		if len(state.Tasks) >= 1024 {
-			return errState
-		}
-		b.Eligible = true
-		state.Tasks[result.ID] = result
-		state.addTurn(Turn{ID: result.ID, Role: "user", Text: result.Text, At: now})
-
+		state.Binding.Eligible = true
 		return nil
 	}, nil)
 	if err != nil {

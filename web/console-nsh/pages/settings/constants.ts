@@ -9,6 +9,7 @@ import lineLogo from "../../assets/images/channels/line.svg";
 import mixinLogo from "../../assets/images/channels/mixin.svg";
 import slackLogo from "../../assets/images/channels/slack.svg";
 import telegramLogo from "../../assets/images/channels/telegram.svg";
+import wecomLogo from "../../assets/images/channels/wecom.svg";
 import wechatLogo from "../../assets/images/channels/wechat.svg";
 import whatsappLogo from "../../assets/images/channels/whatsapp.svg";
 import xLogo from "../../assets/images/channels/x.svg";
@@ -19,6 +20,7 @@ export const CHANNEL_LOGOS: Record<string, ImageAsset> = {
   lark: larkLogo,
   discord: discordLogo,
   mixin: mixinLogo,
+  wecom: wecomLogo,
   wechat: wechatLogo,
   whatsapp: whatsappLogo,
   bluesky: blueskyLogo,

@@ -128,6 +128,11 @@ func privateCallback(f frame, bot string) (callback, error) {
 	if json.Unmarshal(f.Body, &fields) != nil || bytes.Equal(fields["chatid"], []byte("null")) {
 		return callback{}, errFrame
 	}
+	// Only an omitted or null time is undated. An explicit invalid time
+	// must not silently acquire the meaning of an omitted field.
+	if stamp := fields["create_time"]; stamp != nil && !bytes.Equal(stamp, []byte("null")) && c.Created <= 0 {
+		return callback{}, errFrame
+	}
 	var sender map[string]json.RawMessage
 	if json.Unmarshal(fields["from"], &sender) != nil || bytes.Equal(sender["corpid"], []byte("null")) {
 		return callback{}, errFrame

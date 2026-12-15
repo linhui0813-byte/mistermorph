@@ -44,6 +44,10 @@ func (r *Runtime) PeerNames() []string {
 	}
 	var names []string
 	for name, instance := range r.peer.Allowed {
+		// Match the exact-address requirement in PeerQuestion.
+		if r.ConfirmedOwner() && (!identifier(name) || r.peer.Node.InstanceID() == "") {
+			continue
+		}
 		if name != "" && agentlink.ValidInstanceID(instance) && instance != r.peer.Node.InstanceID() {
 			names = append(names, name)
 		}
@@ -61,6 +65,12 @@ func (r *Runtime) Consult(ctx context.Context, request Request, name, question, 
 		len(question) > peerTextLimit || len(findings) > peerTextLimit || !utf8.ValidString(question+findings) {
 		return errScope
 	}
+	if r.ConfirmedOwner() {
+		exact, err := r.PeerQuestion(request, name, question)
+		if err != nil || exact != question {
+			return errScope
+		}
+	}
 	session, err := uuid.NewV7()
 	if err != nil {
 		return err
@@ -69,6 +79,9 @@ func (r *Runtime) Consult(ctx context.Context, request Request, name, question, 
 	err = r.store.update(ctx, func(state *installationState) error {
 		t, ok := state.Tasks[request.ID]
 		if !ok || t.State != "running" || !state.authorized(t.Scope) || !state.Binding.Eligible {
+			return errScope
+		}
+		if r.ConfirmedOwner() && !r.ownerRequest(state, t, request) {
 			return errScope
 		}
 		deadline := t.Created.Add(45 * time.Minute)
@@ -114,6 +127,9 @@ func (r *Runtime) dispatchPeer(message agentlink.Message, send func() bool) bool
 	started := false
 	_ = r.store.access(context.Background(), func(state *installationState) error {
 		ask, ok := state.Asks[message.MessageID]
+		if r.ConfirmedOwner() && !r.ownerLive(state.Tasks[ask.Task]) {
+			return errScope
+		}
 		if !ok || ask.State != "open" || !state.authorized(ask.Scope) ||
 			state.Tasks[ask.Task].State != "peer_wait" || message.To != ask.Peer || message.From != ask.Local ||
 			message.Envelope.MessageID != message.MessageID || message.Envelope.Text != ask.Question ||
@@ -174,7 +190,7 @@ func (r *Runtime) advancePeer(ctx context.Context, now time.Time) {
 		changed := false
 		for id, ask := range state.Asks {
 			t, ok := state.Tasks[ask.Task]
-			if !ok || t.State != "peer_wait" || !state.authorized(ask.Scope) || !now.Before(t.Created.Add(time.Hour)) {
+			if !ok || (r.ConfirmedOwner() && !r.ownerLive(t)) || t.State != "peer_wait" || !state.authorized(ask.Scope) || !now.Before(t.Created.Add(time.Hour)) {
 				if ask.Prompt != "" || ask.Answer != "" || ask.Question != "" || ask.Findings != "" {
 					ask.Prompt, ask.Answer, ask.Question, ask.Findings = "", "", "", ""
 					ask.State = "closed"
@@ -229,7 +245,7 @@ func (r *Runtime) finishPeer(ctx context.Context, id string, ask peerAsk, cancel
 	}()
 	if err := r.store.view(ctx, func(state *installationState) error {
 		current := state.Asks[id]
-		if !state.authorized(ask.Scope) || state.Tasks[ask.Task].State != "peer_wait" || current.Lease != ask.Lease {
+		if (r.ConfirmedOwner() && !r.ownerLive(state.Tasks[ask.Task])) || !state.authorized(ask.Scope) || state.Tasks[ask.Task].State != "peer_wait" || current.Lease != ask.Lease {
 			return errScope
 		}
 		return nil
@@ -260,7 +276,7 @@ func (r *Runtime) finishPeer(ctx context.Context, id string, ask peerAsk, cancel
 		t, ok := state.Tasks[ask.Task]
 		now := time.Now()
 		if !ok || current.State != "synthesizing" || current.Lease != ask.Lease ||
-			t.State != "peer_wait" || !state.authorized(ask.Scope) || !now.Before(t.Created.Add(time.Hour)) {
+			(r.ConfirmedOwner() && !r.ownerLive(t)) || t.State != "peer_wait" || !state.authorized(ask.Scope) || !now.Before(t.Created.Add(time.Hour)) {
 			return errScope
 		}
 		parts, planErr := planParts(taskLabel(ask.Task), answer, r.proactiveLimit())

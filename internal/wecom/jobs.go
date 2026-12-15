@@ -28,7 +28,7 @@ func (r *Runtime) SetJobOptions(options JobOptions) {
 }
 
 func (r *Runtime) SelectJob(ctx context.Context, id, expectedTarget string) error {
-	if r.jobs.Store == nil || r.proactiveLimit() == 0 || id == "" {
+	if r.ConfirmedOwner() || r.jobs.Store == nil || r.proactiveLimit() == 0 || id == "" {
 		return errScope
 	}
 	var target string
@@ -47,7 +47,7 @@ func (r *Runtime) SelectJob(ctx context.Context, id, expectedTarget string) erro
 }
 
 func (r *Runtime) RunJob(ctx context.Context, due cron.DueTask) error {
-	if r.jobs.Store == nil || r.jobs.Answer == nil || r.proactiveLimit() == 0 ||
+	if r.ConfirmedOwner() || r.jobs.Store == nil || r.jobs.Answer == nil || r.proactiveLimit() == 0 ||
 		(due.Cause.Kind != cron.CauseSchedule && due.Cause.Kind != "" && due.Cause.Kind != cron.CauseManual) {
 		return errScope
 	}

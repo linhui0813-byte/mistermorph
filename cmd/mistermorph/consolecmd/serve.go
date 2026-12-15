@@ -151,6 +151,9 @@ type server struct {
 	webSockets      consoleWebSocketHandlers
 	secretStore     secref.OSStore
 	settingsWriteMu sync.Mutex
+	// Protected by settingsWriteMu. A login restart must not reuse the last
+	// good config between a policy change and a successful full reload.
+	wecomPolicyPending bool
 	// staticETags caches the ETags of embedded Console files (static_assets.go).
 	staticETags sync.Map
 	// stopServing ends serve as SIGTERM would; set while serve runs.
@@ -800,9 +803,18 @@ func (s *server) reloadRuntimeConfig() error {
 	if s == nil {
 		return nil
 	}
+	// Do not publish a snapshot read before a concurrent security settings save.
+	s.settingsWriteMu.Lock()
+	defer s.settingsWriteMu.Unlock()
 	reader, err := loadConsoleRuntimeConfig(s.cfg.configPath, s.cfg.runtimeOverrides)
 	if err != nil {
+		s.suspendWeComOwner()
 		return err
+	}
+	// Also fence file edits and resolved secret changes *before* preparing
+	// other runtimes. Any of those preparations can fail.
+	if !consoleBridgeAllowed(reader) {
+		s.suspendWeComOwner()
 	}
 	var preparedLocal *consoleLocalRuntimeGeneration
 	if s.localRuntime != nil {
@@ -834,6 +846,7 @@ func (s *server) reloadRuntimeConfig() error {
 		if err := s.managed.ApplyPrepared(preparedManaged); err != nil {
 			return err
 		}
+		s.wecomPolicyPending = false
 	}
 	return nil
 }
