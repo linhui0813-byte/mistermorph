@@ -46,3 +46,9 @@ notes:
 **Ship blocked.** The reviewed head `bff86341` merged cleanly into `release/hui-v0.3.182` at `d22f2e04`. The affected `tests/plugin-canvas.test.tsx` suite passed 19/20. The existing “the plugins loaded in a topic are kept with it” edge-drag check failed repeatedly: “the test did not end in 30 s”. It also failed in isolation on the unchanged base (35.7 s). The drag test is identical on both trees; no unrelated fix or weakened assertion was added. The broader Console run timed out during retries, with additional failures outside the changed files.
 
 The three new Factory tests, browser canvas check, `nsh check`, affected Go packages, formatting, `go vet ./...` and `go test ./...` passed (179 packages with tests). Temporary mise 2026.12.7, Go 1.25.5, Rust wasm target and nsh web component were used. No live dropdown check. Rolled back the local merge. No release push, tag or deployment. FT272 stays in `ready/` pending a passing canvas run.
+
+## factory · 2026-12-17 02:09
+
+**Ship retry blocked.** Reviewed head `bff86341` merged cleanly on `release/hui-v0.3.182` at `d22f2e04`. Of 248 headless test files, 13 failed after retries. Plugin-canvas passed 19/20; the existing edge drag took 39.6 s on retry (30 s limit). Its test body matches the base byte for byte and failed there in the preceding run. No changes to code, assertions or timeout. Other failing headless files: chat-composer-field, chat-file-paste, chat-markdown-tables, chat-quiet-runs, chat-topic-touch-drag, dialog-sheet, font-size, mobile-bottom-nav, mobile-nav-morph, mobile-popup, scroll-memory and settings-plugins. These were not all isolated on base.
+
+The three new Factory tests, Chrome canvas test, `nsh check`, gofmt, vet and all 179 Go packages with tests passed. No live dropdown check. Temporary mise 2026.12.7, Go 1.25.5 and Rust wasm target only. Local merge rolled back; no tag, release push or deployment. Still in `ready/`; final cleanup not applicable.
