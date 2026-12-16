@@ -1,6 +1,6 @@
 ---
 branch: factory/FT271-wecom-responsive-follow-ups
-round: 1
+round: 2
 ---
 # Keep private WeCom chat responsive during long tasks
 
@@ -44,3 +44,11 @@ fix:
 notes:
 - [P2] internal/wecom/runtime.go:303: stopping a side task deletes the task but leaves its user turn, so the next privileged request includes that question in History.
 - gofmt, go vet, and the WeCom tests passed. The patch applies to custom/hui-mac-mini at 5de10b8c. Live tenant stream lifetime was not checked.
+
+## factory · 2026-12-16 23:22
+
+Round 2: `8675f468575d3edb61b1f9bb034b46901a6b56f4` on the existing item branch. Fixed the lost final on the release path and in the separate integration patch for `custom/hui-mac-mini` at `5de10b8c`. A writer with one response per request now reserves it for the finished answer. The production socket permits only a matching passive stream to continue, with an optional decision notice and one final. Updates wait for an acknowledgment without blocking other callbacks; after a one-second wait only the final can proceed. A rejected update or uncertain write closes that request. Ambiguous acknowledgments cannot mark a streamed final as accepted. No proactive access is added. Side turns are marked independently of task lifetime to isolate later privileged history.
+
+Added strict single-write and simulated socket regressions, including concurrent follow-ups, approval waits, deferred finals, lost or duplicate acknowledgments, revocation and stopped side history. Formatting, `go vet ./...` and `go test ./...` passed (179 packages with tests) after rerunning with loopback available and isolated homes per test binary. Release WeCom race tests passed. The patch applied cleanly to a new export of `5de10b8c`; the patched WeCom race suite and focused Console race tests passed. Temporary `go-bin==1.25.5` via pip only; no persistent installs.
+
+For independent review: check both one-shot and stream paths, especially the lost-ACK fallback and final attribution. Live tenant stream duration and final visibility after a long wait still need a controlled test. The five-second release passive cutoff is unchanged. No live messages, changes to the custom branch, deployment or release.
