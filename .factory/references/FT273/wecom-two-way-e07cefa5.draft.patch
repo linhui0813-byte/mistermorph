@@ -1,0 +1,740 @@
+diff --git a/cmd/mistermorph/consolecmd/wecom.go b/cmd/mistermorph/consolecmd/wecom.go
+index f31d817..83e233b 100644
+--- a/cmd/mistermorph/consolecmd/wecom.go
++++ b/cmd/mistermorph/consolecmd/wecom.go
+@@ -66,6 +66,9 @@ func prepareWeComBridge(reader *viper.Viper, enabled bool, node *agentlink.Node,
+ 	if config.HandsFree {
+ 		if consoleBridgeAllowed(reader) {
+ 			config.Console = bridge
++			if bridge != nil {
++				config.Factory = weComFactoryFeed(reader, paths.StateDir)
++			}
+ 		}
+ 		config.MemoryAvailable = reader.GetBool("memories.enabled") && weComMacSupported
+ 		config.PrivateReplyTimeout = privateReplyTimeout(reader.GetDuration("llm.request_timeout"), config.WebShortcuts)
+@@ -633,6 +636,7 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
+ 		Operation         string          `json:"operation"`
+ 		Candidate         wecom.Candidate `json:"candidate"`
+ 		AcceptUndatedChat bool            `json:"accept_undated_chat"`
++		FactoryRevision   string          `json:"factory_revision"`
+ 		ConsoleRevision   string          `json:"console_revision"`
+ 		MemoryRevision    string          `json:"memory_revision"`
+ 		AcceptWeb         bool            `json:"accept_web_shortcuts"`
+@@ -649,6 +653,8 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
+ 	// A client disclosing only session access cannot enable persistent access.
+ 	case "enable_persistent_console", "disable_console":
+ 		err = runtime.SetConsole(r.Context(), input.ConsoleRevision, input.Action == "enable_persistent_console")
++	case "enable_factory_alerts", "disable_factory_alerts":
++		err = runtime.SetFactoryAlerts(r.Context(), input.FactoryRevision, input.Action == "enable_factory_alerts")
+ 	case "enable_memory", "disable_memory":
+ 		err = runtime.SetMemory(r.Context(), input.MemoryRevision, input.Action == "enable_memory")
+ 	case "pair":
+diff --git a/cmd/mistermorph/consolecmd/wecom_factory_alerts.go b/cmd/mistermorph/consolecmd/wecom_factory_alerts.go
+new file mode 100644
+index 0000000..aa115d3
+--- /dev/null
++++ b/cmd/mistermorph/consolecmd/wecom_factory_alerts.go
+@@ -0,0 +1,122 @@
++package consolecmd
++
++import (
++	"context"
++	"database/sql"
++	"encoding/json"
++	"errors"
++	"net/url"
++	"os"
++	"path/filepath"
++	"regexp"
++	"sort"
++	"strings"
++
++	"github.com/quailyquaily/mistermorph/internal/wecom"
++	"github.com/spf13/viper"
++	_ "modernc.org/sqlite"
++)
++
++const factoryRepo = "linhui0813-byte/mistermorph"
++
++var (
++	errFactoryFeed = errors.New("private Factory queue unavailable")
++	factoryItem = regexp.MustCompile(`^FT[0-9]{1,10}$`)
++	factorySlug = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,180}$`)
++	factoryRun = regexp.MustCompile(`^(started|restarted|finished|failed|interrupted|stopped|cancelled|canceled|activity resumed|no longer running|waiting for input|blocked|failure reported|handed off|lock went stale; result unknown)( \(FT[0-9]{1,8}(, FT[0-9]{1,8}){0,5}\))?$`)
++	factoryChange = regexp.MustCompile(`^(edited|renamed|removed|added to (Backlog|New|Review|Ready|Done|Stop)|(Backlog|New|Review|Ready|Done|Stop) to (Backlog|New|Review|Ready|Done|Stop))(, (tests failed|review passed|review requested fixes|question raised|plan updated|failure reported|blocked or awaiting input))?$`)
++)
++
++// Do not send the free-text summary or arbitrary fields supplied by the board.
++// Use identifiers and a closed vocabulary. Never feed the queue to a model.
++func factoryMessage(raw string) (string, error) {
++	var rows map[string]struct {
++		Changes []string `json:"changes"`
++		Action string `json:"action"`
++	}
++	if len(raw) > 65536 || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) == 0 {
++		return "", errFactoryFeed
++	}
++	var keys, parts, actions []string
++	for k := range rows { keys = append(keys, k) }
++	sort.Strings(keys)
++	for _, k := range keys {
++		row := rows[k]
++		name, grammar := k, factoryChange
++		if k == "Build" || k == "Review" || k == "Ship" {
++			grammar = factoryRun
++		} else if !factoryItem.MatchString(k) {
++			if !factorySlug.MatchString(k) { return "", errFactoryFeed }
++			name = "Unnumbered item"
++		}
++		if len(row.Changes) == 0 { return "", errFactoryFeed }
++		for _, change := range row.Changes {
++			if !grammar.MatchString(change) { return "", errFactoryFeed }
++		}
++		parts = append(parts, name+": "+strings.Join(row.Changes, "; ")+".")
++		switch row.Action {
++		case "":
++		case "Check before shipping.", "Your input is needed.", "Check why it was parked.", "Check the failure.", "Check the run.":
++			actions = append(actions, name+": "+row.Action)
++		default:
++			return "", errFactoryFeed
++		}
++	}
++	if len(actions) == 0 { actions = append(actions, "No action needed.") }
++	return "MisterMorph Factory: "+strings.Join(parts, " ")+" "+strings.Join(actions, " "), nil
++}
++
++func factoryRead(ctx context.Context, root string, after int64) (int64, string, error) {
++	path := filepath.Join(root, "factory-alerts", "monitor.sqlite")
++	for _, p := range []string{filepath.Dir(path), path} {
++		st, err := os.Lstat(p)
++		if err != nil || st.Mode().Perm()&0077 != 0 || (p == path && !st.Mode().IsRegular()) || (p != path && !st.IsDir()) {
++			return 0, "", errFactoryFeed
++		}
++	}
++	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=trusted_schema(0)&_pragma=busy_timeout(250)"}
++	db, err := sql.Open("sqlite", u.String())
++	if err != nil { return 0, "", errFactoryFeed }
++	defer db.Close()
++	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
++	if err != nil { return 0, "", errFactoryFeed }
++	defer tx.Rollback()
++	var good, high int64
++	if tx.QueryRowContext(ctx, `SELECT count(*)=1 AND min(repo)=? AND min(branch)='factory_board' AND min(schema_version)=1 FROM source`,factoryRepo).Scan(&good) != nil || good != 1 ||
++		tx.QueryRowContext(ctx, `SELECT coalesce(max(rowid),0) FROM pending`).Scan(&high) != nil || high < after {
++		return 0, "", errFactoryFeed
++	}
++	if after < 0 || high == after { return high, "", nil }
++	var row int64
++	var raw string
++	if tx.QueryRowContext(ctx, `SELECT rowid,details FROM pending WHERE rowid>? ORDER BY rowid LIMIT 1`,after).Scan(&row,&raw) != nil || row != after+1 {
++		return 0, "", errFactoryFeed
++	}
++	msg, err := factoryMessage(raw)
++	return row, msg, err
++}
++
++func weComFactoryFeed(v *viper.Viper, root string) *wecom.FactoryFeed {
++	// This operator attestation is NOT permission to post: a separate signed
++	// Console choice for the current pairing is required as well.
++	limit := v.GetInt("wecom.verified_proactive_limit")
++	if !consoleBridgeAllowed(v) || !filepath.IsAbs(root) || limit < 256 || limit > 20480 {
++		return nil
++	}
++	return &wecom.FactoryFeed{
++		VerifiedBytes: limit,
++		HighWater: func(ctx context.Context) (int64, error) {
++			row, _, err := factoryRead(ctx, root, -1)
++			return row, err
++		},
++		Next: func(ctx context.Context, after int64) (int64, string, error) {
++			row, msg, err := factoryRead(ctx, root, after)
++			if err != nil || row <= after || !consoleBridgeAllowed(v) { return after, "", errFactoryFeed }
++			g, err := newWeComGuard(v, nil)
++			if err != nil || g == nil || !g.Enabled() || !usableContext(g, msg) || savedRecord.MatchString(msg) { return after,"",errFactoryFeed }
++			checked, err := checkWeComOutput(ctx,g,msg)
++			if err != nil || checked != msg { return after,"",errFactoryFeed }
++			return row, checked, nil
++		},
++	}
++}
+diff --git a/cmd/mistermorph/consolecmd/wecom_factory_alerts_test.go b/cmd/mistermorph/consolecmd/wecom_factory_alerts_test.go
+new file mode 100644
+index 0000000..9a1e066
+--- /dev/null
++++ b/cmd/mistermorph/consolecmd/wecom_factory_alerts_test.go
+@@ -0,0 +1,14 @@
++package consolecmd
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestFactoryVocabOnly(t *testing.T) {
++	msg, err := factoryMessage(`{"FT1":{"changes":["New to Review, tests failed"],"title":"untrusted text", "action":""}}`)
++	if err != nil || !strings.Contains(msg, "FT1") || !strings.Contains(msg, "tests failed") || strings.Contains(msg, "untrusted") { t.Fatal("event filter") }
++	for _, raw := range []string{`{}`, `{"Review":{"changes":["send to @other"]}}`, `{"FT2":{"changes":["edited"],"action":"external URL"}}`, `{"@all":{"changes":["removed"]}}`} {
++		if _, err := factoryMessage(raw); err == nil { t.Fatal("untrusted text allowed") }
++	}
++}
+diff --git a/internal/wecom/console.go b/internal/wecom/console.go
+index b4c30b4..a3b9ced 100644
+--- a/internal/wecom/console.go
++++ b/internal/wecom/console.go
+@@ -20,11 +20,12 @@ type ConsoleAccess struct {
+ 	Paused   bool   `json:"paused,omitempty"`
+ }
+ 
+-// Only these two values persist with consent. They cannot start or replay a
+-// task. Socket generations, running grants, deadlines and replies stay volatile.
++// The signed preferences cannot by themselves start or replay a
++// task. Socket generations, running grants and chat replies stay volatile.
+ type consoleConsent struct {
+-	Topic string
+-	Since time.Time
++	Topic   string
++	Since   time.Time
++	Factory *factoryGrant `json:",omitempty"`
+ }
+ 
+ func (c *consoleConsent) matches(state *installationState) bool {
+@@ -81,6 +82,9 @@ func (r *Runtime) SetConsole(ctx context.Context, revision string, enable bool)
+ 			}
+ 			next = &consoleConsent{Since: time.Now().UTC(), Topic: randomToken()}
+ 		}
++		if old := s.Binding.direct; old != nil && old.Factory != nil {
++			delete(s.Deliveries, old.Factory.Active)
++		}
+ 		s.Binding.direct = next
+ 		// Strip the permission under lock before advancing the revision so a
+ 		// failed state write during revocation cannot restore it on restart.
+diff --git a/internal/wecom/continuity.go b/internal/wecom/continuity.go
+index 0c205e9..c56396e 100644
+--- a/internal/wecom/continuity.go
++++ b/internal/wecom/continuity.go
+@@ -3,6 +3,7 @@ package wecom
+ import (
+ 	"context"
+ 	"crypto/hmac"
++	"strconv"
+ 	"os"
+ 	"strings"
+ 	"time"
+@@ -25,6 +26,9 @@ func (m memorySeal) signature(state *installationState) string {
+ 	if m.Direct == nil {
+ 		return state.consentMAC(m.Token) // unmodified legacy memory-only choice
+ 	}
++	if g := m.Direct.Factory; g != nil {
++		return state.consentMAC(strings.Join([]string{factoryDomain, m.Token, m.Direct.Topic, m.Direct.Since.UTC().Format(time.RFC3339Nano), g.ID, strconv.FormatInt(g.Cursor, 10), g.Active}, "\x00"))
++	}
+ 	return state.consentMAC(strings.Join([]string{"wecom:persistent-owner:v1", m.Token, m.Direct.Topic, m.Direct.Since.UTC().Format(time.RFC3339Nano)}, "\x00"))
+ }
+ 
+diff --git a/internal/wecom/factory_alerts.go b/internal/wecom/factory_alerts.go
+new file mode 100644
+index 0000000..a29813c
+--- /dev/null
++++ b/internal/wecom/factory_alerts.go
+@@ -0,0 +1,231 @@
++package wecom
++
++import (
++	"context"
++	"crypto/hmac"
++	"errors"
++	"fmt"
++	"reflect"
++	"log/slog"
++	"strings"
++	"time"
++)
++
++// FactoryFeed is an in-process dependency of authenticated Console, never a
++// text-send API. No channel target, command or credential comes from the feed.
++type FactoryFeed struct {
++	VerifiedBytes int
++	HighWater     func(context.Context) (int64, error)
++	Next          func(context.Context, int64) (int64, string, error)
++}
++
++type factoryGrant struct {
++	ID     string
++	Cursor int64 // last row atomically committed to the sealed outbox, not an ACK
++	Active string
++}
++
++type FactoryAccess struct {
++	Enabled  bool   `json:"enabled"`
++	Revision string `json:"revision"`
++	Paused   bool   `json:"paused"`
++	Last     string `json:"last,omitempty"`
++}
++
++const factoryDomain = "wecom:factory:linhui0813-byte/mistermorph:v1:"
++
++func (r *Runtime) factoryReady(s *installationState) bool {
++	feed := r.config.Factory
++	return feed != nil && feed.HighWater != nil && feed.Next != nil && feed.VerifiedBytes >= 256 && feed.VerifiedBytes <= passiveLimit &&
++		r.HandsFree() && r.ConfirmedOwner() && !r.OwnerSuspended() && !r.blocked && r.bridgeAvailable() &&
++		r.status == connected && r.generation != "" && r.console.matches(s) && s.Enabled && s.Binding.Bot == r.config.Bot &&
++		identifier(s.Binding.User) && s.Binding.User != s.Binding.Bot
++}
++
++func (r *Runtime) factoryAccess(s *installationState) *FactoryAccess {
++	v := r.consoleAccess(s)
++	if v == nil || !v.Enabled || s.Binding.direct == nil {
++		return nil
++	}
++	g := s.Binding.direct.Factory
++	if g == nil && !r.factoryReady(s) {
++		return nil
++	}
++	a := &FactoryAccess{Enabled: g != nil, Paused: !r.factoryReady(s)}
++	id := "off"
++	if g != nil {
++		id = g.ID
++		if g.Active != "" {
++			a.Last = s.Deliveries[g.Active].State
++		}
++	}
++	a.Revision = fingerprint(s.Key, factoryDomain+v.Revision+":"+id)
++	return a
++}
++
++// Only signed-in settings can opt in; never inherit a previous grant or
++// forward old observations into a newly selected private pairing.
++func (r *Runtime) SetFactoryAlerts(ctx context.Context, revision string, enable bool) error {
++	if revision == "" {
++		return errScope
++	}
++	var next *factoryGrant
++	if enable {
++		f := r.config.Factory
++		if f == nil || f.HighWater == nil || r.ownerAccess() == nil {
++			return errScope
++		}
++		high, err := f.HighWater(ctx)
++		if err != nil || high < 0 {
++			return errScope
++		}
++		next = &factoryGrant{ID: randomToken(), Cursor: high}
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	err := r.store.update(ctx, func(s *installationState) error {
++		a := r.factoryAccess(s)
++		if a == nil || a.Enabled == enable || (enable && a.Paused) || !hmac.Equal([]byte(revision), []byte(a.Revision)) {
++			return errScope
++		}
++		if old := s.Binding.direct.Factory; old != nil {
++			delete(s.Deliveries, old.Active)
++		}
++		s.Binding.direct.Factory = next
++		if !enable {
++			return r.store.writeMemoryConsent(s)
++		}
++		return nil
++	}, nil)
++	if err == nil {
++		if r.console != nil {
++			r.console.Factory = next
++		}
++		r.consoleNonce = ""
++		r.factoryWake, r.factoryPoll = time.Time{}, time.Time{}
++		slog.Info("wecom_factory_consent", "enabled", enable, "actor", "console:owner")
++	}
++	return err
++}
++
++// Both the volatile runtime and durable signed grant must agree. Never use the
++// generic contact, job or heartbeat paths for these messages.
++func (r *Runtime) factoryGrant(s *installationState) *factoryGrant {
++	if !r.factoryReady(s) || r.console.Factory == nil {
++		return nil
++	}
++	g := s.Binding.direct.Factory
++	if g == nil || g.ID != r.console.Factory.ID || len(g.ID) != 22 || g.Cursor < 0 {
++		return nil
++	}
++	return g
++}
++
++// Called by the background worker, not the socket reader. No external read,
++// Guard evaluation or model call while holding owner or pairing locks.
++func (r *Runtime) pollFactory(ctx context.Context, now time.Time) {
++	if r.config.Factory == nil {
++		return
++	}
++	r.mu.Lock()
++	if r.console == nil || r.console.Factory == nil || now.Before(r.factoryPoll) {
++		r.mu.Unlock()
++		return
++	}
++	r.factoryPoll = now.Add(15 * time.Second)
++	generation := r.generation
++	var prior factoryGrant
++	err := r.store.view(ctx, func(s *installationState) error {
++		g := r.factoryGrant(s)
++		if g == nil || (g.Active != "" && s.Deliveries[g.Active].State != "accepted") {
++			return errScope
++		}
++		prior = *g
++		return nil
++	})
++	r.mu.Unlock()
++	if err != nil {
++		return
++	}
++	limit := r.config.Factory.VerifiedBytes
++	read, cancel := context.WithTimeout(ctx, 2*time.Second)
++	defer cancel()
++	row, content, err := r.config.Factory.Next(read, prior.Cursor)
++	if err != nil || row <= prior.Cursor || !strings.HasPrefix(content, "MisterMorph Factory: ") || len(content) > 8192 {
++		return
++	}
++	parts, err := planParts("", content, limit)
++	if err != nil {
++		return
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	_ = r.store.update(ctx, func(s *installationState) error {
++		g := r.factoryGrant(s)
++		if g == nil || *g != prior || generation != r.generation || ctx.Err() != nil {
++			return errScope
++		}
++		if g.Active != "" {
++			if s.Deliveries[g.Active].State != "accepted" {
++				return errScope
++			}
++			delete(s.Deliveries, g.Active)
++		}
++		id := "wcom-" + fingerprint(s.Key, fmt.Sprintf("%s%s:%d:%s", factoryDomain, g.ID, row, content))
++		g.Cursor, g.Active = row, id
++		s.Deliveries[id] = delivery{
++			Scope: authorization{Binding: s.Binding.Handle, Epoch: s.Epoch}, Final: randomToken(), State: "pending",
++			Content: content, NoHistory: true, Parts: parts, Purpose: factoryDomain + g.ID, Expires: now.Add(24 * time.Hour),
++		}
++		return nil
++	}, nil)
++}
++
++// Dedicated notification operation on the existing writer. Only a proved
++// non-write can automatically retry; an uncertain write waits for a late ACK.
++func (r *Runtime) writeFactory(ctx context.Context, generation string, now time.Time, write func(frame) error) {
++	if r.console == nil || r.console.Factory == nil || now.Before(r.factoryWake) || generation == "" || generation != r.generation || r.OwnerSuspended() {
++		return
++	}
++	r.factoryWake = now.Add(3 * time.Second)
++	if r.store.reconcileDeliveries(ctx, generation, now) != nil {
++		return
++	}
++	var id string
++	var out frame
++	err := r.store.update(ctx, func(s *installationState) error {
++		g := r.factoryGrant(s)
++		if g == nil || g.Active == "" {
++			return errNoChange
++		}
++		id = g.Active
++		d, ok := s.Deliveries[id]
++		if !ok || d.Purpose != factoryDomain+g.ID || !d.NoHistory || !s.authorized(d.Scope) || d.State != "pending" ||
++			now.Before(d.NextAttempt) || !now.Before(d.Expires) || d.AcceptedParts < 0 || d.AcceptedParts >= len(d.Parts) {
++			return errNoChange
++		}
++		want := "wcom-" + fingerprint(s.Key, fmt.Sprintf("%s%s:%d:%s", factoryDomain, g.ID, g.Cursor, d.Content))
++		parts, err := planParts("", d.Content, r.config.Factory.VerifiedBytes)
++		if err != nil || want != id || !reflect.DeepEqual(parts, d.Parts) {
++			return errScope
++		}
++		part := d.Parts[d.AcceptedParts]
++		if part == "" || len(part) > r.config.Factory.VerifiedBytes || r.OwnerSuspended() {
++			return errScope
++		}
++		out = command(send, randomToken(), map[string]any{"chatid": s.Binding.User, "msgtype": "markdown", "markdown": map[string]string{"content": part}})
++		d.Attempts = append(d.Attempts, attempt{Generation: generation, Command: send, Request: out.Headers.RequestID, State: "attempting", Started: now, Part: d.AcceptedParts})
++		d.State = "attempting"
++		s.Deliveries[id] = d
++		return nil
++	}, func() error {
++		if r.OwnerSuspended() || r.blocked || ctx.Err() != nil || r.generation != generation {
++			return errNotWritten
++		}
++		slog.Info("wecom_factory_write", "recipient", "paired_owner")
++		return write(out)
++	})
++	if errors.Is(err, errNotWritten) {
++		_ = r.store.recordNonWrite(ctx, id, out, now, true)
++	}
++}
+diff --git a/internal/wecom/factory_alerts_test.go b/internal/wecom/factory_alerts_test.go
+new file mode 100644
+index 0000000..cf6426b
+--- /dev/null
++++ b/internal/wecom/factory_alerts_test.go
+@@ -0,0 +1,74 @@
++package wecom
++
++import (
++	"context"
++	"encoding/json"
++	"testing"
++	"time"
++)
++
++// In-memory writer only. No service, tenant, live state, or credentials.
++func TestPrivateFactoryConsentAndReceipt(t *testing.T) {
++	ctx := context.Background()
++	r := consoleFixture(t)
++	if r.SetFactoryAlerts(ctx, "invalid", true) == nil { t.Fatal("unverified transport enabled") }
++	var calls int
++	r.config.Factory = &FactoryFeed{
++		VerifiedBytes: 512,
++		HighWater: func(context.Context) (int64, error) { return 10, nil },
++		Next: func(_ context.Context, after int64) (int64, string, error) {
++			calls++
++			if after != 10 { t.Fatalf("unexpected cursor: %d", after) }
++			return 11, "MisterMorph Factory: FT1: edited. No action needed.", nil
++		},
++	}
++	view, err := r.View(ctx)
++	if err != nil || view.Factory == nil || view.Factory.Enabled || view.JobTarget != "" || r.proactiveLimit() != 0 {
++		t.Fatal("wrong default")
++	}
++	r.pollFactory(ctx, time.Now())
++	if calls != 0 || r.SetFactoryAlerts(ctx, "stale", true) == nil || r.SetFactoryAlerts(ctx, view.Factory.Revision, true) != nil {
++		t.Fatal("unauthorized read or bad consent")
++	}
++	if r.SetFactoryAlerts(ctx, view.Factory.Revision, false) == nil || r.proactiveLimit() != 0 { t.Fatal("stale or general authority") }
++	r.pollFactory(ctx, time.Now())
++	var captured frame
++	r.tick(ctx, r.generation, func(f frame) error { captured = f; return nil })
++	var body struct { Chat string `json:"chatid"` }
++	if calls != 1 || captured.Command != send || json.Unmarshal(captured.Body, &body) != nil || body.Chat != "owner" || captured.Headers.RequestID == "" { t.Fatal("wrong private send") }
++	code := 0
++	ack := frame{Code: &code, Headers: captured.Headers}
++	if r.store.settle(ctx, r.generation, ack, time.Now()) != nil { t.Fatal("acknowledgment") }
++	r = restartDirect(t, r)
++	v, err := r.View(ctx)
++	if err != nil || v.Factory == nil || !v.Factory.Enabled || v.Factory.Last != "accepted" || len(loadState(t, r.store).Turns) != 0 { t.Fatal("lost receipt or injected history") }
++	if r.SetFactoryAlerts(ctx, v.Factory.Revision, false) != nil { t.Fatal("could not revoke") }
++	r = restartDirect(t, r)
++	r.pollFactory(ctx, time.Now().Add(time.Minute))
++	if calls != 1 { t.Fatal("read after revocation") }
++}
++
++func TestPrivateFactoryUncertainNeverReplays(t *testing.T) {
++	ctx := context.Background()
++	r := consoleFixture(t)
++	r.config.Factory = &FactoryFeed{
++		VerifiedBytes: 512,
++		HighWater: func(context.Context) (int64, error) { return 0, nil },
++		Next: func(context.Context, int64) (int64, string, error) {
++			return 1, "MisterMorph Factory: Review: started. No action needed.", nil
++		},
++	}
++	v, err := r.View(ctx)
++	if err != nil || v.Factory == nil || r.SetFactoryAlerts(ctx, v.Factory.Revision, true) != nil { t.Fatal("consent") }
++	r.pollFactory(ctx, time.Now())
++	writes := 0
++	r.tick(ctx, r.generation, func(frame) error { writes++; return context.DeadlineExceeded })
++	r = restartDirect(t, r)
++	r.pollFactory(ctx, time.Now().Add(time.Minute))
++	r.tick(ctx, r.generation, func(frame) error { writes++; return nil })
++	v, err = r.View(ctx)
++	if err != nil || writes != 1 || v.Factory == nil || v.Factory.Last != "unknown" { t.Fatal("unknown write replayed or lost") }
++	if r.Control(ctx, "unpair", "") != nil { t.Fatal("unpair") }
++	v, err = r.View(ctx)
++	if err != nil || v.Factory != nil || v.Bound { t.Fatal("pairing authority leaked") }
++}
+diff --git a/internal/wecom/runtime.go b/internal/wecom/runtime.go
+index b582676..bcfe567 100644
+--- a/internal/wecom/runtime.go
++++ b/internal/wecom/runtime.go
+@@ -20,6 +20,7 @@ import (
+ // Config is supplied by the managed server. FreshnessVerified is a deployment
+ // attestation for authenticated create_time and bot-scoped user identity.
+ type Config struct {
++	Factory                    *FactoryFeed `json:"-"`
+ 	Console                    *ConsoleBridge `json:"-"`
+ 	OwnerSuspended             bool           // Missing security policy: keep the binding but never open a socket.
+ 	MemoryAvailable            bool           // Separate per-binding, authenticated Console opt-in.
+@@ -79,6 +80,7 @@ type OwnerAccess struct {
+ }
+ 
+ type Status struct {
++	Factory           *FactoryAccess `json:"factory_alerts,omitempty"`
+ 	Console           *ConsoleAccess `json:"persistent_console,omitempty"`
+ 	Memory            *MemoryAccess  `json:"memory,omitempty"`
+ 	Connection        string         `json:"connection"`
+@@ -118,6 +120,8 @@ type Runtime struct {
+ 	jobs         JobOptions
+ 	lifetime     context.Context
+ 	lastRecovery time.Time
++	factoryWake  time.Time
++	factoryPoll  time.Time
+ 	peer         PeerOptions
+ 	manual       chan resendRequest
+ 	store        *store
+@@ -305,6 +309,7 @@ func (r *Runtime) Run(ctx context.Context) error {
+ 				return
+ 			case <-ticker.C:
+ 				r.work(workerCtx)
++				r.pollFactory(workerCtx, time.Now())
+ 			}
+ 		}
+ 	}()
+@@ -382,7 +387,11 @@ func (r *Runtime) tick(ctx context.Context, generation string, write func(frame)
+ 		if r.WebShortcuts() && r.chat != nil {
+ 			r.writeChallenge(ctx, generation, write)
+ 		}
+-		r.writePrivateReply(ctx, generation, write)
++		if r.quickReply != nil {
++			r.writePrivateReply(ctx, generation, write)
++		} else if r.chat == nil {
++			r.writeFactory(ctx, generation, now, write)
++		}
+ 		return
+ 	}
+ 	if r.chat != nil {
+@@ -558,6 +567,7 @@ func (r *Runtime) View(ctx context.Context) (Status, error) {
+ 		if result.Bound && r.HandsFree() && ((r.config.MemoryAvailable && access != nil) || state.Binding.direct != nil) {
+ 			result.Memory = state.memoryAccess()
+ 			result.Console = r.consoleAccess(state)
++			result.Factory = r.factoryAccess(state)
+ 		}
+ 		if r.status == connected && state.Enabled {
+ 			result.Connection = "unpaired"
+@@ -668,8 +678,10 @@ func (r *Runtime) Control(ctx context.Context, action, id string) error {
+ 			state.Epoch = randomToken()
+ 			fallthrough
+ 		case "clear":
+-			// Start a clean conversation without altering owner permissions.
++			// Retain chat access, but retire the separate notice grant.
+ 			if state.Binding != nil && state.Binding.direct != nil {
++				// A cleared conversation cannot replay a pending notice.
++				state.Binding.direct.Factory = nil
+ 				state.Binding.direct.Topic = randomToken()
+ 				retained = state.Binding.direct
+ 			}
+diff --git a/web/console-nsh/lib/i18n/index.js b/web/console-nsh/lib/i18n/index.js
+index 0beb713..e349ef2 100644
+--- a/web/console-nsh/lib/i18n/index.js
++++ b/web/console-nsh/lib/i18n/index.js
+@@ -2064,6 +2064,8 @@ const I18N = {
+     settings_wecom_memory: "Share memory with this private chat",
+     settings_wecom_memory_note: "This switch saves automatically. Only enable for your own account. Even delayed messages from before pairing can use private saved facts (read-only), recent chat and public release notes. These go to the AI model. Turning off clears recent chat, not saved facts.",
+     settings_wecom_console: "Keep full access to Harry on",
++    settings_wecom_factory_alerts: "Private MisterMorph Factory alerts",
++    settings_wecom_factory_alerts_note: "Allow Harry to start messages about new changes to linhui0813-byte/mistermorph only, in this private chat. No old alerts. Stays on across reconnects; clearing the conversation turns it off.",
+     settings_wecom_console_note: "No WeCom confirmation. Anyone using this account can ask Harry to read private data, run commands, publish posts or schedule jobs. Even delayed messages without a send time can trigger actions if sent before pairing or enabling access. Access survives reconnects and Morph restarts until you turn it off or revoke pairing. Morph saves the chat and handles required approvals.",
+     settings_wecom_console_active: "Full Console access is on. Turn it off before disabling shared memory. Saved conversations and scheduled jobs remain.",
+     settings_wecom_console_paused: "Full access is paused. When Console authentication, Guard and redaction are active again, access resumes for this pairing. Turn it off now to prevent that.",
+@@ -4755,6 +4757,8 @@ const I18N = {
+     settings_wecom_memory: "与此私聊共享记忆",
+     settings_wecom_memory_note: "此开关会自动保存。仅为你自己的账号开启。即使是配对前发送的延迟消息，也能使用已保存的私人记忆（只读）、近期对话和公开版本说明。这些内容会发送给 AI 模型。关闭会清除近期对话，不删除已保存的记忆。",
+     settings_wecom_console: "保持 Harry 的完整权限",
++    settings_wecom_factory_alerts: "MisterMorph 工厂私聊通知",
++    settings_wecom_factory_alerts_note: "仅允许 Harry 主动在此私聊发送 linhui0813-byte/mistermorph 的新变动。不补发旧通知。重连后保留，清空对话后关闭。",
+     settings_wecom_console_note: "无需在企业微信中逐条确认。能使用此账号的人都能让 Harry 读取隐私数据、执行命令、发帖或创建定时任务。没有发送时间的延迟消息，即使在配对或开启前发出，也可能触发操作。重连或重启 Morph 后仍然有效，直到你关闭此开关或解除配对。Morph 会保存对话并处理必要的审批。",
+     settings_wecom_console_active: "完整控制台权限已开启。请先关闭完整权限，再关闭共享记忆。已保存的对话和定时任务仍会保留。",
+     settings_wecom_console_paused: "完整权限已暂停。控制台身份验证、Guard 和隐私脱敏重新生效后，此配对将自动恢复完整权限。如不想恢复，请立即关闭开关。",
+@@ -7455,6 +7459,8 @@ const I18N = {
+     settings_wecom_memory: "この個別チャットと記憶を共有",
+     settings_wecom_memory_note: "この設定は自動保存されます。自分のアカウントでのみ有効にしてください。ペアリング前の遅延メッセージでも非公開の記憶（読み取り専用）、最近の会話、公開リリースノートを利用し、AI に送信します。オフにすると最近の会話のみ消去します。",
+     settings_wecom_console: "Harry へのフルアクセスを維持",
++    settings_wecom_factory_alerts: "MisterMorph Factory の個別通知",
++    settings_wecom_factory_alerts_note: "この個別チャットで linhui0813-byte/mistermorph の新しい変更のみ Harry が通知します。再接続後も有効で、会話の消去でオフになります。",
+     settings_wecom_console_note: "WeCom での確認は不要です。このアカウントを使える人は誰でも Harry に個人情報の参照、コマンド実行、投稿、ジョブの登録を依頼できます。送信時刻のない遅延メッセージはペアリングや有効化の前に送ったものでも操作を実行し得ます。オフにするかペアリングを解除するまで、再接続や Morph の再起動後も有効です。履歴と必要な承認は Morph で管理します。",
+     settings_wecom_console_active: "全権限が有効です。メモリ共有をオフにする前に全権限をオフにしてください。履歴と登録済みのジョブは残ります。",
+     settings_wecom_console_paused: "フルアクセスは一時停止中です。コンソール認証、Guard、マスキングが再び有効になると、このペアリングで再開します。再開しない場合は今すぐオフにしてください。",
+@@ -10138,6 +10144,8 @@ const I18N = {
+     settings_wecom_memory: "與此私聊共享記憶",
+     settings_wecom_memory_note: "此開關會自動儲存。僅為你自己的帳號開啟。即使是配對前傳送的延遲訊息，也能使用已儲存的私人記憶（唯讀）、近期對話和公開版本說明。這些內容會傳給 AI 模型。關閉會清除近期對話，不刪除已儲存的記憶。",
+     settings_wecom_console: "保持 Harry 的完整權限",
++    settings_wecom_factory_alerts: "MisterMorph 工廠私人通知",
++    settings_wecom_factory_alerts_note: "僅允許 Harry 在此私人聊天主動傳送 linhui0813-byte/mistermorph 的新變更。不補發舊通知。重新連線後保留，清空對話後關閉。",
+     settings_wecom_console_note: "無需在企業微信中逐一確認。能使用此帳號的人都能讓 Harry 讀取私人資料、執行命令、發文或建立排程。沒有傳送時間的延遲訊息，即使在配對或啟用前送出，也可能觸發操作。重新連線或重新啟動 Morph 後仍有效，直到你關閉此開關或解除配對。Morph 會儲存對話並處理必要的核准。",
+     settings_wecom_console_active: "完整主控台權限已開啟。請先關閉完整權限，再關閉共享記憶。已儲存的對話和排程仍會保留。",
+     settings_wecom_console_paused: "完整權限已暫停。主控台驗證、Guard 和隱私遮蔽重新生效後，此配對將自動恢復完整權限。如不想恢復，請立即關閉開關。",
+@@ -12821,6 +12829,8 @@ const I18N = {
+     settings_wecom_memory: "Compartir memoria con este chat privado",
+     settings_wecom_memory_note: "Este cambio se guarda automáticamente. Solo para tu cuenta. Incluso los mensajes retrasados anteriores al emparejamiento pueden usar recuerdos privados (solo lectura), conversaciones recientes y notas públicas de versiones. Se envían al modelo de IA. Al desactivar se borra la conversación reciente, no los recuerdos.",
+     settings_wecom_console: "Mantener el acceso completo a Harry",
++    settings_wecom_factory_alerts: "Avisos privados de MisterMorph Factory",
++    settings_wecom_factory_alerts_note: "Harry solo enviará cambios nuevos de linhui0813-byte/mistermorph a este chat privado. Se mantiene al reconectar y se desactiva al borrar la conversación.",
+     settings_wecom_console_note: "Sin confirmación en WeCom. Cualquiera que use esta cuenta puede pedirle a Harry que lea datos privados, ejecute comandos, publique o programe tareas. Un mensaje retrasado sin hora puede hacerlo aunque se haya enviado antes de vincular o activar el acceso. Sigue activo tras reconectar o reiniciar Morph hasta desactivarlo o desvincular la cuenta. Morph guarda el chat y gestiona las aprobaciones necesarias.",
+     settings_wecom_console_active: "Acceso completo activo. Desactívalo antes de dejar de compartir memoria. Se mantienen los chats y las tareas programadas.",
+     settings_wecom_console_paused: "Acceso completo en pausa. Se reanudará para esta vinculación cuando vuelvan a estar activos la autenticación de la consola, Guard y la ocultación de datos. Desactívalo ahora para impedirlo.",
+@@ -15504,6 +15514,8 @@ const I18N = {
+     settings_wecom_memory: "이 비공개 채팅과 기억 공유",
+     settings_wecom_memory_note: "이 설정은 자동으로 저장됩니다. 본인 계정에서만 켜세요. 연결 전 지연된 메시지도 저장된 개인 기억(읽기 전용), 최근 대화와 공개 릴리스 노트를 사용할 수 있습니다. 이 내용은 AI 모델로 전송됩니다. 끄면 최근 대화만 지워집니다.",
+     settings_wecom_console: "Harry 전체 권한 유지",
++    settings_wecom_factory_alerts: "MisterMorph Factory 개인 알림",
++    settings_wecom_factory_alerts_note: "Harry가 이 개인 채팅에만 linhui0813-byte/mistermorph의 새 변경 사항을 보냅니다. 재연결해도 유지되며 대화를 지우면 꺼집니다.",
+     settings_wecom_console_note: "WeCom에서 요청마다 확인하지 않습니다. 이 계정을 쓰는 누구나 Harry에게 개인 정보 열람, 명령 실행, 게시 또는 작업 예약을 요청할 수 있습니다. 전송 시각 없이 늦게 도착한 메시지는 페어링이나 권한 활성화 전에 보낸 것도 실행될 수 있습니다. 끄거나 페어링을 해제할 때까지 재연결이나 Morph 재시작 후에도 유지됩니다. 대화 저장과 필수 승인은 Morph에서 처리합니다.",
+     settings_wecom_console_active: "전체 권한이 켜져 있습니다. 메모리 공유를 끄기 전에 전체 권한을 끄세요. 저장된 대화와 예약된 작업은 남습니다.",
+     settings_wecom_console_paused: "전체 권한이 일시 중지되었습니다. 콘솔 인증, Guard 및 민감 정보 가리기가 다시 활성화되면 이 연결의 전체 권한이 복원됩니다. 복원하지 않으려면 지금 끄세요.",
+@@ -18187,6 +18199,8 @@ const I18N = {
+     settings_wecom_memory: "Partager la mémoire avec cette discussion privée",
+     settings_wecom_memory_note: "Ce réglage est enregistré automatiquement. Uniquement pour votre compte. Même les messages retardés antérieurs à l’association peuvent utiliser les souvenirs privés (lecture seule), les échanges récents et les notes de version publiques. Ces données sont envoyées au modèle IA. La désactivation efface les échanges récents, pas les souvenirs.",
+     settings_wecom_console: "Maintenir l’accès complet à Harry",
++    settings_wecom_factory_alerts: "Alertes privées de MisterMorph Factory",
++    settings_wecom_factory_alerts_note: "Harry signale uniquement les nouveaux changements de linhui0813-byte/mistermorph dans ce chat privé. Les alertes restent actives après reconnexion et cessent si vous effacez la conversation.",
+     settings_wecom_console_note: "Sans confirmation dans WeCom. Toute personne utilisant ce compte peut demander à Harry de lire des données privées, lancer des commandes, publier ou planifier des tâches. Un message retardé sans heure d’envoi peut agir même s’il a été envoyé avant le jumelage ou l’activation. L’accès reste actif après reconnexion ou redémarrage de Morph jusqu’à sa désactivation ou la révocation du jumelage. Morph conserve la discussion et gère les approbations requises.",
+     settings_wecom_console_active: "Accès complet actif. Désactivez-le avant de couper le partage de mémoire. Les discussions et les tâches planifiées restent enregistrées.",
+     settings_wecom_console_paused: "L’accès complet est suspendu. Il reprendra pour ce jumelage une fois l’authentification de la console, Guard et le masquage des données réactivés. Désactivez-le maintenant pour l’empêcher.",
+diff --git a/web/console-nsh/pages/settings/sections/ChannelsSection.tsx b/web/console-nsh/pages/settings/sections/ChannelsSection.tsx
+index 818ca8a..706cccc 100644
+--- a/web/console-nsh/pages/settings/sections/ChannelsSection.tsx
++++ b/web/console-nsh/pages/settings/sections/ChannelsSection.tsx
+@@ -356,6 +356,7 @@ type WeComCandidate = { id: string; bot: string; organization: string; user: str
+ type WeComStatus = {
+   connection: string;
+   candidate?: WeComCandidate;
++  factory_alerts?: { enabled: boolean; revision: string; paused: boolean; last?: string };
+   persistent_console?: { enabled: boolean; revision: string; paused?: boolean };
+   memory?: { bot: string; organization: string; user: string; enabled: boolean; revision: string };
+   freshness_verified?: boolean;
+@@ -470,12 +471,13 @@ function WeComPanel(props: { s: SettingsStore }) {
+     if (statusFailed() || !view.bound || !view.hands_free || (!paused && !ownerAccess(view)) ||
+         !m || typeof m.enabled !== "boolean" || !m.revision || !m.bot || !m.user ||
+         typeof m.organization !== "string" || (!m.enabled && view.connection !== "ready")) return "";
+-    return JSON.stringify([s.settingsEndpointRef(), m, view.persistent_console]);
++    return JSON.stringify([s.settingsEndpointRef(), m, view.persistent_console, view.factory_alerts]);
+   };
+   function MemoryForm(props: { identity: string }) {
+     const identity = untracked(() => props.identity);
+     const m = untracked(status).memory!;
+     const session = untracked(status).persistent_console;
++    const alerts = untracked(status).factory_alerts;
+     const full = session?.enabled === true;
+     return (
+       <View class="gap-2">
+@@ -498,6 +500,17 @@ function WeComPanel(props: { s: SettingsStore }) {
+               }
+             }} />
+         </If>
++        <If when={full && !!alerts?.revision && typeof alerts?.enabled === "boolean" && typeof alerts?.paused === "boolean"}>
++          <SettingToggleRow testID="settings-wecom-factory-alerts" title={t("settings_wecom_factory_alerts")}
++            note={t("settings_wecom_factory_alerts_note")} checked={alerts?.enabled === true}
++            disabled={busy() || identity !== memoryKey() || (!alerts?.enabled && (alerts?.paused !== false || status().connection !== "ready"))}
++            onChange={(checked) => {
++              if (alerts && identity === memoryKey() && checked !== alerts.enabled && (!checked || (!alerts.paused && status().connection === "ready"))) {
++                void control(checked ? "enable_factory_alerts" : "disable_factory_alerts", { factory_revision: alerts.revision });
++              }
++            }} />
++          <If when={!!alerts?.last}><Text>{t("settings_wecom_factory_alerts") + ": " + (alerts?.last || "")}</Text></If>
++        </If>
+       </View>
+     );
+   }
+@@ -523,7 +536,7 @@ function WeComPanel(props: { s: SettingsStore }) {
+ 
+   async function control(action: string, fields: Record<string, unknown> = {}) {
+     if (busy()) return;
+-    if ((statusFailed() || !grantsKnown()) && ["pair", "confirm", "approve", "enable_persistent_console"].includes(action)) return;
++    if ((statusFailed() || !grantsKnown()) && ["pair", "confirm", "approve", "enable_persistent_console", "enable_factory_alerts"].includes(action)) return;
+     busy.set(true);
+     code.set("");
+     failed.set(false);
