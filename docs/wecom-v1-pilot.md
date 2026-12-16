@@ -24,7 +24,7 @@ The Console owns one outbound TLS WebSocket to WeCom's public-cloud endpoint.
    after replacement.
 
 The runtime keeps up to eight visible turns for 24 hours and admits each fresh
-message once. It adds the assistant turn after WeCom acknowledges the final.
+message once. It adds an assistant turn only after an unambiguous final ACK.
 Console status distinguishes provider acceptance from an uncertain write.
 The Console can stop an individual task or clear the binding's recent turns.
 An uncertain part is held for late acknowledgment or one confirmed proactive
@@ -33,23 +33,33 @@ after the associated task is stopped, if the wire write already began.
 
 ## Follow-ups during private work
 
-A recognized monitor gets a receipt on the next socket tick. Other slow
-requests get one after a short grace period. A quick answer can stand alone.
+When the transport supports a separate receipt, a recognized monitor gets
+one on the next socket tick. Other slow requests get one after a short grace
+period. A quick answer can stand alone.
 Ask `status` or `进度` for the oldest active task ID and its recorded state.
 English and Chinese phrase matching is intentionally limited. Up to two
 independent questions can use isolated text inference without tools or the
-primary conversation history. Ambiguous requests may be queued as work.
+primary conversation history. Side questions stay out of later privileged
+requests even after a stop. Ambiguous requests may be queued as work.
 The release admits at most eight outstanding primary requests, including
 the running one. It explicitly refuses conflicts when delayed replies are
 unavailable or the queue is full. Queue time counts against the hour.
 
 With verified delayed delivery, a receipt spends the passive callback and
 the labeled final goes to the same eligible binding. Only an unattempted
-final can change transport on reconnect. With passive delivery alone, an
-unfinished update and its final share the callback and stream ID. A callback
-acknowledgment cannot identify which update was accepted, so a successful
-stream write remains `sent_unverified`. A late passive result cannot be sent
-after the five-second cutoff. Review approval requests in Console.
+final can change transport on reconnect. A one-shot passive writer reserves
+the callback for a single finished answer, including for slow side questions.
+The release passive cutoff is five seconds. A passive approval prompt can be
+the finished reply. Resuming approved work still requires verified delayed
+delivery. Review approval requests in Console.
+
+The production socket can send a receipt, an optional decision notice and
+one final on the original `req_id` and `stream.id`. Each unfinished update
+waits for its ACK while other callbacks continue. After one second without
+an ACK, only the final may proceed. Each later tick checks access and the
+original deadline again. A rejected update or socket write failure closes
+that ID. A callback ACK has no update sequence number, so a successful
+streamed final remains `sent_unverified` even if another ACK arrives.
 
 ### Separate persistent Console integration
 
@@ -58,13 +68,15 @@ after the five-second cutoff. Review approval requests in Console.
 `git apply` and run the following in the export.
 
 ```sh
-go test -race ./internal/wecom ./cmd/mistermorph/consolecmd -run 'TestDirectFollow|TestConsoleDirectTopic|TestConsoleRevocation|TestWeComConsole'
+go test -race ./internal/wecom ./cmd/mistermorph/consolecmd -run 'TestRequestGate|TestDirectFollow|TestConsoleDirectTopic|TestConsoleRevocation|TestWeComConsole'
 ```
 
 This path keeps the one-use owner grant and per-topic runner. Conflicting
 actions receive a refusal because the five-second start window cannot
 safely span a queue wait. Side answers have no topic or action grant.
 Direct progress and the final use the original stream on the live socket.
+One-shot writers skip progress and approval updates. A separate status
+question can still report an approval wait. Hands-free replies stay passive.
 Disconnect or revocation suppresses outstanding replies. The direct path
 reserves both message and callback fingerprints against its existing
 8,192-entry receipt cap, including for refusals. It fails closed at the
@@ -77,9 +89,9 @@ before relying on long passive streams.
 
 Keep `wecom.verified_proactive_limit` at zero until the intended tenant has
 verified private proactive delivery, the Markdown byte limit and receipt
-after inactivity. With the limit unset, the runtime only attempts prompt
-passive stream updates and finals using the original callback. The local passive cutoff is five
-seconds. The SDK does not establish the tenant's callback lifetime.
+after inactivity. With the limit unset, the release uses only the original
+passive callback within five seconds. The SDK does not establish the
+tenant's callback lifetime.
 
 - To consult a peer, list exact `NAME=INSTANCE_ID` entries in
   `wecom.allowed_peers` and explicitly name the reviewer in the request. The
@@ -108,8 +120,9 @@ seconds. The SDK does not establish the tenant's callback lifetime.
 The pinned reference is `@wecom/aibot-node-sdk` 1.0.6. Its integrity value and
 the synthetic callback, subscription, acknowledgment, passive and proactive
 fixtures are in `internal/wecom/testdata/sdk-1.0.6.json`. The SDK identifies
-`from.userid` as the private proactive recipient and describes a finished
-passive stream frame. The command can be absent in an acknowledgment.
+`from.userid` as the private proactive recipient. Its README describes
+serialized passive updates on the same callback and stream, waiting for
+each ACK and finishing once. The command can be absent in an acknowledgment.
 The optional `create_time` field requires validation in the intended tenant.
 An enter-chat event cannot establish a message's organization.
 
@@ -125,4 +138,4 @@ until evidence establishes which are explicit transient non-acceptances.
 
 The isolated build verifies protocol and selected runtime transitions with
 synthetic inputs. The full pilot and acceptance race matrix still require
-verification. A delivery result represents provider acknowledgment.
+verification. Provider acknowledgment alone does not verify client visibility.

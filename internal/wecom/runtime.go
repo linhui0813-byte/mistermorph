@@ -165,7 +165,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 		r.peer.Node.SetWeComRoutes(agentlink.WeComRoutes{Receive: r.receivePeer, Dispatch: r.dispatchPeer, Failed: r.failPeer})
 		defer r.peer.Node.SetWeComRoutes(agentlink.WeComRoutes{})
 	}
-	c := connection{bot: r.config.Bot, secret: r.config.Secret, dial: r.dial, tick: r.tick, reconnect: r.reconnect}
+	c := connection{bot: r.config.Bot, secret: r.config.Secret, dial: r.dial, tick: r.streamTick, reconnect: r.reconnect}
 	c.acknowledge = func(ctx context.Context, generation string, ack frame) {
 		_ = r.store.settle(ctx, generation, ack, time.Now())
 	}
@@ -224,15 +224,16 @@ func (r *Runtime) receive(ctx context.Context, generation string, incoming callb
 }
 
 func (r *Runtime) tick(ctx context.Context, generation string, write func(frame) error) {
+	r.streamTick(ctx, generation, write, nil)
+}
+
+func (r *Runtime) streamTick(ctx context.Context, generation string, write func(frame) error, ready streamReady) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.generation = generation
 	now := time.Now()
 	if err := r.store.reconcileOutbox(ctx, generation, now, r.proactiveLimit()); err != nil {
 		return
-	}
-	if r.proactiveLimit() == 0 {
-		r.progress(ctx, generation, now, write)
 	}
 	select {
 	case manual := <-r.manual:
@@ -243,12 +244,24 @@ func (r *Runtime) tick(ctx context.Context, generation string, write func(frame)
 		manual.result <- err
 	default:
 	}
-	var deliveries []string
+	var next string
 	if err := r.store.view(ctx, func(state *installationState) error {
-		deliveries = pendingDeliveries(state, generation, now, r.proactiveLimit() > 0)
+		for _, id := range pendingDeliveries(state, generation, now, r.proactiveLimit() > 0) {
+			d := state.Deliveries[id]
+			if ready == nil || d.Request == "" || ready(d.Request, true) {
+				next = id
+				break
+			}
+		}
 		return nil
-	}); err == nil && len(deliveries) > 0 {
-		_ = r.writeDelivery(ctx, deliveries[0], generation, now, nil, write)
+	}); err != nil {
+		return
+	}
+	if next != "" {
+		_ = r.writeDelivery(ctx, next, generation, now, nil, write)
+	}
+	if ready != nil && r.proactiveLimit() == 0 {
+		r.progress(ctx, generation, time.Now(), write, ready)
 	}
 }
 
@@ -300,7 +313,7 @@ func (r *Runtime) work(ctx context.Context) {
 				return nil
 			}
 			for _, turn := range state.Turns {
-				if state.Tasks[turn.ID].Side {
+				if turn.Side || state.Tasks[turn.ID].Side {
 					continue
 				}
 				if now.Before(turn.At.Add(24*time.Hour)) && turn.ID != pendingTask.ID && (turn.Role == "assistant" || !turn.At.After(pendingTask.Created)) {

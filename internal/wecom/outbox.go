@@ -414,14 +414,18 @@ func (s *installationState) terminalNotice(t task, content string, now time.Time
 
 // Passive-only installations cannot switch to proactive delivery. Reserve
 // one unfinished frame before writing and keep the original callback budget.
-func (r *Runtime) progress(ctx context.Context, generation string, now time.Time, write func(frame) error) {
+func (r *Runtime) progress(ctx context.Context, generation string, now time.Time, write func(frame) error, ready streamReady) {
 	var f frame
 	_ = r.store.update(ctx, func(s *installationState) error {
 		for id, t := range s.Tasks {
-			if t.Generation != generation || t.Streaming || !s.authorized(t.Scope) || (t.State != "running" && t.State != "pending") || !now.Before(t.Created.Add(ackBudget)) {
+			if t.Generation != generation || t.Streaming || !s.authorized(t.Scope) || (t.State != "running" && t.State != "pending") {
 				continue
 			}
-			if !t.Monitor && now.Sub(t.Created) < 400*time.Millisecond {
+			// A late receipt must not take the last chance to send a final.
+			if !now.Add(progressAckWait + socketTick).Before(t.Created.Add(ackBudget)) {
+				continue
+			}
+			if (!t.Monitor && now.Sub(t.Created) < 400*time.Millisecond) || !ready(t.Request, false) {
 				continue
 			}
 			var err error

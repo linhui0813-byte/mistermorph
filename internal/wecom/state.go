@@ -31,6 +31,7 @@ type authorization struct {
 }
 
 type Turn struct {
+	Side           bool `json:",omitempty"` // Keep isolation even if the task record is removed.
 	ID, Role, Text string
 	At             time.Time
 }
@@ -310,7 +311,7 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 		}
 		b.Eligible = true
 		state.Tasks[result.ID] = result
-		state.addTurn(Turn{ID: result.ID, Role: "user", Text: result.Text, At: now})
+		state.addTurn(Turn{ID: result.ID, Side: result.Side, Role: "user", Text: result.Text, At: now})
 
 		return nil
 	}, nil)

@@ -172,7 +172,7 @@ func TestFollowOutcomes(t *testing.T) {
 	}
 }
 
-func TestFollowPassiveStreamAndAdmission(t *testing.T) {
+func TestFollowPassiveOneShotAndAdmission(t *testing.T) {
 	ctx := t.Context()
 	r := followRuntime(t, func(context.Context, Request) (string, error) { return "finished", nil })
 	r.config.ProactiveLimit = 0
@@ -199,14 +199,15 @@ func TestFollowPassiveStreamAndAdmission(t *testing.T) {
 	if len(state.Tasks) != 1 {
 		t.Fatal("bad admission")
 	}
+	wire := oneShotWire(t, r, "g")
 	for id := range state.Tasks {
-		followWire(t, r, "g", "first", id, `"finish":false`)
+		wire("")
 		r.receive(ctx, "g", followMessage(t, "conflict", "run job"))
-		followWire(t, r, "g", "conflict", "not started")
+		wire("conflict", "not started")
 		r.work(ctx)
 		r.workers.Wait()
-		followWire(t, r, "g", "first", id, `"finish":true`, "finished")
-		followWire(t, r, "g", "")
+		wire("first", id, "finished")
+		wire("")
 	}
 }
 
@@ -303,5 +304,196 @@ func TestFollowSideCapacityAndRevocation(t *testing.T) {
 	state := loadState(t, r.store)
 	if len(state.Tasks) != 0 || len(state.Deliveries) != 0 {
 		t.Fatal("revoked work survived")
+	}
+}
+
+func TestFollowPassiveOneShotApprovalAndSlowSide(t *testing.T) {
+	ctx := t.Context()
+	var r *Runtime
+	r = followRuntime(t, func(ctx context.Context, q Request) (string, error) {
+		if q.ChatOnly {
+			return "four", nil
+		}
+		_, err := r.Approvals(q).Create(ctx, guard.ApprovalRecord{
+			Status: guard.ApprovalPending, ActionHash: "digest", ExpiresAt: time.Now().Add(time.Minute),
+		})
+		return "", err
+	})
+	r.config.ProactiveLimit = 0
+	wire := oneShotWire(t, r, "g")
+	r.receive(ctx, "g", followMessage(t, "main", "monitor build"))
+	wire("")
+	r.work(ctx)
+	r.workers.Wait()
+	wire("main", "Approval required")
+	r.receive(ctx, "g", followMessage(t, "status", "status"))
+	wire("status", "approval_wait")
+	r.receive(ctx, "g", followMessage(t, "side", "What is 2+2?"))
+	if err := r.store.update(ctx, func(s *installationState) error {
+		for id, task := range s.Tasks {
+			if task.Side {
+				task.Created = time.Now().Add(-time.Second)
+				s.Tasks[id] = task
+			}
+		}
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	wire("")
+	r.work(ctx)
+	r.workers.Wait()
+	wire("side", "four")
+	for id := range loadState(t, r.store).Approvals {
+		if r.Decide(ctx, id, true, "console") == nil || r.Decide(ctx, id, false, "console") != nil {
+			t.Fatal("passive approval policy changed")
+		}
+	}
+	wire("")
+}
+
+func TestFollowPassiveSocket(t *testing.T) {
+	release := make(chan struct{})
+	r := followRuntime(t, func(ctx context.Context, q Request) (string, error) {
+		if q.ChatOnly {
+			return "four", nil
+		}
+		select {
+		case <-release:
+			return "build passed", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	})
+	r.config.ProactiveLimit = 0
+	ctx, ws := streamSocket(t, r)
+	push := func(id, text string) {
+		pushFrame(t, ws, syntheticText(id, "msg-"+id, text, "owner", time.Now()))
+	}
+	push("main", "monitor build")
+	receipt := expectStream(t, ctx, ws, "main", "Working", `"finish":false`)
+	var main string
+	for id := range loadState(t, r.store).Tasks {
+		main = id
+	}
+	if main == "" || !strings.Contains(string(receipt.Body), `"id":"`+main+`"`) {
+		t.Fatal("missing original stream")
+	}
+	r.work(ctx)
+	push("status", "status")
+	expectStream(t, ctx, ws, "status", main, "running", `"finish":true`)
+	push("side", "What is 2+2?")
+	eventually(t, func() bool { return len(loadState(t, r.store).Tasks) == 2 })
+	r.work(ctx)
+	expectStream(t, ctx, ws, "side", "four", `"finish":true`)
+	ackFrame(t, ws, receipt)
+	ackFrame(t, ws, receipt)
+	close(release)
+	final := expectStream(t, ctx, ws, "main", "build passed", `"finish":true`, `"id":"`+main+`"`)
+	ackFrame(t, ws, receipt)
+	ackFrame(t, ws, final)
+	push("after", "status")
+	expectStream(t, ctx, ws, "after", "No active task")
+	s := loadState(t, r.store)
+	if d := s.Deliveries[main]; d.State != "sent_unverified" || len(d.Attempts) != 1 || d.AcceptedParts != 0 {
+		t.Fatalf("ambiguous ACK or duplicate final: %+v", d)
+	}
+}
+
+func TestFollowDeferredFinal(t *testing.T) {
+	for _, outcome := range []string{"ack", "lost", "revoke", "expired"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			r := followRuntime(t, func(context.Context, Request) (string, error) { return "done", nil })
+			r.config.ProactiveLimit = 0
+			gate := make(requestGate)
+			var frames []frame
+			tick := func() {
+				r.streamTick(ctx, "g", func(f frame) error {
+					return gate.write(f, func(f frame) error { frames = append(frames, f); return nil })
+				}, gate.ready)
+			}
+			r.receive(ctx, "g", followMessage(t, "main", "monitor"))
+			tick()
+			r.work(ctx)
+			r.workers.Wait()
+			tick()
+			for _, d := range loadState(t, r.store).Deliveries {
+				if d.State != "pending" || len(d.Attempts) != 0 {
+					t.Fatal("pending progress ACK consumed the final")
+				}
+			}
+			r.receive(ctx, "g", followMessage(t, "other", "status"))
+			tick()
+			if len(frames) != 2 || frames[1].Headers.RequestID != "other" {
+				t.Fatal("pending ACK blocked another callback")
+			}
+			switch outcome {
+			case "revoke":
+				if err := r.Control(ctx, "unpair", ""); err != nil {
+					t.Fatal(err)
+				}
+			case "expired":
+				if err := r.store.reconcileDeliveries(ctx, "g", time.Now().Add(ackBudget)); err != nil {
+					t.Fatal(err)
+				}
+			case "lost":
+				u := gate["main"]
+				u.waitUntil = time.Now().Add(-time.Second)
+				gate["main"] = u
+			}
+			if outcome != "lost" {
+				gate.consumeAck(streamAck("main", 0))
+			}
+			tick()
+			gate.consumeAck(streamAck("main", 0))
+			tick()
+			if outcome == "revoke" || outcome == "expired" {
+				if len(frames) != 2 {
+					t.Fatal("stale final sent")
+				}
+			} else if len(frames) != 3 || !strings.Contains(string(frames[2].Body), "done") {
+				t.Fatal("wrong deferred final count", len(frames))
+			}
+		})
+	}
+}
+
+func TestFollowStoppedSideHistory(t *testing.T) {
+	ctx := t.Context()
+	requests := make(chan Request, 3)
+	r := followRuntime(t, func(_ context.Context, q Request) (string, error) {
+		requests <- q
+		return "done", nil
+	})
+	r.receive(ctx, "g", followMessage(t, "main", "monitor build"))
+	r.receive(ctx, "g", followMessage(t, "side", "What is 2+2?"))
+	var side string
+	for id, entry := range loadState(t, r.store).Tasks {
+		if entry.Side {
+			side = id
+		}
+	}
+	if err := r.Control(ctx, "stop", side); err != nil {
+		t.Fatal(err)
+	}
+	// History can outlive the task index. Keep the original turn for audit.
+	if err := r.store.update(ctx, func(s *installationState) error {
+		delete(s.Tasks, side)
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.work(ctx)
+	r.workers.Wait()
+	r.receive(ctx, "g", followMessage(t, "next", "run next"))
+	r.work(ctx)
+	r.workers.Wait()
+	if len(requests) != 2 {
+		t.Fatal("unexpected execution count")
+	}
+	<-requests
+	if q := <-requests; q.ChatOnly || q.Text != "run next" || len(q.History) != 1 || q.History[0].Text != "monitor build" {
+		t.Fatalf("wrong privileged history: %+v", q)
 	}
 }
