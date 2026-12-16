@@ -32,3 +32,11 @@ Round 1 built from `release/hui-v0.3.182` at `d22f2e04` and pushed as `bff86341a
 Formatting, `go vet ./...`, `go test ./...` (179 packages with tests), `nsh check`, the browser canvas check and all three new Console regression tests passed. The full Console script reported 7 failing files after retries (248 test files): chat-file-paste, chat-markdown-tables, dialog-sheet, mobile-popup, plugin-canvas, scroll-memory and settings-plugins. In plugin-canvas, the existing “the plugins loaded in a topic are kept with it” drag test failed with “the test did not end in 30 s”; that timeout also reproduced on the unmodified base. The other failures have not all been isolated. Review these before shipping.
 
 Temporary Go 1.25.5, Node 22.20.0, mise 2026.12.7, Rust 1.99.1 and nsh 0.8.0 with web runtime, no persistent installs or dependency changes. No manual inspection of the live dropdown or device test. Verify both workspace directions and a manual switch followed by refresh on a real client. No merge, release or deployment.
+
+## factory · review · 2026-12-16 23:38
+head: bff86341ac7f1e228ec4e8a202822ea5c63adbc8
+verdict: pass
+notes:
+- No P0 or P1. Opening Factory beside a thread selects the unique board for that workspace's GitHub repository, keeps a manual choice through refresh, and uses the existing fallback when there is no unique match.
+- gofmt, go vet and go test passed. nsh check passed. The three new Factory tests passed.
+- The live dropdown was not opened. An existing plugin-canvas drag timeout still fails; that test is unchanged on this branch.
