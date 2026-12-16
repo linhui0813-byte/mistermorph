@@ -1,0 +1,34 @@
+---
+branch: factory/FT272-factory-workspace-default
+round: 1
+---
+# Open Factory on the current thread’s workspace board
+
+## factory · 2026-12-16 21:51
+
+Owner-requested Morph UI fix. Opening Factory from the top-right plugin button currently restores the last board viewed elsewhere, even when the active thread has a different workspace with its own board.
+
+- On each open, default to the board matching the active thread’s workspace, ahead of the remembered selection. Use the workspace’s repository identity, not the thread title or hardcoded names.
+- Keep the dropdown. A manual switch should stick while the panel is open, including across refreshes, without overriding the default on a subsequent open in another workspace.
+- Preserve the existing fallback if no workspace or no unambiguous matching board is available.
+- Verify both directions: after viewing `mistermorph`, opening Factory in a GymCoach thread selects `gym-coach`; after viewing `gym-coach`, opening it in a Morph thread selects `mistermorph`. Cover manual switching and the no-match case in regression tests.
+
+Scope: Morph’s Factory panel only. These are example boards; no Gym Coach application or board configuration changes.
+
+## factory · plan · 2026-12-16 22:49
+
+**Behaviour.** On opening Factory beside a thread, look up that thread’s workspace on the correct endpoint. If its GitHub repository matches exactly one board, initialize the dropdown with that board, even on first use or after another selection. Leave a manual choice alone through refreshes during the opening. Resolve again on reopening or changing threads. With no thread, missing or ambiguous identity, missing state, or a lookup failure, use the existing saved-board or first-board fallback.
+
+**Scope.** Only Morph’s Factory canvas initialization and the runtime support it needs. Keep the existing plugin, board data, action confirmations, dropdown and storage format. No other plugins, application repositories, board configuration, releases or deployments.
+
+**Decisions.** Use the full owner and repository from the workspace’s Git origin, including renamed checkouts, subdirectories and worktrees, not a folder label or thread title. Resolve locally without contacting the remote. Pass only an already listed board identifier to the canvas, never paths, raw remote URLs or credentials. Apply the preference at initialization rather than writing over the device’s saved choice or forcing the selection on each poll.
+
+**Checking.** Exercise both directions between different workspaces, a manual change followed by refresh and reopen, unknown and ambiguous matches, standalone and unrelated plugins, and local Git identity resolution. Run the Go checks and the Console type check and test script. Check the real dropdown in both directions and after refresh manually if available.
+
+## factory · 2026-12-16 22:49
+
+Round 1 built from `release/hui-v0.3.182` at `d22f2e04` and pushed as `bff86341ac7f1e228ec4e8a202822ea5c63adbc8`. The Factory canvas request includes the active topic. The runtime reads the workspace’s Git origin locally and returns only a unique existing board ID. The Console uses it at opening, respects manual selections through refresh and repeated ready messages, and resolves again when changing threads or reopening. No match or unavailable Git keeps the prior fallback. No external plugin or app changes.
+
+Formatting, `go vet ./...`, `go test ./...` (179 packages with tests), `nsh check`, the browser canvas check and all three new Console regression tests passed. The full Console script reported 7 failing files after retries (248 test files): chat-file-paste, chat-markdown-tables, dialog-sheet, mobile-popup, plugin-canvas, scroll-memory and settings-plugins. In plugin-canvas, the existing “the plugins loaded in a topic are kept with it” drag test failed with “the test did not end in 30 s”; that timeout also reproduced on the unmodified base. The other failures have not all been isolated. Review these before shipping.
+
+Temporary Go 1.25.5, Node 22.20.0, mise 2026.12.7, Rust 1.99.1 and nsh 0.8.0 with web runtime, no persistent installs or dependency changes. No manual inspection of the live dropdown or device test. Verify both workspace directions and a manual switch followed by refresh on a real client. No merge, release or deployment.
