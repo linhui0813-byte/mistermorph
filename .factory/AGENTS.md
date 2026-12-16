@@ -3,16 +3,30 @@
 These rules apply to every item on `linhui0813-byte/mistermorph`, including
 fix rounds, repeat reviews and individual items in a batch ship.
 
+## If a folder is busy, skip cleanup
+
+Before either cleanup stage, check all folders needed for that item (build
+and review before Ready; build, review and ship after a verified Ship).
+If any is in use, locked by another run, or cannot be confirmed idle, skip
+**the entire cleanup for that item** immediately. This also applies to manual
+cleanup requests. Do not wait, poll, retry, take over locks or delete files.
+Report `skipped — busy` and name the affected folder. A run's own lock alone
+is not a sign of other activity; its task processes must still be finished.
+
+A recorded busy skip does not block an otherwise passing review or change a
+verified Ship result. It is not a completed cleanup. All other review and
+Ship requirements still apply.
+
 ## Before every move to Ready
 
 - Once the task's processes have stopped, the builder and reviewer each remove
   unused files and caches from their own task directories. Examples include
   throwaway test homes, scratch files, redundant logs and stale build outputs.
 - Keep dependencies, caches and diagnostics still needed for fixes or retests.
-- Before moving the item from `review/` to `ready/`, the reviewer verifies both
-  cleanups and records the result in the review notes. “Nothing to remove” is a
-  valid result. If either check is incomplete, leave the item in `review/` and
-  report the blocker.
+- Before moving the item from `review/` to `ready/`, the reviewer records the
+  busy skip above or verifies and records both cleanup results in the review
+  notes. “Nothing to remove” is a valid result. If either check is incomplete
+  for any other reason, leave the item in `review/` and report the blocker.
 
 ## After each successful Ship
 
