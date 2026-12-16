@@ -1,3 +1,7 @@
+---
+branch: factory/FT273-wecom-two-way-factory-alerts
+round: 1
+---
 # Two-way WeCom: let Harry start a private chat with Factory updates
 
 ## factory · 2026-12-16 23:12
@@ -14,3 +18,21 @@ Integration: the existing state-relative `factory-alerts/monitor.sqlite` is read
 Reference: `.factory/references/FT273/wecom-two-way-e07cefa5.draft.patch` is an untested starting point for `release/hui-v0.3.190` at `e07cefa5`, not a finished solution. Keep the configured Factory base and item branch. Implement and test the feature there, and provide a tested integration for the newer private Console path on the custom release, accounting for FT271 overlap. Do not import unrelated customizations or change either base. Document any remaining device verification and configuration requirements.
 
 Acceptance: using an isolated fake transport and database, prove a real change produces one correctly addressed notification without an inbound callback, normal replies still work, and no other chat gets anything. Exercise disabled, stale and revoked consent, reconnect, restart, re-pair, duplicate, transient failure, missing or late acknowledgement, unsupported transport, hostile data, wrong repo and unchanged input. Run required Go and Console checks plus focused race tests. No live sends, enabling access, deployment, restart or shipping as part of the build.
+
+## factory · plan · 2026-12-17 00:23
+
+**Behaviour.** In authenticated WeCom settings, show a separate private Factory alert switch and any missing prerequisite. Start off. Bind an explicit opt-in to the current pairing and the collector's high-water mark. On subsequent changes, send a short summary and action cue through the native private socket. Keep ordinary replies independent. Stop on revocation or replacement. Retry a safe pre-write failure, but surface invalid data or uncertain delivery instead of replaying it.
+
+**Scope.** Only this fork's board and Build, Review and Ship batches from the existing collector, read-only. Implement on the configured release; provide a separate tested integration for the later private Console path at `e07cefa5`, taking FT271 into account. No general send capability, background collector, runtime configuration change, live sends or deployment.
+
+**Decisions.** Require a verified private transport and byte limit as well as consent. Use the existing authorization and state fences, durable event IDs, bounded data and a closed message vocabulary. Prefer omitting an untrusted title to disclosing arbitrary content. Keep ambiguous attempts visible for manual reconciliation.
+
+**Checking.** Use synthetic databases, private socket and acknowledgement fixtures. Cover baseline, routing, normal replies, hostile data, restart and reconnect, stale or revoked access, duplicate events, retry and uncertainty. Run formatting, Go vet and tests, focused race checks, Console checks and the scripted Console suite. Verify real tenant support and device visibility separately before activation.
+
+## factory · 2026-12-17 00:23
+
+Built `3e937764ead6574294f4dcc562fa3791f99fcd4e` on `release/hui-v0.3.182` at `d22f2e04`. Separate default-off consent, validated read-only collector input, pairing-bound durable progress, safe non-write retry and explicit uncertain delivery. No new general send or job permission. Only allowlisted short titles are included. See `docs/wecom-factory-alerts.md`. The separate patch for `e07cefa5` applies after FT271 at `8675f468`; neither base changed.
+
+Formatting, Go vet and the full Go suite passed (179 packages with tests). Focused race tests passed on the release, a scratch combination with FT271 and the newer private integration using Go 1.26.6 (one proxy test passed on rerun). Synthetic database and socket tests covered unsolicited private delivery, ordinary replies, consent, restarts, retries and ACKs. Both Console checks, the new WeCom settings tests and all 13 browser files per version passed after supplying the temporary web runtime. Temporary tools only: pip go-bin 1.25.5 and 1.26.6, nsh 0.8.0 web component.
+
+Console tests failed after retry: `dialog-sheet.test.tsx: expected 104.503 to be greater than 110`. Seven headless files still failed on the release: chat-markdown-tables, dialog-sheet, font-size, mobile-nav-morph, mobile-popup, plugin-canvas and settings-plugins. Chat-paste-intent passed separately. Six failed on the newer path: chat-detail-panel, chat-file-paste, chat-topic-touch-drag, mobile-nav-sink, plugin-canvas and settings-plugins. Cause not established; investigate before Ready. No manual UI or live tenant/device verification, sends, activation, deployment or shipping. Verify private transport support and byte limit before configuration and separate owner opt-in.
