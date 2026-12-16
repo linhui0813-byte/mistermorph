@@ -249,6 +249,9 @@ func (s *store) settle(ctx context.Context, generation string, f frame, now time
 		return errFrame
 	}
 	return s.update(ctx, func(state *installationState) error {
+		if state.Binding != nil && state.Binding.factory != nil && state.Binding.factory.Request != "" && state.Binding.factory.Request == f.Headers.RequestID {
+			return state.Binding.factory.settle(generation, f)
+		}
 		var id string
 		var index int
 		for key, d := range state.Deliveries {

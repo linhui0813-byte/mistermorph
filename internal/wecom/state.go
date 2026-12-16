@@ -20,6 +20,7 @@ var (
 )
 
 type binding struct {
+	factory                         *factoryGrant // independently sealed, never serialized in the pairing
 	Handle, Bot, User, Organization string
 	Activated                       time.Time
 	Eligible                        bool
@@ -127,6 +128,11 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		s.readFactory(&state)
+		var factoryScope string
+		if state.Binding != nil && state.Binding.factory != nil {
+			factoryScope = state.factoryScope()
+		}
 		if err := change(&state); err != nil {
 			if errors.Is(err, errNoChange) {
 				return nil
@@ -134,6 +140,16 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 			return err
 		}
 		if persist {
+			// Never re-sign an existing choice for a different owner or epoch.
+			if factoryScope != "" && (state.Binding == nil || state.Binding.factory == nil || !state.Enabled || state.factoryScope() != factoryScope) {
+				if state.Binding != nil {
+					state.Binding.factory = nil
+				}
+				if s.revokeFactory() != nil {
+					s.failed = true
+					return errState
+				}
+			}
 			if err := s.commit(state); err != nil {
 				s.failed = true
 				return errState
@@ -163,7 +179,10 @@ func (s *store) commit(state installationState) error {
 	if err := s.save(s.path, state); err != nil {
 		return err
 	}
-	return fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{Current: next}, fsstore.FileOptions{})
+	if err := fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{Current: next}, fsstore.FileOptions{}); err != nil {
+		return err
+	}
+	return s.commitFactory(&state)
 }
 
 func (state *installationState) authorized(scope authorization) bool {
@@ -179,6 +198,9 @@ func (s *store) setEnabled(ctx context.Context, enabled, unpair bool) error {
 			clear(state.Deliveries)
 			state.purgeAsks("")
 			clear(state.Approvals)
+		}
+		if !enabled && state.Binding != nil {
+			state.Binding.factory = nil
 		}
 		if unpair {
 			state.Binding = nil
@@ -235,6 +257,7 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 			return nil
 		}
 		if c.Text.Content == "/clear" {
+			state.Binding.factory = nil
 			state.Turns = nil
 			clear(state.Tasks)
 			clear(state.Deliveries)

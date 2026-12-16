@@ -35,8 +35,9 @@ after the associated task is stopped, if the wire write already began.
 
 Keep `wecom.verified_proactive_limit` at zero until the intended tenant has
 verified private proactive delivery, the Markdown byte limit and receipt
-after inactivity. With the limit unset, the runtime only attempts prompt
-passive finals using the original callback. The local passive cutoff is five
+after inactivity. With both delivery limits unset, the runtime only attempts prompt
+passive finals using the original callback. [Private Factory alerts](wecom-factory-alerts.md)
+require their own verified limit and signed-in permission. The local passive cutoff is five
 seconds. The SDK does not establish the tenant's callback lifetime.
 
 - To consult a peer, list exact `NAME=INSTANCE_ID` entries in

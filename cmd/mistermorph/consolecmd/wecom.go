@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/quailyquaily/mistermorph/agent"
@@ -37,7 +38,7 @@ import (
 
 var wecomLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-func prepareWeCom(reader *viper.Viper, enabled bool, node *agentlink.Node) *wecom.Runtime {
+func prepareWeCom(reader *viper.Viper, enabled bool, node *agentlink.Node, authActive bool) *wecom.Runtime {
 	paths := runtimepaths.FromReader(reader)
 	config := wecom.Config{
 		Bot:               strings.TrimSpace(reader.GetString("wecom.bot_id")),
@@ -47,6 +48,7 @@ func prepareWeCom(reader *viper.Viper, enabled bool, node *agentlink.Node) *weco
 		ProactiveLimit:    reader.GetInt("wecom.verified_proactive_limit"),
 		Heartbeat:         reader.GetBool("wecom.heartbeat"),
 	}
+	configureFactoryAlerts(reader, &config, authActive && consolePasswordConfigured(reader.GetString("console.password"), reader.GetString("console.password_hash")))
 	if !enabled && !wecom.HasState(paths.StateDir) {
 		return nil
 	}
@@ -139,6 +141,24 @@ func newWeComGuard(reader *viper.Viper, approvals guard.ApprovalStore) (*guard.G
 	}
 	snapshot.Config.Enabled = snapshot.Enabled
 	return guard.New(snapshot.Config, nil, approvals), nil
+}
+
+// Installation verification alone cannot opt a pairing in. Keep the general
+// proactive limit and every job, tool and heartbeat capability independent.
+func configureFactoryAlerts(reader *viper.Viper, config *wecom.Config, authenticated bool) {
+	config.FactoryLimit, _ = strconv.Atoi(reader.GetString("wecom.verified_factory_limit"))
+	config.FactoryCheck = nil
+	if !authenticated || !reader.GetBool("guard.enabled") || !reader.GetBool("guard.redaction.enabled") {
+		return
+	}
+	policy, err := newWeComGuard(reader, nil)
+	if err != nil || !policy.Enabled() {
+		return
+	}
+	config.FactoryCheck = func(ctx context.Context, msg string) bool {
+		checked, err := checkWeComOutput(ctx, policy, msg)
+		return err == nil && checked == msg
+	}
 }
 
 func checkWeComOutput(ctx context.Context, policy *guard.Guard, content string) (string, error) {
@@ -407,16 +427,17 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Action    string          `json:"action"`
-		Task      string          `json:"task"`
-		Approval  string          `json:"approval"`
-		Final     string          `json:"final"`
-		Part      int             `json:"part"`
-		Job       string          `json:"job"`
-		Target    string          `json:"target"`
-		Text      string          `json:"text"`
-		Operation string          `json:"operation"`
-		Candidate wecom.Candidate `json:"candidate"`
+		FactoryRevision string          `json:"factory_revision"`
+		Action          string          `json:"action"`
+		Task            string          `json:"task"`
+		Approval        string          `json:"approval"`
+		Final           string          `json:"final"`
+		Part            int             `json:"part"`
+		Job             string          `json:"job"`
+		Target          string          `json:"target"`
+		Text            string          `json:"text"`
+		Operation       string          `json:"operation"`
+		Candidate       wecom.Candidate `json:"candidate"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
@@ -427,6 +448,8 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
 	var err error
 	result := map[string]any{"ok": true}
 	switch input.Action {
+	case "enable_factory_alerts", "disable_factory_alerts":
+		err = runtime.SetFactoryAlerts(r.Context(), input.FactoryRevision, input.Action == "enable_factory_alerts")
 	case "pair":
 		result["code"], err = runtime.BeginPairing(r.Context())
 	case "resend":

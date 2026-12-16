@@ -194,6 +194,7 @@ func Apply(v *viper.Viper) {
 	v.SetDefault("wecom.bot_id", "")
 	v.SetDefault("wecom.bot_secret", "")
 	v.SetDefault("wecom.freshness_verified", false)
+	v.SetDefault("wecom.verified_factory_limit", 0)
 	v.SetDefault("wecom.verified_proactive_limit", 0)
 	v.SetDefault("wecom.host_actions", false)
 	v.SetDefault("wecom.heartbeat", false)
