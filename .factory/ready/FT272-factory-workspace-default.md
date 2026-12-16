@@ -40,3 +40,9 @@ notes:
 - No P0 or P1. Opening Factory beside a thread selects the unique board for that workspace's GitHub repository, keeps a manual choice through refresh, and uses the existing fallback when there is no unique match.
 - gofmt, go vet and go test passed. nsh check passed. The three new Factory tests passed.
 - The live dropdown was not opened. An existing plugin-canvas drag timeout still fails; that test is unchanged on this branch.
+
+## factory · 2026-12-17 01:08
+
+**Ship blocked.** The reviewed head `bff86341` merged cleanly into `release/hui-v0.3.182` at `d22f2e04`. The affected `tests/plugin-canvas.test.tsx` suite passed 19/20. The existing “the plugins loaded in a topic are kept with it” edge-drag check failed repeatedly: “the test did not end in 30 s”. It also failed in isolation on the unchanged base (35.7 s). The drag test is identical on both trees; no unrelated fix or weakened assertion was added. The broader Console run timed out during retries, with additional failures outside the changed files.
+
+The three new Factory tests, browser canvas check, `nsh check`, affected Go packages, formatting, `go vet ./...` and `go test ./...` passed (179 packages with tests). Temporary mise 2026.12.7, Go 1.25.5, Rust wasm target and nsh web component were used. No live dropdown check. Rolled back the local merge. No release push, tag or deployment. FT272 stays in `ready/` pending a passing canvas run.
