@@ -51,7 +51,7 @@ func (s *store) completeResult(ctx context.Context, id, content string, now time
 			return errScope
 		}
 		d := delivery{
-			Scope: t.Scope, Final: randomToken(), Content: content, State: "pending",
+			Scope: t.Scope, Final: randomToken(), Content: content, State: "pending", NoHistory: t.Side,
 			Generation: t.Generation, Request: t.Request, Expires: now.Add(24 * time.Hour),
 		}
 		d.Wire = content
@@ -132,6 +132,7 @@ type resend struct {
 // authorization check and durable attempt precede the externally visible write.
 func (s *store) writeDelivery(ctx context.Context, id, generation string, now time.Time, limit int, retry *resend, write func(frame) error) error {
 	var outbound frame
+	var streamed bool
 	err := s.update(ctx, func(state *installationState) error {
 		d, ok := state.Deliveries[id]
 		if !ok || !state.authorized(d.Scope) || generation == "" || !now.Before(d.Expires) {
@@ -164,6 +165,10 @@ func (s *store) writeDelivery(ctx context.Context, id, generation string, now ti
 			if d.Generation != generation || (!d.SendBy.IsZero() && !now.Before(d.SendBy)) {
 				return errScope
 			}
+			if t := state.Tasks[id]; t.Streaming {
+				d.Final = t.ID
+				d.Purpose = "stream-final"
+			}
 			outbound, err = finishedReply(d.Request, d.Final, d.wireContent())
 			if err != nil {
 				return err
@@ -182,9 +187,31 @@ func (s *store) writeDelivery(ctx context.Context, id, generation string, now ti
 			State: "attempting", Started: now, Part: d.AcceptedParts,
 		})
 		d.State = "attempting"
+		// A callback ACK cannot distinguish a progress frame from the final.
+		if d.Purpose == "stream-final" && outbound.Command == respond {
+			streamed = true
+			d.State = "unknown"
+			d.Attempts[len(d.Attempts)-1].State = "stream_attempt"
+		}
 		state.Deliveries[id] = d
 		return nil
 	}, func() error { return write(outbound) })
+	if streamed && (err == nil || errors.Is(err, errNotWritten)) {
+		// Never attribute an ACK for a progress frame to this final.
+		_ = s.update(ctx, func(state *installationState) error {
+			d := state.Deliveries[id]
+			if d.State != "unknown" || len(d.Attempts) == 0 || d.Attempts[len(d.Attempts)-1].State != "stream_attempt" {
+				return errNoChange
+			}
+			d.State = "sent_unverified"
+			if err != nil {
+				d.State = "failed"
+			}
+			d.Attempts[len(d.Attempts)-1].State = d.State
+			state.Deliveries[id] = d
+			return nil
+		}, nil)
+	}
 	if errors.Is(err, errNotWritten) {
 		_ = s.recordNonWrite(ctx, id, outbound, now, retry == nil)
 	}
@@ -229,11 +256,15 @@ func (s *store) recordNonWrite(ctx context.Context, id string, outbound frame, n
 	}, nil)
 }
 
-func statusDelivery(t task, now time.Time) delivery {
+func statusDelivery(t task, _ time.Time) delivery {
+	content := "Working on " + taskLabel(t.ID)
+	if t.Queued {
+		content = "Queued " + taskLabel(t.ID)
+	}
 	return delivery{
-		Scope: t.Scope, Final: randomToken(), Content: "Working on " + taskLabel(t.ID),
+		Scope: t.Scope, Final: randomToken(), Content: content,
 		State: "pending", Generation: t.Generation, Request: t.Request,
-		Expires: now.Add(ackBudget), Notice: true,
+		Expires: t.Created.Add(ackBudget), Notice: true,
 	}
 }
 
@@ -306,6 +337,10 @@ func (s *store) settle(ctx context.Context, generation string, f frame, now time
 }
 
 func (s *store) reconcileDeliveries(ctx context.Context, liveGeneration string, now time.Time) error {
+	return s.reconcileOutbox(ctx, liveGeneration, now, 0)
+}
+
+func (s *store) reconcileOutbox(ctx context.Context, liveGeneration string, now time.Time, limit int) error {
 	return s.update(ctx, func(state *installationState) error {
 		changed := false
 		for id, d := range state.Deliveries {
@@ -322,6 +357,15 @@ func (s *store) reconcileDeliveries(ctx context.Context, liveGeneration string, 
 			}
 			if d.State == "pending" && len(d.Parts) == 0 && (d.Generation != liveGeneration || (!d.SendBy.IsZero() && !now.Before(d.SendBy))) {
 				d.State = "expired"
+				// Only an unattempted final may change transports. Recheck
+				// both admission-time permission and the current policy.
+				t := state.Tasks[id]
+				if limit > 0 && t.AllowDelayed && t.Scope == d.Scope && state.authorized(t.Scope) && state.Binding.Eligible && len(d.Attempts) == 0 && !d.Notice && now.Before(d.Expires) {
+					if parts, err := planParts(taskLabel(id), d.Content, limit); err == nil {
+						d.Parts, d.State = parts, "pending"
+						d.Request, d.Generation, d.Wire, d.SendBy = "", "", "", time.Time{}
+					}
+				}
 				dirty = true
 			}
 			if !now.Before(d.Expires) && d.Content != "" {
@@ -354,4 +398,41 @@ func pendingDeliveries(state *installationState, generation string, now time.Tim
 		return state.Deliveries[ids[i]].Expires.Before(state.Deliveries[ids[j]].Expires)
 	})
 	return ids
+}
+
+// Fixed local outcomes contain no model text, tool output or error details.
+func (s *installationState) terminalNotice(t task, content string, now time.Time) {
+	d := statusDelivery(t, now)
+	d.Content = taskLabel(t.ID) + content
+	if t.Delayed || !now.Before(d.Expires) {
+		d.Request, d.Generation = "", ""
+		d.Parts = []string{d.Content}
+		d.Expires = now.Add(24 * time.Hour)
+	}
+	s.Deliveries[t.ID] = d
+}
+
+// Passive-only installations cannot switch to proactive delivery. Reserve
+// one unfinished frame before writing and keep the original callback budget.
+func (r *Runtime) progress(ctx context.Context, generation string, now time.Time, write func(frame) error) {
+	var f frame
+	_ = r.store.update(ctx, func(s *installationState) error {
+		for id, t := range s.Tasks {
+			if t.Generation != generation || t.Streaming || !s.authorized(t.Scope) || (t.State != "running" && t.State != "pending") || !now.Before(t.Created.Add(ackBudget)) {
+				continue
+			}
+			if !t.Monitor && now.Sub(t.Created) < 400*time.Millisecond {
+				continue
+			}
+			var err error
+			f, err = streamReply(t.Request, id, "Working on "+taskLabel(id), false)
+			if err != nil {
+				return err
+			}
+			t.Streaming = true
+			s.Tasks[id] = t
+			return nil
+		}
+		return errNoChange
+	}, func() error { return write(f) })
 }

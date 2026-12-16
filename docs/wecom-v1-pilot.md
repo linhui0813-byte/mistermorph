@@ -31,12 +31,54 @@ An uncertain part is held for late acknowledgment or one confirmed proactive
 resend within its original window. A notification or acknowledgment can arrive
 after the associated task is stopped, if the wire write already began.
 
+## Follow-ups during private work
+
+A recognized monitor gets a receipt on the next socket tick. Other slow
+requests get one after a short grace period. A quick answer can stand alone.
+Ask `status` or `进度` for the oldest active task ID and its recorded state.
+English and Chinese phrase matching is intentionally limited. Up to two
+independent questions can use isolated text inference without tools or the
+primary conversation history. Ambiguous requests may be queued as work.
+The release admits at most eight outstanding primary requests, including
+the running one. It explicitly refuses conflicts when delayed replies are
+unavailable or the queue is full. Queue time counts against the hour.
+
+With verified delayed delivery, a receipt spends the passive callback and
+the labeled final goes to the same eligible binding. Only an unattempted
+final can change transport on reconnect. With passive delivery alone, an
+unfinished update and its final share the callback and stream ID. A callback
+acknowledgment cannot identify which update was accepted, so a successful
+stream write remains `sent_unverified`. A late passive result cannot be sent
+after the five-second cutoff. Review approval requests in Console.
+
+### Separate persistent Console integration
+
+`docs/wecom-direct-followups.patch` targets only the custom snapshot
+`5de10b8c`. Apply it once to a clean export of that snapshot with
+`git apply` and run the following in the export.
+
+```sh
+go test -race ./internal/wecom ./cmd/mistermorph/consolecmd -run 'TestDirectFollow|TestConsoleDirectTopic|TestConsoleRevocation|TestWeComConsole'
+```
+
+This path keeps the one-use owner grant and per-topic runner. Conflicting
+actions receive a refusal because the five-second start window cannot
+safely span a queue wait. Side answers have no topic or action grant.
+Direct progress and the final use the original stream on the live socket.
+Disconnect or revocation suppresses outstanding replies. The direct path
+reserves both message and callback fingerprints against its existing
+8,192-entry receipt cap, including for refusals. It fails closed at the
+cap without evicting prior receipts. The private question limit is 900 seconds. The primary
+reserves five seconds for delivery within its one-hour grant. Confirm stream
+lifetime, replacement behavior and receipt visibility in a controlled tenant
+before relying on long passive streams.
+
 ## Controlled pilot features
 
 Keep `wecom.verified_proactive_limit` at zero until the intended tenant has
 verified private proactive delivery, the Markdown byte limit and receipt
 after inactivity. With the limit unset, the runtime only attempts prompt
-passive finals using the original callback. The local passive cutoff is five
+passive stream updates and finals using the original callback. The local passive cutoff is five
 seconds. The SDK does not establish the tenant's callback lifetime.
 
 - To consult a peer, list exact `NAME=INSTANCE_ID` entries in

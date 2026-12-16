@@ -26,6 +26,7 @@ type Config struct {
 type Request struct {
 	ID, Conversation, Text string
 	Approval               string
+	ChatOnly               bool
 	History                []Turn
 }
 
@@ -203,6 +204,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 func (r *Runtime) receive(ctx context.Context, generation string, incoming callback) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.blocked || r.status != connected || generation == "" || (r.generation != "" && r.generation != generation) || ctx.Err() != nil {
+		return
+	}
 	r.generation = generation
 	now := time.Now()
 	if r.pairing != nil && now.Before(r.pairing.expires) {
@@ -224,8 +228,11 @@ func (r *Runtime) tick(ctx context.Context, generation string, write func(frame)
 	defer r.mu.Unlock()
 	r.generation = generation
 	now := time.Now()
-	if err := r.store.reconcileDeliveries(ctx, generation, now); err != nil {
+	if err := r.store.reconcileOutbox(ctx, generation, now, r.proactiveLimit()); err != nil {
 		return
+	}
+	if r.proactiveLimit() == 0 {
+		r.progress(ctx, generation, now, write)
 	}
 	select {
 	case manual := <-r.manual:
@@ -250,7 +257,7 @@ func (r *Runtime) work(ctx context.Context) {
 	defer r.mu.Unlock()
 	now, generation := time.Now(), r.generation
 	if generation == "" {
-		_ = r.store.reconcileDeliveries(ctx, "", now)
+		_ = r.store.reconcileOutbox(ctx, "", now, r.proactiveLimit())
 	}
 	r.advancePeer(ctx, now)
 	if now.Sub(r.lastRecovery) >= time.Second {
@@ -264,7 +271,21 @@ func (r *Runtime) work(ctx context.Context) {
 	var pendingTask task
 	var request Request
 	err := r.store.view(ctx, func(state *installationState) error {
+		busy := false
+		for id := range r.active {
+			if !state.Tasks[id].Side {
+				busy = true
+			}
+		}
 		for _, t := range state.Tasks {
+			if t.State == "approval_wait" || t.State == "peer_wait" {
+				busy = true
+			}
+		}
+		for _, t := range state.Tasks {
+			if busy && !t.Side {
+				continue
+			}
 			if (t.State == "pending" || t.State == "approval_ready") && state.authorized(t.Scope) &&
 				(pendingTask.ID == "" || t.Created.Before(pendingTask.Created)) {
 				pendingTask = t
@@ -272,10 +293,16 @@ func (r *Runtime) work(ctx context.Context) {
 		}
 		if pendingTask.ID != "" {
 			request = Request{
-				ID: pendingTask.ID, Text: pendingTask.Text, Approval: pendingTask.Approval,
+				ID: pendingTask.ID, ChatOnly: pendingTask.Side, Text: pendingTask.Text, Approval: pendingTask.Approval,
 				Conversation: state.conversation(pendingTask),
 			}
+			if pendingTask.Side {
+				return nil
+			}
 			for _, turn := range state.Turns {
+				if state.Tasks[turn.ID].Side {
+					continue
+				}
 				if now.Before(turn.At.Add(24*time.Hour)) && turn.ID != pendingTask.ID && (turn.Role == "assistant" || !turn.At.After(pendingTask.Created)) {
 					request.History = append(request.History, turn)
 				}
@@ -286,11 +313,15 @@ func (r *Runtime) work(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if pendingTask.ID == "" || len(r.active) > 0 {
+	if pendingTask.ID == "" || len(r.active) >= 3 {
 		return
 	}
 	_ = r.store.startTask(ctx, pendingTask.ID, now, func(t task) error {
-		taskCtx, cancel := context.WithDeadline(ctx, t.Created.Add(time.Hour))
+		limit := time.Hour
+		if t.Side {
+			limit = 900 * time.Second
+		}
+		taskCtx, cancel := context.WithDeadline(ctx, t.Created.Add(limit))
 		r.active[t.ID] = cancel
 		r.workers.Add(1)
 		go r.runTask(taskCtx, t.ID, request, cancel)
@@ -306,20 +337,31 @@ func (r *Runtime) runTask(ctx context.Context, id string, request Request, cance
 		delete(r.active, id)
 		r.mu.Unlock()
 	}()
-	if ctx.Err() != nil {
-		return
+	var answer string
+	err := ctx.Err()
+	if err == nil {
+		answer, err = r.answer(ctx, request)
 	}
-	answer, err := r.answer(ctx, request)
 	if err == nil && strings.TrimSpace(answer) != "" {
 		err = r.store.complete(ctx, id, answer, time.Now(), r.proactiveLimit())
 		if err == nil {
 			return
 		}
 	}
-	_ = r.store.update(ctx, func(state *installationState) error {
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), ackBudget)
+	defer stop()
+	_ = r.store.update(cleanup, func(state *installationState) error {
 		t, ok := state.Tasks[id]
-		if ok && t.State == "running" {
+		if ok && t.State == "running" && state.authorized(t.Scope) {
 			t.State = "failed"
+			msg := "Task failed."
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				msg = "Task timed out."
+				t.State = "expired"
+			}
+			if r.proactiveLimit() > 0 || time.Now().Before(t.Created.Add(ackBudget)) {
+				state.terminalNotice(t, msg, time.Now())
+			}
 			state.Tasks[id] = t
 		}
 		return nil
@@ -508,7 +550,7 @@ func (r *Runtime) Resend(ctx context.Context, task, final string, part int) erro
 func (r *Runtime) StartAction(ctx context.Context, request Request, start func() error) error {
 	return r.store.access(ctx, func(state *installationState) error {
 		t, ok := state.Tasks[request.ID]
-		if !ok || t.State != "running" || !state.authorized(t.Scope) ||
+		if !ok || t.Side || t.State != "running" || !state.authorized(t.Scope) ||
 			state.conversation(t) != request.Conversation || !time.Now().Before(t.Created.Add(time.Hour)) {
 			return errScope
 		}

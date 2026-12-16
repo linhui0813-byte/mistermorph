@@ -158,12 +158,15 @@ func command(name, id string, body any) frame {
 }
 
 func finishedReply(request, stream, content string) (frame, error) {
+	return streamReply(request, stream, content, true)
+}
+func streamReply(request, stream, content string, finish bool) (frame, error) {
 	if !identifier(request) || !identifier(stream) || content == "" || !utf8.ValidString(content) || len(content) > passiveLimit {
 		return frame{}, errFrame
 	}
 	return command(respond, request, map[string]any{
 		"msgtype": "stream",
-		"stream":  map[string]any{"id": stream, "finish": true, "content": content},
+		"stream":  map[string]any{"id": stream, "finish": finish, "content": content},
 	}), nil
 }
 

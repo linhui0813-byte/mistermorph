@@ -165,6 +165,20 @@ func runWeComTask(ctx context.Context, reader *viper.Viper, paths runtimepaths.P
 		return "", err
 	}
 	defer closeWeComClient(client)
+	if req.ChatOnly {
+		policy, err := newWeComGuard(reader, nil)
+		if err != nil {
+			return "", err
+		}
+		result, err := client.Chat(ctx, llm.Request{Model: route.ClientConfig.Model, Scene: "wecom.chat", MaxRetries: 1, Messages: []llm.Message{
+			{Role: "system", Content: "Answer this independent question briefly. You have no tools or task state. Do not claim to perform work or report progress. Explicitly decline any requested action."},
+			{Role: "user", Content: req.Text},
+		}})
+		if err != nil || len(result.ToolCalls) != 0 {
+			return "", errors.New("private chat unavailable")
+		}
+		return checkWeComOutput(ctx, policy, result.Text)
+	}
 	policy, err := newWeComGuard(reader, runtime.Approvals(req))
 	if err != nil {
 		return "", err
