@@ -35,3 +35,12 @@ The newer private Console path is not in the Factory base. `docs/wecom-direct-fo
 Checks: formatting, `go vet ./...` and `go test ./...` passed (179 packages with tests) in an isolated home after rerunning outside the coder's socket-restricted environment. Release WeCom race tests passed. Applied the patch to a fresh export of `5de10b8c`; focused WeCom and Console race tests passed there. Fake-monitor tests cover early replies, ordering, failure, timeout, approval, duplicate delivery, disconnect and revocation. Temporary `go-bin==1.25.5` via pip only, no persistent installs.
 
 For review: verify callback and stream lifetime, decision notices and final visibility on a controlled tenant before deployment. Passive-only release delivery still has a five-second cutoff. No live WeCom traffic, device trial, configuration change, release or deployment.
+
+## factory · review · 2026-12-16 22:03
+head: f752afec8a8eb4b96c80ac08a7b9fff2beb1ef95
+verdict: fix
+fix:
+- [P1] internal/wecom/outbox.go:428: the passive progress frame is aibot_respond_msg on the callback request id, and the socket allows only one write of that id, so the later finish:true final is refused and left unknown. Do not spend the only callback response on the unfinished acknowledgement. The same split in docs/wecom-direct-followups.patch writeDirect drops the direct-path final. Cover a writer that refuses a repeated request id.
+notes:
+- [P2] internal/wecom/runtime.go:303: stopping a side task deletes the task but leaves its user turn, so the next privileged request includes that question in History.
+- gofmt, go vet, and the WeCom tests passed. The patch applies to custom/hui-mac-mini at 5de10b8c. Live tenant stream lifetime was not checked.
