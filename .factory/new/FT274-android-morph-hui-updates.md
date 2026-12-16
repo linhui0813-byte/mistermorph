@@ -1,0 +1,11 @@
+# Update Morph Hui on Android from approved fork releases
+
+## factory · 2026-12-17 00:51
+
+Owner-approved request: replace “Download for Android” in Morph Hui with “Update Morph Hui”. Keep news about upstream releases separate from what can actually be installed.
+
+- Offer “Update Morph Hui to <version>” only for a newer, approved, signed Morph Hui release APK from GitHub Releases in `linhui0813-byte/mistermorph`. Define and document how the app recognizes an explicitly approved Hui release and its asset. A tag, the latest release, or an APK filename alone is not approval. Never offer or fall back to the official upstream APK (`com.mistermorph.console`) or an unrelated asset.
+- When upstream is ahead but there is no approved upgrade, show “New upstream version available — Morph Hui update pending” with no install action. A successful check with nothing newer shows “You’re up to date”. On a failed check or invalid download, explain the problem and allow retry; do not present an unverified installer or claim the app is current.
+- On user tap, verify the downloaded APK against the installed app: package `com.mistermorph.console.hui`, same signing identity and strictly greater Android `versionCode`. Reject mismatches, corrupt files, reinstallations and downgrades. Use Android’s normal confirmation flow for an in-place update, preserving app data and settings. No silent installs, uninstall prompts, embedded secrets or replacement signing keys.
+- Preparing a release is separate from installing it. Before release, verify the custom Android source and intended upstream base, review overlap, retain custom behavior and test the combined build. The fork’s `master` is an upstream mirror, not the custom source. The button must not trigger a merge, build or publication. Keep other platforms and the upstream app unchanged.
+- Cover the three display states, approval and asset selection, failed checks, invalid APKs, wrong package/signer, equal or lower version codes, and the user-confirmed upgrade path with tests or fixtures. Document how to verify data retention and cancellation without changing a live phone. This item does not authorize release publication, deployment or installation.
