@@ -52,3 +52,13 @@ Round 2: `8675f468575d3edb61b1f9bb034b46901a6b56f4` on the existing item branch.
 Added strict single-write and simulated socket regressions, including concurrent follow-ups, approval waits, deferred finals, lost or duplicate acknowledgments, revocation and stopped side history. Formatting, `go vet ./...` and `go test ./...` passed (179 packages with tests) after rerunning with loopback available and isolated homes per test binary. Release WeCom race tests passed. The patch applied cleanly to a new export of `5de10b8c`; the patched WeCom race suite and focused Console race tests passed. Temporary `go-bin==1.25.5` via pip only; no persistent installs.
 
 For independent review: check both one-shot and stream paths, especially the lost-ACK fallback and final attribution. Live tenant stream duration and final visibility after a long wait still need a controlled test. The five-second release passive cutoff is unchanged. No live messages, changes to the custom branch, deployment or release.
+
+## factory · review · 2026-12-17 00:13
+head: 8675f468575d3edb61b1f9bb034b46901a6b56f4
+verdict: pass
+notes:
+- The lost final is fixed. A one-shot writer keeps the callback for the finished answer. The production socket lets one matching stream continue, sends the final after a lost progress ACK, and does not treat that ACK as acceptance.
+- A stopped side question stays out of the next privileged history.
+- gofmt was clean. `go vet ./...` and `go test ./...` passed. `go test -race ./internal/wecom` passed. The patch applies to custom/hui-mac-mini at 5de10b8c, and its focused race tests passed.
+- Live tenant stream lifetime was not checked.
+- cleanup: skipped — busy: build/
