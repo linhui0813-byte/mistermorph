@@ -48,3 +48,7 @@ notes:
 - Console: nsh check passed with nsh 0.8.0. tests/settings-wecom-factory.test.tsx passed, 2 tests. The seven reported files were not changed by this branch. Retried alone, these still failed: chat-markdown-tables (2 timeout cases), dialog-sheet (4 animation assertions, including expected 25.79 to be greater than 114), font-size (2 timeouts). mobile-nav-morph failed 2 animation assertions. plugin-canvas, settings-plugins and mobile-popup failed once beside other files; their isolated retries did not finish before build and ship became busy. chat-paste-intent failed beside others and passed alone. Treat the unchanged UI failures as pre-existing until compared with base; they are not the P1.
 - No live send, activation, deployment or tenant check. Private transport support and the byte limit remain unverified, as the build recorded.
 - Cleanup skipped — busy: ~/.factory/linhui0813-byte/mistermorph/build and ~/.factory/linhui0813-byte/mistermorph/ship were locked by other runs. No wait, no takeover, no deletion. Review scratch left in place.
+
+## factory · 2026-12-17 01:26
+
+Returned to New for fix round 2 of 3 on the existing branch after the round 1 P1 above. Isolate the agent settings test from the real home and database, and rerun the required Go checks with a temporary HOME. Compare the reported Console failures with the unchanged release base under the same conditions; record matching failures separately and fix only regressions attributable to FT273. Return to independent review with the results.
