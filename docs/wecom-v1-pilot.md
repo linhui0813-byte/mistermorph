@@ -3,6 +3,10 @@
 WeCom is a managed private Intelligent Robot channel. It is disabled by default.
 The Console owns one outbound TLS WebSocket to WeCom's public-cloud endpoint.
 
+[Private Factory alerts](wecom-factory-alerts.md) are a separate exception to the
+passive-only default. They require their own verified limit and signed-in
+permission. The general proactive limit below does not enable them.
+
 1. Configure a Console password and sign in. Open **Settings → Channels → WeCom**.
 2. Save the dedicated robot's Bot ID and Bot Secret. The Console stores the
    secret in the OS secret store and does not reveal it. An installation can
@@ -35,9 +39,8 @@ after the associated task is stopped, if the wire write already began.
 
 Keep `wecom.verified_proactive_limit` at zero until the intended tenant has
 verified private proactive delivery, the Markdown byte limit and receipt
-after inactivity. With both delivery limits unset, the runtime only attempts prompt
-passive finals using the original callback. [Private Factory alerts](wecom-factory-alerts.md)
-require their own verified limit and signed-in permission. The local passive cutoff is five
+after inactivity. With the limit unset, the runtime only attempts prompt
+passive finals using the original callback. The local passive cutoff is five
 seconds. The SDK does not establish the tenant's callback lifetime.
 
 - To consult a peer, list exact `NAME=INSTANCE_ID` entries in
