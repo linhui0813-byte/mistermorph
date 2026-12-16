@@ -7,7 +7,7 @@ import { Clipboard, host, locale, openUrl, platform } from "nsh";
 import { cacheClear } from "./core/resource-cache.js";
 import * as mobileHost from "./mobileHost";
 import { type BrowserInfo, browserTarget, type DownloadTarget, nativeTarget, UNKNOWN_TARGET } from "./downloadTarget";
-import { type ShellInfo, shellFromBoot } from "./updateTargets";
+import { type ShellBoot, type ShellInfo, shellFromBoot } from "./updateTargets";
 
 /** The phone app: a client of a console server elsewhere, whose address the user enters. */
 const MOBILE = platform.os === "android" || platform.os === "ios";
@@ -40,7 +40,7 @@ export interface Boot {
    * `build` ("" when the host cannot tell, as without the phone app's native part). Absent on the
    * web, which has no shell, and from desktop hosts that report `desktopVersion` instead.
    */
-  shell?: { version?: string; build?: string } | null;
+  shell?: ShellBoot["shell"];
   /** What the host can do beyond the basics (see `hasFeature`). */
   features: string[];
   /** Whether the browser treats the page as a secure context; absent from older hosts. */
@@ -666,6 +666,59 @@ export const canInstallDesktopUpdate = () => isDesktop() && hasFeature("installU
 export async function installDesktopUpdate(): Promise<void> {
   await hostChannel.call("morph.desktop.installUpdate", {}, { timeout: 0 });
 }
+
+export type HuiUpdateError = "check" | "busy" | "invalid" | "download" | "permission" | "installer";
+export type HuiCheckResult =
+  | { status: "available"; version: string; token: string }
+  | { status: "current" | "pending" }
+  | { status: "error"; error: HuiUpdateError };
+
+/** The native check selects a build by Android version code. Only its display version and one-use handle cross the bridge. */
+export async function checkHuiUpdate(): Promise<HuiCheckResult> {
+  const failed = { status: "error", error: "check" } as const;
+  if (shellInfo()?.huiUpdates !== true) return failed;
+  try {
+    const reply = (await hostChannel.call("morph.hui.check", {})) as { error?: unknown; status?: unknown; version?: unknown; token?: unknown } | null;
+    if (!reply || reply.error !== undefined) return reply?.error === "busy" ? { status: "error", error: "busy" } : failed;
+    if (reply.status === "current" || reply.status === "pending") return { status: reply.status };
+    if (
+      reply.status === "available" &&
+      typeof reply.version === "string" &&
+      /^\d+\.\d+\.\d+$/.test(reply.version) &&
+      typeof reply.token === "string" &&
+      reply.token.trim()
+    ) {
+      return { status: "available", version: reply.version, token: reply.token };
+    }
+    return failed;
+  } catch {
+    return failed;
+  }
+}
+
+/** Android confirms or cancels the install. Neither outcome proves the app has been replaced. */
+export async function installHuiUpdate(token: string): Promise<HuiUpdateError | null> {
+  if (shellInfo()?.huiUpdates !== true || !token.trim()) return "invalid";
+  try {
+    const reply = (await hostChannel.call("morph.hui.install", { token })) as { status?: unknown; error?: unknown } | null;
+    const error = reply?.error;
+    switch (error) {
+      case "busy":
+      case "check":
+      case "invalid":
+      case "download":
+      case "permission":
+      case "installer":
+        return error;
+      case undefined:
+        if (reply?.status === "confirmation" || reply?.status === "cancelled") return null;
+    }
+    return "installer";
+  } catch {
+    return "installer";
+  }
+}
+
 /**
  * The system this app runs on, for the Updates card's download (lib/downloadTarget.ts): the phone
  * and desktop apps know their OS (not the architecture); a browser tells what it can through the

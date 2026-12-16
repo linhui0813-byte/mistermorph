@@ -222,3 +222,23 @@ test("refuses a manifest it cannot place its parts in", () => {
     /names its own Application/,
   );
 });
+
+test("only a standalone Hui APK can request an update, through a private session callback", () => {
+  const hui = NSH_MANIFEST.replace('package="com.mistermorph.console"', 'package="com.mistermorph.console.hui"');
+  const apk = patchManifest(hui, "apk");
+  assert.match(apk, /<uses-permission android:name="android\.permission\.REQUEST_INSTALL_PACKAGES" \/>/);
+  assert.ok(apk.indexOf("REQUEST_INSTALL_PACKAGES") < apk.indexOf("<application"));
+  assert.match(apk, /<receiver android:name="com\.mistermorph\.console\.HuiInstallReceiver" android:exported="false" \/>/);
+  assert.ok(apk.indexOf("HuiInstallReceiver") > apk.indexOf("<application"));
+  assert.doesNotMatch(apk, /<provider|grantUriPermissions|android\.permission\.INSTALL_PACKAGES|DELETE_PACKAGES/);
+  assert.equal(patchManifest(apk, "apk"), apk);
+  for (const other of [
+    patchManifest(NSH_MANIFEST, "apk"),
+    patchManifest(NSH_MANIFEST, "aab"),
+    patchManifest(hui, "aab"),
+    patchManifest(hui),
+    patchManifest(hui.replace(".hui", ".hui.fake"), "apk"),
+  ]) {
+    assert.doesNotMatch(other, /REQUEST_INSTALL_PACKAGES|HuiInstallReceiver/);
+  }
+});

@@ -17,7 +17,8 @@
 #       than the one the patched classes come from.
 #   scripts/android-host.sh test
 #       The JVM tests (android/test) of the parts that need no Android: the recording's states,
-#       permission outcomes, cleanup and the upload; the task notifications' watcher; saving a file
+#       permission outcomes, cleanup and the upload; Hui update approval and confirmation;
+#       the task notifications' watcher; saving a file
 #       (the download, its failures and the cleanup after a failed save); the app's version answer; the hardware
 #       keyboard's state from the input devices; a pasted image's bounded read and its refusals.
 #
@@ -109,6 +110,7 @@ case "${1:-}" in
       find "$tests" -name '*.java'
     } | sort >"$work/sources"
     "${java_home_bin}javac" -encoding UTF-8 -d "$work/classes" @"$work/sources"
+    "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.HuiUpdaterTest "$work"
     "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.VoiceControllerTest
     "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.TaskNotifierTest
     "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.FileSaverTest
