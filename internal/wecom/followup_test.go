@@ -497,3 +497,47 @@ func TestFollowStoppedSideHistory(t *testing.T) {
 		t.Fatalf("wrong privileged history: %+v", q)
 	}
 }
+
+func TestFollowBusyWithNotices(t *testing.T) {
+	r, _ := factoryRuntime(t)
+	chooseTasks(t, r, true)
+	observeFixture(r, "other", time.Now(), true)
+	f := noticeWire(t, r, nil)
+	ref := noticeContent(t, f, "task failed")
+	if err := r.store.settle(t.Context(), r.generation, frame{Headers: f.Headers, Code: new(int)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.receive(t.Context(), r.generation, followMessage(t, "monitor", "monitor build"))
+	r.receive(t.Context(), r.generation, followMessage(t, "question", "why "+ref+"?"))
+	followWire(t, r, r.generation, "question", "Console task failed")
+	r.receive(t.Context(), r.generation, followMessage(t, "progress", "status"))
+	followWire(t, r, r.generation, "progress", "pending")
+	r.receive(t.Context(), r.generation, followMessage(t, "math", "What is 2+2?"))
+	state := loadState(t, r.store)
+	if len(state.Tasks) != 2 || len(state.Turns) != 2 {
+		t.Fatal("notice displaced ordinary chat")
+	}
+	for _, task := range state.Tasks {
+		if task.Request == "math" && !task.Side {
+			t.Fatal("ordinary side question lost its route")
+		}
+	}
+}
+
+func TestFollowNoticeReplayPartners(t *testing.T) {
+	r, _ := factoryRuntime(t)
+	chooseTasks(t, r, true)
+	c := followMessage(t, "original", "#N-unknown run command")
+	r.receive(t.Context(), r.generation, c)
+	followWire(t, r, r.generation, c.RequestID, clarifyNotice)
+	r = rebootFactory(t, r)
+	other := followMessage(t, "another", "run command")
+	other.RequestID = c.RequestID
+	r.receive(t.Context(), r.generation, other)
+	other.RequestID = "third"
+	r.receive(t.Context(), r.generation, other)
+	followWire(t, r, r.generation, "")
+	if len(loadState(t, r.store).Tasks) != 0 {
+		t.Fatal("replayed callback or its partner launched work")
+	}
+}

@@ -368,6 +368,7 @@ type WeComStatus = {
   freshness_verified?: boolean;
   job_target?: string;
   bound?: boolean;
+  task_alerts?: { enabled: boolean; revision: string; reason: string };
   factory_alerts?: { enabled: boolean; revision: string; reason: string };
   approvals?: { id: string; tool: string; summary: string }[];
   tasks?: { id: string; state: string; delivery?: string; duplicate_risk?: boolean;
@@ -385,40 +386,45 @@ function WeComPanel(props: { s: SettingsStore }) {
   const confirmResend = signal("");
   // Keep the displayed choice tied to the endpoint and the exact pairing revision.
   const statusEndpoint = signal("");
-  const factoryReason = () => {
+  type Source = "factory" | "task";
+  const alertReason = (source: Source) => {
     const view = status();
-    const a = view.factory_alerts;
+    const a = source === "factory" ? view.factory_alerts : view.task_alerts;
     if (statusFailed() || statusEndpoint() !== s.settingsEndpointRef()) return "unknown";
     if (!view.bound) return "unpaired";
     if (view.bound !== true || !a || typeof a.enabled !== "boolean" ||
         typeof a.revision !== "string" || !a.revision.trim()) return "unknown";
     if (["transport", "authorization", "disconnected", "source"].includes(a.reason)) return a.reason;
+    if (source === "task" && a.enabled && a.reason === "full") return "full";
     if (a.enabled && ["oversized", "awaiting", "uncertain", "rejected", "retrying", "accepted"].includes(a.reason)) return a.reason;
     if (a.reason !== "ready") return "unknown";
     if (view.connection !== "ready") return "disconnected";
     return "ready";
   };
-  const factoryKey = () => JSON.stringify([statusEndpoint(), status().bound, status().factory_alerts, factoryReason()]);
-  function FactoryAlerts(props: { identity: string }) {
+  const alertKey = (source: Source) => JSON.stringify([source, statusEndpoint(), status().bound,
+    source === "factory" ? status().factory_alerts : status().task_alerts, alertReason(source)]);
+  function PrivateAlerts(props: { identity: string; source: Source }) {
     const identity = untracked(() => props.identity);
-    const a = untracked(status).factory_alerts;
-    const reason = untracked(factoryReason);
+    const source = untracked(() => props.source);
+    const view = untracked(status);
+    const a = source === "factory" ? view.factory_alerts : view.task_alerts;
+    const reason = untracked(() => alertReason(source));
     const enabled = a?.enabled === true;
-    const canChange = () => !busy() && identity === factoryKey() && status().bound === true &&
+    const canChange = () => !busy() && identity === alertKey(source) && status().bound === true &&
       statusEndpoint() === s.settingsEndpointRef() && typeof a?.revision === "string" && !!a.revision.trim() &&
       (enabled || reason === "ready");
     return (
       <View class="gap-2">
-        <SettingToggleRow testID="settings-wecom-factory-alerts" title={t("settings_wecom_factory_alerts")}
-          note={t("settings_wecom_factory_scope")} checked={enabled} disabled={!canChange()}
+        <SettingToggleRow testID={"settings-wecom-" + source + "-alerts"} title={t("settings_wecom_" + source + "_alerts")}
+          note={t("settings_wecom_" + source + "_scope")} checked={enabled} disabled={!canChange()}
           onChange={(checked) => {
             if (a && canChange() && checked !== enabled) {
-              void control(checked ? "enable_factory_alerts" : "disable_factory_alerts", { factory_revision: a.revision });
+              void control((checked ? "enable_" : "disable_") + source + "_alerts", { [source + "_revision"]: a.revision });
             }
           }} />
-        <Text testID="settings-wecom-factory-status">{t("settings_wecom_factory_" + reason)}</Text>
-        <If when={enabled && ["uncertain", "rejected", "source", "oversized"].includes(reason)}>
-          <Text testID="settings-wecom-factory-recovery">{t("settings_wecom_factory_recovery")}</Text>
+        <Text testID={"settings-wecom-" + source + "-status"}>{t("settings_wecom_factory_" + reason)}</Text>
+        <If when={enabled && ["uncertain", "rejected", "source", "oversized", "full"].includes(reason)}>
+          <Text testID={"settings-wecom-" + source + "-recovery"}>{t("settings_wecom_" + source + "_recovery")}</Text>
         </If>
       </View>
     );
@@ -459,7 +465,7 @@ function WeComPanel(props: { s: SettingsStore }) {
       await refresh();
     } catch {
       failed.set(true);
-      if (action === "enable_factory_alerts" || action === "disable_factory_alerts") await refresh();
+      if (action.endsWith("_alerts")) await refresh();
     } finally {
       busy.set(false);
     }
@@ -534,8 +540,11 @@ function WeComPanel(props: { s: SettingsStore }) {
           <Button disabled={busy() || !job().trim()} onPress={() => void control("target_job", { job: job().trim(), target: status().job_target })}>{t("settings_wecom_reminder_use")}</Button>
         </SettingField>
       </If>
-      <Each of={[factoryKey()]} key={(identity) => identity}>
-        {(identity) => <FactoryAlerts identity={identity()} />}
+      <Each of={[alertKey("factory")]} key={(identity) => identity}>
+        {(identity) => <PrivateAlerts source="factory" identity={identity()} />}
+      </Each>
+      <Each of={[alertKey("task")]} key={(identity) => identity}>
+        {(identity) => <PrivateAlerts source="task" identity={identity()} />}
       </Each>
       <Button testID="settings-wecom-factory-refresh" variant="outlined" label={t("setup_action_refresh")} wrap
         disabled={busy()} onPress={() => void refresh()} />

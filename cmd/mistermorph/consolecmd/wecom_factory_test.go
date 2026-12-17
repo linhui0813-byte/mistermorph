@@ -37,7 +37,7 @@ func TestWeComFactoryAlertPolicy(t *testing.T) {
 		}
 		reader.Set(key, true)
 	}
-	for _, action := range []string{"enable_factory_alerts", "disable_factory_alerts"} {
+	for _, action := range []string{"enable_factory_alerts", "disable_factory_alerts", "enable_task_alerts", "disable_task_alerts"} {
 		req := httptest.NewRequest(http.MethodPost, "/settings/wecom", strings.NewReader(`{"action":"`+action+`","factory_revision":"test"}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

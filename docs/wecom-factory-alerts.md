@@ -1,5 +1,8 @@
 # Private WeCom Factory alerts
 
+For the current two-source controls, reply references, offline verification and
+the pinned private Console overlay, see [Private WeCom notices](wecom-notices/README.md).
+
 Harry can start a message in the existing paired private chat for new changes to
 `linhui0813-byte/mistermorph` on `factory_board`, including the collector's Build,
 Review and Ship changes. Alerts start off. They never grant job, heartbeat,
@@ -52,8 +55,8 @@ whole titles are rendered. Guard must allow the output unchanged.
 
 A separate signed `wecom.revision.factory` file holds consent and progress
 under the pairing lock and revision fence. A missing or invalid seal grants
-nothing. The worker reads SQLite and checks output outside these locks. The
-socket writer checks the generation, current grant, pairing and byte limit
+nothing. The worker reads SQLite and prechecks output outside these locks. The
+socket writer rechecks Guard, generation, current grant, pairing and byte limit
 before recording a pending attempt and starting the native write. No Factory
 payload enters generic resend, conversation history or the task queue.
 
@@ -76,7 +79,7 @@ payload enters generic resend, conversation history or the task queue.
   outstanding batches. Do not delete the collector or replay an uncertain
   message automatically.
 
-## Integration and verification
+## Historical FT273 integration and verification
 
 The main changes target v0.3.182 at `d22f2e04`. For the private v0.3.190
 export at `e07cefa5`, apply the supplied custom-path `docs/wecom-direct-followups.patch` from FT271 at `8675f468` **first**.

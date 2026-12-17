@@ -54,6 +54,7 @@ type ResendView struct {
 }
 
 type Status struct {
+	TaskAlerts        *FactoryAccess `json:"task_alerts,omitempty"`
 	Factory           *FactoryAccess `json:"factory_alerts,omitempty"`
 	Connection        string         `json:"connection"`
 	Candidate         *Candidate     `json:"candidate,omitempty"`
@@ -72,7 +73,7 @@ type resendRequest struct {
 }
 
 type Runtime struct {
-	factory      factoryWorker
+	noticeRuntime
 	blocked      bool
 	stopSession  context.CancelFunc
 	reconnect    chan struct{}
@@ -98,7 +99,8 @@ func NewRuntime(root string, config Config, answer func(context.Context, Request
 }
 
 func (r *Runtime) initialize(ctx context.Context) error {
-	return r.store.update(ctx, func(state *installationState) error {
+	var tasks *noticeGrant
+	err := r.store.update(ctx, func(state *installationState) error {
 		credential := fingerprint(state.Key, r.config.Bot+"\x00"+r.config.Secret)
 		if credential != state.Credential {
 			state.Binding, state.Turns = nil, nil
@@ -111,7 +113,7 @@ func (r *Runtime) initialize(ctx context.Context) error {
 		}
 		if !r.config.Enabled || !r.config.FreshnessVerified {
 			if state.Binding != nil {
-				state.Binding.factory = nil
+				state.Binding.factory, state.Binding.completions = nil, nil
 			}
 			state.Epoch = randomToken()
 			clear(state.Tasks)
@@ -120,6 +122,7 @@ func (r *Runtime) initialize(ctx context.Context) error {
 			clear(state.Approvals)
 		}
 		state.Enabled = r.config.Enabled
+		tasks = state.Binding.grant(taskSourceID)
 		for id, run := range state.Jobs {
 			if run.State == "running" {
 				run.State = "interrupted"
@@ -141,6 +144,10 @@ func (r *Runtime) initialize(ctx context.Context) error {
 		}
 		return nil
 	}, nil)
+	if err == nil {
+		r.setInbox(tasks)
+	}
+	return err
 }
 
 func (r *Runtime) Run(ctx context.Context) error {
@@ -188,6 +195,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 				return
 			case <-ticker.C:
 				r.work(workerCtx)
+				r.drainCompletions(workerCtx)
 				r.pollFactory(workerCtx, time.Now())
 			}
 		}
@@ -203,6 +211,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 		r.status = status
 		if status != connected {
 			r.generation, r.pairing = "", nil
+			r.answers = nil
 		}
 	}, func(generation string, callback callback) {
 		r.receive(ctx, generation, callback)
@@ -224,8 +233,11 @@ func (r *Runtime) receive(ctx context.Context, generation string, incoming callb
 		return
 	}
 	t, err := r.store.admit(ctx, incoming, generation, now, time.Unix(incoming.Created, 0), r.proactiveLimit() > 0)
+	if err == nil && t.answer != nil {
+		r.queueNoticeAnswer(*t.answer)
+	}
 	if err == nil && t.State == "clear" {
-		r.factory = factoryWorker{}
+		r.resetNotices()
 		for _, cancel := range r.active {
 			cancel()
 		}
@@ -239,6 +251,9 @@ func (r *Runtime) tick(ctx context.Context, generation string, write func(frame)
 func (r *Runtime) streamTick(ctx context.Context, generation string, write func(frame) error, ready streamReady) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.generation != "" && r.generation != generation {
+		return
+	}
 	r.generation = generation
 	now := time.Now()
 	if err := r.store.reconcileOutbox(ctx, generation, now, r.proactiveLimit()); err != nil {
@@ -246,7 +261,8 @@ func (r *Runtime) streamTick(ctx context.Context, generation string, write func(
 	}
 	// Let callback replies use their short window first. Run after all
 	// normal outbox transactions have returned, while still holding mu.
-	defer r.writeFactory(ctx, generation, write)
+	defer r.writeNotices(ctx, generation, write)
+	r.writeNoticeAnswer(ctx, generation, write, ready)
 	select {
 	case manual := <-r.manual:
 		err := errScope
@@ -399,7 +415,8 @@ func (r *Runtime) View(ctx context.Context) (Status, error) {
 	result := Status{Connection: string(r.status), FreshnessVerified: r.config.FreshnessVerified}
 	err := r.store.view(ctx, func(state *installationState) error {
 		result.Bound = state.Binding != nil
-		result.Factory = r.factoryAccess(state)
+		result.Factory = r.noticeAccess(state, factorySourceID, &r.factory)
+		result.TaskAlerts = r.noticeAccess(state, taskSourceID, &r.completions)
 		if r.status == connected && state.Enabled {
 			result.Connection = "unpaired"
 			if state.Binding != nil && r.config.FreshnessVerified {
@@ -496,7 +513,7 @@ func (r *Runtime) Control(ctx context.Context, action, id string) error {
 			fallthrough
 		case "clear":
 			if state.Binding != nil {
-				state.Binding.factory = nil
+				state.Binding.factory, state.Binding.completions = nil, nil
 			}
 			state.Turns = nil
 			clear(state.Tasks)
@@ -533,7 +550,7 @@ func (r *Runtime) Control(ctx context.Context, action, id string) error {
 	}
 	r.pairing = nil
 	if action == "clear" || action == "unpair" {
-		r.factory = factoryWorker{}
+		r.resetNotices()
 	}
 	for taskID, cancel := range r.active {
 		if action != "stop" || id == taskID {
@@ -612,6 +629,7 @@ func (r *Runtime) Disable(ctx context.Context, unpair bool) error {
 	if err := r.store.setEnabled(ctx, false, unpair); err != nil {
 		return err
 	}
+	r.resetNotices()
 	r.blocked = true
 	r.status, r.generation, r.pairing = disabled, "", nil
 	if r.stopSession != nil {

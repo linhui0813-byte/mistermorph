@@ -82,3 +82,26 @@ test("WeCom Factory alerts fail closed on missing prerequisites and refresh afte
   expect(app.enabled(toggle)).toBe(false);
   expect(posts()).toEqual([{ action: "enable_factory_alerts", factory_revision: "current" }]);
 });
+
+test("Private task outcomes use their own opt-in and can be revoked independently", async () => {
+  const task = "id:settings-wecom-task-alerts-switch";
+  let tasks = { ...available, revision: "tasks-only" };
+  const { app, posts } = await openFactory(
+    () => ({ body: { ...paired, factory_alerts: available, task_alerts: tasks } }),
+    () => {
+      tasks = { enabled: !tasks.enabled, revision: "tasks-next", reason: tasks.enabled ? "ready" : "full" };
+      return { body: {} };
+    },
+  );
+  await app.waitFor("Private Console task completions");
+  expect(posts()).toEqual([]);
+  await app.press(task);
+  await app.waitFor("id:settings-wecom-task-recovery");
+  expect(app.enabled(toggle)).toBe(true);
+  await app.press(task);
+  await app.waitFor("Delivery available");
+  expect(posts()).toEqual([
+    { action: "enable_task_alerts", task_revision: "tasks-only" },
+    { action: "disable_task_alerts", task_revision: "tasks-next" },
+  ]);
+});
