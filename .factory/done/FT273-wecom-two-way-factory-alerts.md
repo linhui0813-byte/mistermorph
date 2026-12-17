@@ -77,3 +77,13 @@ notes:
 - Example: dialog-sheet.test.tsx expected 36.851 to be greater than 114 on the head, and the same case failed on base. These UI failures are pre-existing, not an FT273 regression.
 - No live send, activation, deployment or tenant check. Private transport support and the byte limit remain unverified, as the build recorded.
 - Cleanup skipped — busy: ~/.factory/linhui0813-byte/mistermorph/ship was locked by another run. No wait, no takeover, no deletion. Review scratch left in place.
+
+## factory · 2026-12-17 21:09
+
+Shipped FT273 only. Merged reviewed head `b95734872388aad0c24e50ffabb154c2835d3945` into `release/hui-v0.3.182` after FT271 at `a4e24666`. Verified merge `92a2c460ed00e00f59ddd00a4677d73710cb2924` and annotated tag `v0.3.179` on the remote after the atomic push. No linked issues or PRs to close. Retained `factory/FT273-wecom-two-way-factory-alerts` and all other branches.
+
+The four affected Go packages, gofmt, `go vet ./...`, `go test ./...` (179 packages with tests) and focused race checks passed with temporary Go 1.25.5. With the installed Rust toolchain available in the isolated home, `nsh check`, both Factory settings tests, the related channel and language tests and all 13 Chrome files passed (nsh 0.8.0).
+
+The Console script reported 8 of 250 headless files failing after retry: chat-detail-panel, chat-file-paste, chat-markdown-tables, dialog-sheet, mobile-popup, plugin-canvas, scroll-memory and settings-plugins. Example: `chat-file-paste.test.tsx:776: expected 3 to be 2`. All 11 cases failed the same way on the unchanged pre-merge release `a4e24666` across targeted comparisons (nine also failed on isolated retry). No failure unique to this merge identified. Left those tests unchanged.
+
+No deployment, live message or activation. Private alerts remain off by default; verify the private transport and byte limit before separate opt-in.
