@@ -16,6 +16,8 @@ export interface ShellInfo {
   kind: ShellKind;
   version: string;
   build: string;
+  /** Present only in Morph Hui. False means this build cannot install updates. */
+  huiUpdates?: boolean;
 }
 
 /** What the host's boot data says of the shell (lib/platform.ts `Boot`). */
@@ -24,7 +26,7 @@ export interface ShellBoot {
   /** `platform.os` of nsh. */
   os: string;
   /** The shell the host reports (the phone app's native part), if any. */
-  shell?: { version?: unknown; build?: unknown } | null;
+  shell?: { version?: unknown; build?: unknown; huiUpdates?: unknown } | null;
   /** The desktop app's version: the desktop host's older name for its shell's version. */
   desktopVersion?: unknown;
 }
@@ -38,24 +40,31 @@ export function shellFromBoot(boot: ShellBoot): ShellInfo | null {
     return { kind: "desktop", version: text(boot.shell?.version) || text(boot.desktopVersion), build: text(boot.shell?.build) };
   }
   const kind: ShellKind = String(boot.os || "").toLowerCase() === "ios" ? "ios" : "android";
-  return { kind, version: text(boot.shell?.version), build: text(boot.shell?.build) };
+  const info: ShellInfo = { kind, version: text(boot.shell?.version), build: text(boot.shell?.build) };
+  if (kind === "android" && boot.shell && typeof boot.shell === "object" && "huiUpdates" in boot.shell) {
+    info.huiUpdates = boot.shell.huiUpdates === true;
+  }
+  return info;
 }
 
 /**
  * How the shell's updates are checked:
  * - `native`: the shell checks for itself (the desktop app's `morph.desktop.checkUpdate`);
+ * - `hui`: Morph Hui checks its own builds and upstream news in the native app;
  * - `release`: the release's file for this system is looked up (the server's check with
  *   `download_os`, which reads the release feed) and its version compared with the installed one
  *   here (the Android app, whose updates are the release's APK);
  * - `unavailable`: no check; `reason` says why (`unknown_version`: the host did not tell the
  *   installed version, so nothing can be compared; `unsupported`: this shell has no update check).
  */
-export type ShellCheck = { mode: "native" } | { mode: "release"; os: string } | { mode: "unavailable"; reason: "unknown_version" | "unsupported" };
+export type ShellCheck = { mode: "native" } | { mode: "hui" } | { mode: "release"; os: string } | { mode: "unavailable"; reason: "unknown_version" | "unsupported" };
 
 export function shellCheck(shell: ShellInfo, features: { checkUpdate: boolean }): ShellCheck {
   if (shell.kind === "desktop") return features.checkUpdate ? { mode: "native" } : { mode: "unavailable", reason: "unsupported" };
   // No iOS app is published, and nsh has no store lookup: nothing to check against.
   if (shell.kind === "ios") return { mode: "unavailable", reason: "unsupported" };
+  // A Hui build without an installer must never offer the ordinary Android APK.
+  if (shell.huiUpdates !== undefined) return shell.huiUpdates ? { mode: "hui" } : { mode: "unavailable", reason: "unsupported" };
   if (!shell.version) return { mode: "unavailable", reason: "unknown_version" };
   return { mode: "release", os: "android" };
 }

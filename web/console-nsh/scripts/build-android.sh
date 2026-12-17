@@ -132,7 +132,7 @@ if [ "\$1" = link ]; then
   previous=""
   for arg in "\$@"; do
     if [ "\$previous" = "--manifest" ]; then
-      node "$app/scripts/android-manifest.mjs" "\$arg" || exit 1
+      node "$app/scripts/android-manifest.mjs" "\$arg" "\$MORPH_ANDROID_FORMAT" || exit 1
     fi
     previous="\$arg"
   done
@@ -153,7 +153,7 @@ mkdir -p "$shim/no-cargo"
 printf '#!/bin/sh\necho "build-android.sh packages the prebuilt runtime: no cargo" >&2\nexit 1\n' >"$shim/no-cargo/cargo"
 chmod +x "$shim/no-cargo/cargo"
 (cd "$app" && PATH="$shim/no-cargo:$PATH" ANDROID_HOME="$shim/sdk" ANDROID_SDK_ROOT="$shim/sdk" \
-  NSH_RUNTIME="$shim/nsh-runtime" nsh package App.tsx --target android ${args[@]+"${args[@]}"})
+  MORPH_ANDROID_FORMAT="$format" NSH_RUNTIME="$shim/nsh-runtime" nsh package App.tsx --target android ${args[@]+"${args[@]}"})
 
 if [[ "$format" == apk ]]; then
   manifest=$("$build_tools/aapt2" dump xmltree --file AndroidManifest.xml "$built")

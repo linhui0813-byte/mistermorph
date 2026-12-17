@@ -24,7 +24,7 @@
 //   literal, not a string resource, so no locale's resources can name the app otherwise; a launcher
 //   activity, alias or intent filter that labels itself takes it too, other components keep theirs.
 //
-//   node scripts/android-manifest.mjs AndroidManifest.xml     patches the file in place
+//   node scripts/android-manifest.mjs AndroidManifest.xml [apk|aab]     patches the file in place
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +34,8 @@ export const NOTIFICATION_PERMISSION_ACTIVITY = "com.mistermorph.console.Notific
 export const NOTIFICATION_OPEN_ACTIVITY = "com.mistermorph.console.NotificationOpenActivity";
 export const NOTIFIER_JOB = "com.mistermorph.console.TaskNotifierJob";
 export const SAVE_ACTIVITY = "com.mistermorph.console.SaveDocumentActivity";
+const HUI_INSTALL_RECEIVER = "com.mistermorph.console.HuiInstallReceiver";
+const REQUEST_INSTALL = "android.permission.REQUEST_INSTALL_PACKAGES";
 const CREATE_DOCUMENT = "android.intent.action.CREATE_DOCUMENT";
 export const LABEL = process.env.MORPH_ANDROID_LABEL || "Morph";
 const LABEL_ATTRIBUTE = /(\sandroid:label\s*=\s*)("[^"]*"|'[^']*')/;
@@ -43,13 +45,23 @@ const CONFIG_CHANGES =
   "orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection";
 
 /** The manifest with the phone app's additions; a manifest that has them already comes back unchanged. */
-export function patchManifest(xml) {
+export function patchManifest(xml, format) {
   let out = String(xml);
   if (!/<application\b/.test(out) || !/<\/application>/.test(out)) {
     throw new Error("the manifest has no <application>: did nsh change the manifest it links?");
   }
   if (!out.includes("usesCleartextTraffic")) {
     out = out.replace(/<application\b/, '<application android:usesCleartextTraffic="true"');
+  }
+  // Only build-hui-android.sh's standalone APK. Bundles (including Play review installs)
+  // and ordinary Android get neither the permission nor the session callback.
+  if (format === "apk" && /<manifest\b[^>]*\spackage\s*=\s*(["'])com\.mistermorph\.console\.hui\1/.test(out)) {
+    if (!out.includes(REQUEST_INSTALL)) {
+      out = out.replace(/<application\b/, '<uses-permission android:name="' + REQUEST_INSTALL + '" />\n    <application');
+    }
+    if (!out.includes(HUI_INSTALL_RECEIVER)) {
+      out = out.replace(/<\/application>/, '    <receiver android:name="' + HUI_INSTALL_RECEIVER + '" android:exported="false" />\n    </application>');
+    }
   }
   if (!out.includes("android.permission.RECORD_AUDIO")) {
     out = out.replace(
@@ -161,5 +173,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.error("usage: node scripts/android-manifest.mjs AndroidManifest.xml");
     process.exit(1);
   }
-  writeFileSync(file, patchManifest(readFileSync(file, "utf8")));
+  writeFileSync(file, patchManifest(readFileSync(file, "utf8"), process.argv[3]));
 }

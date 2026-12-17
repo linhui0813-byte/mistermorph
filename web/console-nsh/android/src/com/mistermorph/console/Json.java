@@ -12,18 +12,29 @@ import java.util.Map;
  */
 final class Json {
     private final String text;
+    private final boolean strict;
+    private int depth;
     private int at;
 
-    private Json(String text) {
+    private Json(String text, boolean strict) {
         this.text = text;
+        this.strict = strict;
     }
 
     static Object parse(String text) {
-        Json json = new Json(text == null ? "" : text);
-        json.space();
-        Object value = json.value();
-        json.space();
-        if (json.at != json.text.length()) throw json.error("trailing text");
+        return new Json(text == null ? "" : text, false).read();
+    }
+
+    /** Release metadata must be unambiguous, well-formed and bounded in depth. */
+    static Object parseStrict(String text) {
+        return new Json(text, true).read();
+    }
+
+    private Object read() {
+        space();
+        Object value = value();
+        space();
+        if (at != text.length()) throw error("trailing text");
         return value;
     }
 
@@ -49,7 +60,7 @@ final class Json {
     }
 
     private void space() {
-        while (at < text.length() && Character.isWhitespace(text.charAt(at))) at++;
+        while (at < text.length() && (strict ? " \t\r\n".indexOf(text.charAt(at)) >= 0 : Character.isWhitespace(text.charAt(at)))) at++;
     }
 
     private Object value() {
@@ -57,9 +68,11 @@ final class Json {
         char c = text.charAt(at);
         switch (c) {
             case '{':
-                return object();
             case '[':
-                return array();
+                if (strict && ++depth > 48) throw error("too deeply nested");
+                Object result = c == '{' ? object() : array();
+                if (strict) depth--;
+                return result;
             case '"':
                 return string();
             case 't':
@@ -92,6 +105,7 @@ final class Json {
             space();
             if (at >= text.length() || text.charAt(at) != '"') throw error("expected a key");
             String key = string();
+            if (strict && out.containsKey(key)) throw error("repeated key");
             space();
             expect(':');
             space();
@@ -138,6 +152,7 @@ final class Json {
         while (true) {
             if (at >= text.length()) throw error("unterminated string");
             char c = text.charAt(at++);
+            if (strict && c < ' ') throw error("unescaped control character");
             if (c == '"') return out.toString();
             if (c != '\\') {
                 out.append(c);
@@ -163,6 +178,7 @@ final class Json {
                     break;
                 case 'u':
                     if (at + 4 > text.length()) throw error("short \\u escape");
+                    if (strict && !text.substring(at, at + 4).matches("[0-9a-fA-F]{4}")) throw error("bad escape");
                     try {
                         out.append((char) Integer.parseInt(text.substring(at, at + 4), 16));
                     } catch (NumberFormatException ex) {
@@ -171,6 +187,7 @@ final class Json {
                     at += 4;
                     break;
                 default:
+                    if (strict && "\"\\/".indexOf(e) < 0) throw error("bad escape");
                     out.append(e);
             }
         }
@@ -181,7 +198,9 @@ final class Json {
         if (text.charAt(at) == '-') at++;
         while (at < text.length() && "0123456789.eE+-".indexOf(text.charAt(at)) >= 0) at++;
         try {
-            return Double.valueOf(text.substring(start, at));
+            String value = text.substring(start, at);
+            if (strict && !value.matches("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")) throw error("bad number");
+            return Double.valueOf(value);
         } catch (NumberFormatException e) {
             throw error("bad number");
         }
