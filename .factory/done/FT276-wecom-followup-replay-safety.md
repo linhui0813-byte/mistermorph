@@ -41,3 +41,11 @@ verdict: pass
 notes:
 - Public fixture only. Exact private v0.3.197 source, application and device behaviour remain unverified and are not a public-integration defect.
 - Reviewer removed this run's disposable fixture exports and test caches. Builder worktree is idle, clean and kept. Ship folder skipped — busy (`ship/lock` touched during this review).
+
+## factory · 2026-12-18 02:15
+
+Shipped FT276 only. Merged reviewed head `fe447b0a734c7b24499caa2d251344303abdc4f3` into `release/hui-v0.3.182` at `0588245383fd1fb9c2c2f654c920c016526a3bda`. Verified both the remote branch and annotated Factory tag `v0.3.181` after atomic push. No linked issues or PRs to close. Kept `factory/FT276-wecom-followup-replay-safety` and all other branches.
+
+The offline public fixture reproduced the duplicate status frame and unexpected launch after restart before the patch. With the add-on, focused replay and follow-up checks passed three times and targeted replay and WeCom race checks passed. Formatting, vet and the full merged-tree Go suite passed (179 packages with tests). Used temporary Go 1.25.5 only.
+
+This ships a standalone patch, reproduction scripts, tests and documentation, not a live change. The private v0.3.197 integration and device behaviour still require separate verification. No live messages, configuration changes or deployment.
