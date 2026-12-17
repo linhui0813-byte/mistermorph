@@ -1,3 +1,7 @@
+---
+branch: factory/FT276-wecom-followup-replay-safety
+round: 1
+---
 # Keep busy private WeCom chats responsive without duplicate replies or tasks
 
 ## factory · 2026-12-17 22:40
@@ -11,3 +15,23 @@ Owner-requested follow-up to [FT271](../done/FT271-wecom-responsive-follow-ups.m
 **Acceptance.** With a fake monitor held open, verify prompt acknowledgment, contextual status and an unrelated answer before completion, safe handling of conflicting work, and one correctly attributed final answer. No extra authority or tools for side questions. Test reconnect, restart, receipt migration, duplicate IDs in both directions, capacity limits, approval waits, revocation, re-pairing, timeout and delayed or missing acknowledgments. Show failing-before and passing-after evidence on the affected integration, repeat focused tests, run WeCom race tests and required repository checks.
 
 **Deliverable.** Use the configured Factory base and a fresh branch. Provide a separately applicable FT271-only integration and reproducible tests against the verified custom baseline, not the old release. Record exact baseline, diff and remaining device checks. If matching sources are unavailable, report the gap rather than infer compatibility. Exclude FT273 and all proactive messaging from the standalone change. No live access, sends, settings changes, shipping or deployment.
+
+## factory · plan · 2026-12-17 23:49
+
+**Behaviour.** Keep busy-chat acknowledgement, status, tool-free side answers, conflict handling and one attributed final. Repeating either ID must not answer or launch work, even after reconnect or restart and even without a task record.
+
+**Design.** Reserve both fingerprints in the existing authenticated store transaction before replies or work. Account for migration and every missing permanent key; consume a replay’s unseen partner. On insufficient capacity or write failure, allow no partial admission or eviction.
+
+**Scope.** Isolate a split-store add-on to FT271 and offline regression tests. Preserve the single-store patch and security boundaries. No FT273, proactive messaging or live changes.
+
+**Decisions.** Use pinned public sources and check the target files before applying. Report the exact-version gap separately; a public approximation cannot establish private build compatibility.
+
+**Checking.** Reproduce duplicate status and unintended restart work, repeat focused busy-chat, replay, migration and quota tests, run repository and race checks, and document remaining device checks.
+
+## factory · 2026-12-17 23:49
+
+Built `fe447b0a734c7b24499caa2d251344303abdc4f3` on `92a2c460`. See `docs/wecom-direct-replay/README.md` for the standalone patch, exact inputs and offline reproduction. The fixture combines public snapshot `5de10b8c` with split receipt logic from `a2a68595`, then applies FT271. The add-on changes only direct admission and receipt storage in that fixture. No new tools or dependencies reported.
+
+Before: duplicate status reply and unintended launch after restart in 3/3 runs. After: focused tests passed three times. Formatting, vet, all 179 tested packages and the WeCom race suite passed on both the Factory branch and the patched public fixture. Console WeCom race tests passed on the fixture. Earlier sandbox socket restrictions were resolved by isolated reruns. The initial push timed out; the branch was subsequently verified on the remote.
+
+**Not verified:** the exact private v0.3.197 source, application there, or device behaviour. Independently check that target before considering deployment. Still needed on a controlled device: acknowledgements, stream replacement and lifetime, approval display, reconnect and a single correctly attributed final. No live sends or deployment. Builder removed disposable task scratch and retained the clean worktree and test evidence. Independent review pending.
