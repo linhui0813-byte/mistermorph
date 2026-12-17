@@ -74,6 +74,18 @@ test("Hui checks natively and hands off just the offer from the tapped button; t
   noFallback(app);
 });
 
+test("Hui offers a higher build even when the upstream display version is unchanged", async () => {
+  const { app } = await openHui({ check: { ...OFFER, version: "0.3.180" } });
+  await app.press(CHECK);
+  await app.waitFor("Update Morph Hui to 0.3.180");
+  expect(app.count(INSTALL)).toBe(1);
+  expect(nativeCalls(app, "install")).toHaveLength(0);
+  await app.press(INSTALL);
+  await app.waitUntil(() => shellSays(app, "Not checked yet"));
+  expect(nativeCalls(app, "install").map((call) => call.data)).toEqual([{ token: OFFER.token }]);
+  noFallback(app);
+});
+
 test("pending, current, failed or disabled Hui checks never offer the server's APK", async () => {
   let reply: unknown = OFFER;
   const { app } = await openHui({ check: () => reply });
