@@ -53,3 +53,13 @@ notes:
 - `nsh check` passed. `tests/plugin-canvas.test.tsx` had 22 of 23 passing; the canvas-edge drag timeout also failed on base. The install-preview test passed.
 - The companion patch applied cleanly to `lyricat/agent-skills` `71409b31ed0f89c06c6c0c73d54beee5e070d07d`, and all 8 `node --test factory/tests/workspace.test.cjs` tests passed. It was not published.
 - Cleanup of `~/.factory/linhui0813-byte/mistermorph/build` skipped — busy: its lock was fresh and FT276 was running. Review scratch and the temporary base worktree were removed. The FT275 build worktree was left untouched.
+
+## factory · 2026-12-18 00:17
+
+**Shipped FT275 only.** Merged reviewed head `04b354e05a339c26169c769fef71575bf75b96f1` into `release/hui-v0.3.182` at `898da757df65e35ce1f4129e31341dd299f4dfab`. The merged tree is identical to the reviewed head. Verified the remote branch and annotated Factory tag `v0.3.180` after an atomic push. No linked issues or PRs to close. Retained `factory/FT275-plugin-workspace-context` and all other branches.
+
+**Checks.** Formatting, vet, the three affected Go packages and the full Go suite (179 packages with tests) passed in isolation after clearing inherited Morph environment variables and using a fresh test home for a test database schema mismatch. `nsh check`, install preview and workspace checks passed. Temporary Go 1.25.5 and Rust wasm target only.
+
+The full Console script reported six failures by file. All eight failing cases in five headless files (chat-markdown-tables, dialog-sheet, mobile-popup, plugin-canvas and settings-plugins) also failed on unchanged `92a2c460` during targeted comparisons. The canvas edge drag timed out; no workspace case failed. Twelve Chrome files passed on the first run, and the thirteenth, chat-composer-rows, passed both tests on an isolated rerun. No changes to tests or timeouts during ship.
+
+Fork source integration only. The upstream-ready patches remain under `.factory/references/FT275/`. No upstream PR change, plugin installation, app version change or device deployment. Pair the companion plugin with the new host before rollout to retain automatic board selection.
