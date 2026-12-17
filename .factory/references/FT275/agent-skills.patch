@@ -1,0 +1,387 @@
+diff --git a/factory/.morph-plugin/plugin.json b/factory/.morph-plugin/plugin.json
+index 4582f4eb5611ffd6b12afa130b00eb3985025b47..55a56609387968ea0090e151b07b64fa28cdc020 100644
+--- a/factory/.morph-plugin/plugin.json
++++ b/factory/.morph-plugin/plugin.json
+@@ -1,6 +1,7 @@
+ {
+   "name": "factory",
+   "version": "0.1.2",
++  "capabilities": ["workspace"],
+   "description": "The software factory, with its board as a page: every repository's items by stage, their threads, and build, review, ship and clean as buttons.",
+   "skills": [
+     "./morph/board/"
+diff --git a/factory/canvas/index.html b/factory/canvas/index.html
+index 9607827613e71a88d8d728ae30ea9004fbea77a4..046e73948f2d92a24d99112a531cfd80944c3a2d 100644
+--- a/factory/canvas/index.html
++++ b/factory/canvas/index.html
+@@ -457,7 +457,11 @@ button.live:where(:active,.is-pressed){transform:scale(.96);transition-duration:
+   let state = null;         // what state.json holds
+   let actions = [];         // the action names the Console lets this page ask for
+   let chat = false;         // false when the page is open beside no chat: a run needs one
+-  let chosen = "";          // OWNER/REPO shown, kept on this device
++  let saved = "";           // last explicit choice on this device
++  let manual = false;       // the user chose a board in this context
++  let contextKey = "";
++  let workspaceRepo = "";   // lowercase GitHub OWNER/REPO, if available
++  let chosen = "";          // board currently displayed
+   let drawn = "";           // repo and rev of the board now in the page
+   let waiting = false;      // a newer state came while a thread was open
+   let busy = "";            // the action in flight at the Console
+@@ -488,6 +492,30 @@ button.live:where(:active,.is-pressed){transform:scale(.96);transition-duration:
+   const current = () => repos().find((r) => r.repo === chosen) || repos()[0] || null;
+   const picks = (repo) => { if (!picked.has(repo)) picked.set(repo, new Set()); return picked.get(repo); };
+ 
++  function updateContext(message) {
++    // Older hosts only send chat at init. A live detach sends an empty session.
++    const session = typeof message.session === "string" ? message.session : "";
++    chat = message.chat !== false && (message.session === undefined ? message.type === "init" : !!session);
++    const ws = chat && message.workspace;
++    const git = ws?.git;
++    const host = typeof git?.host === "string" ? git.host.toLowerCase() : "";
++    const repo = typeof git?.repo === "string" ? git.repo.toLowerCase() : "";
++    const key = JSON.stringify([session, chat, !!ws, ws?.name, ws?.dir, ws?.source, host, repo, git?.branch]);
++    if (key === contextKey) return false;
++    contextKey = key;
++    manual = false;
++    workspaceRepo = host === "github.com" && /^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/.test(repo) ? repo : "";
++    return true;
++  }
++
++  function selectBoard(all) {
++    if (!manual && workspaceRepo) {
++      const matches = all.filter((r) => typeof r.repo === "string" && r.repo.toLowerCase() === workspaceRepo);
++      if (matches.length === 1) return matches[0];
++    }
++    return all.find((r) => r.repo === saved) || all[0];
++  }
++
+   // Reads [yours, agents, done] from either the current state format or an older cached state.json.
+   function countsOf(repo) {
+     if (Array.isArray(repo.counts) && repo.counts.length === 3) return repo.counts.map((n) => Number(n) || 0);
+@@ -697,10 +725,23 @@ button.live:where(:active,.is-pressed){transform:scale(.96);transition-duration:
+   }
+ 
+   // ---- Drawing ----
+-  function render() {
++  function render(contextChanged = false) {
++    const all = repos(), repo = selectBoard(all);
++    const next = repo?.repo || "";
++    if (contextChanged || next !== chosen) {
++      // A pending click or open thread belongs to the board and chat that opened it.
++      queued = null;
++      if (contextChanged && !isBg(busy)) clearBusy();
++      waiting = false;
++      close();
++      closeMenu(true);
++      tooltip.hide();
++      showToast("");
++      chosen = next;
++      scrollTo(0, 0);
++    }
+     if (opened) { waiting = true; return; }
+     waiting = false;
+-    const all = repos(), repo = current();
+     drawTitle(all, repo);
+ 
+     const sumEl = $("sum");
+@@ -940,7 +981,7 @@ button.live:where(:active,.is-pressed){transform:scale(.96);transition-duration:
+     busyRepo = (args && args.repo) || "";
+     busyArgs = args || {};
+     clearTimeout(busyTimer);
+-    busyTimer = setTimeout(() => { busy = ""; busyRepo = ""; busyArgs = null; queued = null; redrawControls(); }, 150000);
++    busyTimer = setTimeout(() => { clearBusy(); queued = null; redrawControls(); }, 150000);
+     if (action !== "status") redrawControls();
+     post({ action, args: busyArgs });
+   }
+@@ -953,15 +994,19 @@ button.live:where(:active,.is-pressed){transform:scale(.96);transition-duration:
+     decorate(current());
+   }
+ 
+-  function answered(message) {
+-    const action = message.action;
+-    if (action !== busy && busy) return;
+-    const finishedRepo = busyRepo;
+-    const finishedArgs = busyArgs;
++  function clearBusy() {
+     busy = "";
+     busyRepo = "";
+     busyArgs = null;
+     clearTimeout(busyTimer);
++  }
++
++  function answered(message) {
++    const action = message.action;
++    if (action !== busy) return;
++    const finishedRepo = busyRepo;
++    const finishedArgs = busyArgs;
++    clearBusy();
+ 
+     if (message.ok) {
+       if (action === "ship" && finishedRepo) picks(finishedRepo).clear();
+@@ -995,11 +1040,11 @@ button.live:where(:active,.is-pressed){transform:scale(.96);transition-duration:
+       closeMenu();
+       const trigger = $("repo-btn");
+       if (trigger) trigger.focus({ preventScroll: true });
+-      if (next && next !== chosen) {
+-        chosen = next;
+-        post({ type: "ui_state", value: { repo: chosen } });
++      if (next) {
++        manual = true;
++        saved = next;
++        post({ type: "ui_state", value: { repo: saved } });
+         render();
+-        scrollTo(0, 0);
+       }
+       return;
+     }
+@@ -1221,13 +1266,15 @@ button.live:where(:active,.is-pressed){transform:scale(.96);transition-duration:
+     }
+     if (!message || typeof message !== "object") return;
+     if (message.type === "init") {
++      const first = !contextKey;
+       actions = Array.isArray(message.actions) ? message.actions.map(String) : [];
+-      chat = message.chat !== false;
+       state = message.state && typeof message.state === "object" ? message.state : null;
+       const kept = message.ui_state && typeof message.ui_state === "object" ? message.ui_state.repo : "";
+-      if (typeof kept === "string") chosen = kept;
+-      render();
+-      refreshIfOld();
++      if (first && typeof kept === "string") saved = kept;
++      render(updateContext(message));
++      if (first) refreshIfOld();
++    } else if (message.type === "workspace") {
++      if (updateContext(message)) render(true);
+     } else if (message.type === "state") {
+       state = message.state && typeof message.state === "object" ? message.state : null;
+       render();
+diff --git a/factory/tests/workspace.test.cjs b/factory/tests/workspace.test.cjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2871115329c2eb9195af9656889b49c9b173a3bb
+--- /dev/null
++++ b/factory/tests/workspace.test.cjs
+@@ -0,0 +1,225 @@
++// Run with node --test factory/tests/workspace.test.cjs. No browser or packages required.
++const assert = require("node:assert/strict");
++const { readFileSync } = require("node:fs");
++const { join } = require("node:path");
++const { test } = require("node:test");
++const vm = require("node:vm");
++
++const manifest = require("../.morph-plugin/plugin.json");
++const html = readFileSync(join(__dirname, "..", manifest.canvas.entry), "utf8");
++const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
++const morph = "Team/Morph", gym = "Team/Gym-Coach", other = "Else/Morph";
++const boards = [other, gym, morph];
++const state = (names) => ({
++  at: Math.floor(Date.now() / 1000),
++  repos: names.map((repo) => ({ repo, name: repo.split("/")[1], rev: "1", line: repo })),
++});
++const context = (repo, session = "console:a", host = "github.com") => ({
++  session, workspace: repo ? { dir: "/work", git: { host, repo, branch: "main" } } : null,
++});
++
++// Execute the whole page script. Drive only its bridge and DOM listeners, and observe
++// the board HTML and outgoing messages. Timers never start real background work.
++function page() {
++  const messages = [], clicks = [], elements = new Map();
++  let receive;
++  const noop = () => {};
++  function element() {
++    const classes = new Set();
++    return {
++      dataset: {}, hidden: true, style: { setProperty: noop },
++      classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
++      setAttribute: noop, addEventListener: noop, focus: noop,
++      querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, bottom: 0 }),
++    };
++  }
++  function get(id) {
++    if (!elements.has(id)) elements.set(id, element());
++    return elements.get(id);
++  }
++  const document = {
++    documentElement: element(), visibilityState: "visible", getElementById: get,
++    querySelectorAll: () => [], addEventListener(type, fn) { if (type === "click") clicks.push(fn); },
++  };
++  vm.runInNewContext(script, {
++    document, devicePixelRatio: 1, innerWidth: 800, scrollTo: noop, matchMedia: element,
++    setTimeout: noop, clearTimeout: noop, setInterval: noop, requestAnimationFrame: (fn) => fn(),
++    window: { nsh: { postMessage: (data) => messages.push(JSON.parse(data)) } },
++    addEventListener(type, fn) { if (type === "message") receive = fn; },
++  });
++  assert.deepEqual(messages.shift(), { type: "ready" });
++  const send = (data) => receive({ data });
++  function click(selector, props = {}) {
++    const target = { ...props, closest: (s) => s === selector ? target : null };
++    for (const fn of clicks) fn({ target, preventDefault: noop });
++  }
++  return {
++    messages, send, get, click,
++    init: (extra) => send({ type: "init", actions: ["refresh", "build", "clean"],
++      state: state(boards), ui_state: { repo: gym }, ...extra }),
++    switchTo: (value) => send(JSON.stringify({ type: "workspace", ...value })),
++    refresh: (names) => send({ type: "state", state: state(names) }),
++    select: (repo) => click(".ropt", { dataset: { repo } }),
++    action: (act) => click("button[data-act]", { dataset: { act } }),
++    shows: (repo) => assert.equal(get("line").innerHTML || "", repo),
++    openThread() {
++      const thread = get("thread");
++      thread.classList.add("detail");
++      thread.querySelector = () => get("drawer");
++      click("a", { matches: (s) => s === ".item a.t", getAttribute: () => "#thread" });
++      assert.ok(thread.classList.contains("open"));
++      return thread;
++    },
++  };
++}
++
++test("root opt-in, case-insensitive full match, round trip and detach without side effects", () => {
++  assert.deepEqual(manifest.capabilities, ["workspace"]);
++  const p = page();
++  p.init(context("TEAM/morph", "console:a", "GitHub.com"));
++  p.shows(morph);
++  p.switchTo(context(gym, "console:b"));
++  p.shows(gym);
++  p.switchTo(context(morph));
++  p.shows(morph);
++  p.switchTo(context(null, ""));
++  p.shows(gym);
++  assert.doesNotMatch(p.get("drawn").innerHTML, /data-act=clean/);
++  p.switchTo(context(morph));
++  p.shows(morph);
++  assert.match(p.get("drawn").innerHTML, /data-act=clean/);
++  assert.deepEqual(p.messages, []);
++});
++
++test("legacy host, absent Git, incompatible host, wrong owner and duplicate boards fall back", () => {
++  const p = page();
++  p.init({ chat: true });
++  p.shows(gym);
++  assert.match(p.get("drawn").innerHTML, /data-act=clean/);
++  for (const event of [context(null), { session: "console:a", workspace: { dir: "/work" } },
++    context(morph, "console:a", "gitlab.com"), context(morph, "console:a", ""),
++    context("Third/Morph"), context("Morph")]) {
++    p.switchTo(context(morph));
++    p.shows(morph);
++    p.switchTo(event);
++    p.shows(gym);
++  }
++  p.switchTo(context(morph));
++  p.refresh([...boards, morph.toLowerCase()]);
++  p.shows(gym);
++  p.refresh([other, morph, morph]);
++  p.shows(other);
++  p.refresh([]);
++  p.shows("");
++  assert.match(p.get("idle").textContent, /No factory run folders/);
++  assert.deepEqual(p.messages, []);
++});
++
++test("old host without chat restores a missing saved board when it arrives", () => {
++  const p = page();
++  p.init({ chat: false, state: state([other, morph]) });
++  p.shows(other);
++  p.refresh(boards);
++  p.shows(gym);
++  assert.doesNotMatch(p.get("drawn").innerHTML, /data-act=clean/);
++  assert.deepEqual(p.messages, []);
++});
++
++test("manual choice survives refresh, duplicate init and reordered workspace fields", () => {
++  const p = page();
++  p.init(context(morph));
++  p.select(other);
++  p.refresh([]);
++  p.refresh(boards);
++  p.shows(other);
++  p.init(context(morph));
++  p.switchTo({ session: "console:a", workspace: { git: { branch: "main", repo: morph, host: "github.com" }, dir: "/work" } });
++  p.shows(other);
++  p.switchTo(context(morph, "console:b"));
++  p.shows(morph);
++  p.switchTo(context(null, "console:b"));
++  p.shows(other);
++  p.switchTo(context(morph, "console:b"));
++  p.shows(morph);
++  p.select(gym);
++  const moved = context(morph, "console:b");
++  moved.workspace.dir = "/second";
++  p.switchTo(moved);
++  p.shows(morph);
++  assert.deepEqual(p.messages, [other, gym].map((repo) => ({ type: "ui_state", value: { repo } })));
++});
++
++test("delayed boards follow the latest workspace unless the user picked even the current fallback", () => {
++  const p = page();
++  p.init({ ...context(gym), state: state([]) });
++  p.switchTo(context(morph));
++  p.refresh([other, gym]);
++  p.shows(gym);
++  p.refresh(boards);
++  p.shows(morph);
++  p.refresh([other, gym]);
++  p.shows(gym);
++  p.select(gym);
++  p.refresh(boards);
++  p.shows(gym);
++  assert.deepEqual(p.messages, [{ type: "ui_state", value: { repo: gym } }]);
++});
++
++test("a switch closes stale threads and menus even while a redraw is deferred", () => {
++  const p = page();
++  p.init(context(morph));
++  const thread = p.openThread();
++  p.refresh(boards);
++  p.switchTo(context(morph));
++  assert.ok(thread.classList.contains("open"));
++  p.switchTo(context(gym));
++  assert.ok(!thread.classList.contains("open"));
++  p.shows(gym);
++  p.click("#repo-btn");
++  assert.equal(p.get("repo-menu").hidden, false);
++  p.switchTo(context(morph));
++  assert.equal(p.get("repo-menu").hidden, true);
++  p.refresh([gym, other]);
++  p.openThread();
++  p.refresh(boards);
++  assert.ok(!thread.classList.contains("open"));
++  p.shows(morph);
++  assert.deepEqual(p.messages, []);
++});
++
++test("a switch drops queued clicks and releases pending prompts, duplicates preserve them", () => {
++  const p = page();
++  p.init(context(morph));
++  p.action("refresh");
++  p.action("build");
++  p.switchTo(context(gym));
++  p.send({ type: "action", action: "refresh", ok: true });
++  assert.deepEqual(p.messages, [{ action: "refresh", args: {} }]);
++  p.action("build");
++  p.switchTo(context(gym));
++  assert.match(p.get("drawn").innerHTML, /data-act=refresh[^>]*disabled/);
++  p.switchTo(context(morph));
++  assert.doesNotMatch(p.get("drawn").innerHTML, /data-act=refresh[^>]*disabled/);
++  p.send({ type: "action", action: "build", ok: false, error: "stale" });
++  assert.equal(p.get("toast").hidden, true);
++  p.action("build");
++  assert.deepEqual(p.messages.slice(1), [gym, morph].map((repo) => ({ action: "build", args: { repo } })));
++  p.send({ type: "action", action: "build", ok: true, session: "run" });
++  p.send({ type: "sessions", sessions: { run: "waiting" } });
++  p.switchTo(context(gym));
++  p.click("button[data-session]", { dataset: { session: "run" } });
++  assert.deepEqual(p.messages.slice(3), [{ type: "watch", sessions: ["run"] }, { type: "open_session", session: "run" }]);
++});
++
++test("initial refresh and a queued user action still run once across duplicate delivery", () => {
++  const p = page();
++  const init = { ...context(morph), state: { ...state(boards), at: 0 } };
++  p.init(init);
++  p.action("build");
++  p.switchTo(context(morph));
++  p.send({ type: "action", action: "refresh", ok: true });
++  p.send({ type: "action", action: "build", ok: false, code: "cancelled" });
++  p.init(init);
++  p.switchTo(context(gym));
++  assert.deepEqual(p.messages, [{ action: "refresh", args: {} }, { action: "build", args: { repo: morph } }]);
++});

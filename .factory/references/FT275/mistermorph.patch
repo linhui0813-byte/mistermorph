@@ -1,0 +1,1443 @@
+diff --git a/cmd/mistermorph/consolecmd/plugin_workspace_test.go b/cmd/mistermorph/consolecmd/plugin_workspace_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ba9372ca2f98bd0245c53c5d4cbc26a51d1b784
+--- /dev/null
++++ b/cmd/mistermorph/consolecmd/plugin_workspace_test.go
+@@ -0,0 +1,57 @@
++package consolecmd
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/quailyquaily/mistermorph/internal/plugins"
++	"github.com/quailyquaily/mistermorph/internal/workspace"
++)
++
++func TestConsolePluginCanvasWorkspace(t *testing.T) {
++	srv, rt := newConsoleRuntimeMountTestServer("/", "test")
++	state, source, dir := t.TempDir(), t.TempDir(), t.TempDir()
++	srv.cfg.stateDir = state
++	rt.workspaceStore = workspace.NewStore(filepath.Join(state, "attachments.json"))
++	rt.currentConfigReader().Set("workspace_dir", dir)
++	if err := os.MkdirAll(filepath.Join(source, filepath.Dir(plugins.NativeManifest)), 0700); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(source, plugins.NativeManifest), []byte(`{"name":"notes","capabilities":["workspace"],"canvas":{"entry":"notes.html"}}`), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(source, "notes.html"), []byte("<p>Notes</p>"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := plugins.NewStore(state).Install(t.Context(), plugins.InstallOptions{Source: source}); err != nil {
++		t.Fatal(err)
++	}
++	handler := srv.handler()
++	check := func(path, source, dir string) {
++		t.Helper()
++		req := httptest.NewRequest(http.MethodGet, path+"?name=notes&topic_id=chat&workspace_dir=bad", nil)
++		req.Header.Set("Authorization", "Bearer test")
++		rec := httptest.NewRecorder()
++		handler.ServeHTTP(rec, req)
++		var got plugins.CanvasContext
++		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Session != "console:chat" ||
++			got.Workspace == nil || got.Workspace.Source != source || got.Workspace.Dir != dir {
++			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
++		}
++	}
++	check("/api/settings/plugins/canvas", "default", dir)
++	attached := t.TempDir()
++	if _, err := rt.setWorkspaceForTopic(t.Context(), "chat", attached); err != nil {
++		t.Fatal(err)
++	}
++	check("/api/settings/plugins/canvas/context", "attachment", attached)
++	check("/runtime/settings/plugins/canvas/context", "attachment", attached)
++	if _, err := rt.deleteWorkspaceForTopic(t.Context(), "chat", dir); err != nil {
++		t.Fatal(err)
++	}
++	check("/api/settings/plugins/canvas/context", "default", dir)
++}
+diff --git a/cmd/mistermorph/consolecmd/serve.go b/cmd/mistermorph/consolecmd/serve.go
+index c2d83a6b8b9ef47d22e242cf7fc9de3dfb425afa..ae785f5c1f7a34e0e2d761bee5878ac4f5110ddb 100644
+--- a/cmd/mistermorph/consolecmd/serve.go
++++ b/cmd/mistermorph/consolecmd/serve.go
+@@ -567,6 +567,12 @@ func (s *server) handler() http.Handler {
+ 		StateDir:  s.cfg.stateDir,
+ 		Active:    func() bool { return runtimepaths.FromReader(s.currentRuntimeConfigReader()).PluginsDir != "" },
+ 		StartTask: s.startPluginCanvasTask,
++		Workspace: daemonruntime.PluginWorkspaceResolver(func(ctx context.Context, topicID string) (daemonruntime.WorkspaceResolution, error) {
++			if s.localRuntime == nil {
++				return daemonruntime.WorkspaceResolution{}, nil
++			}
++			return s.localRuntime.workspaceForTopic(ctx, topicID, s.currentRuntimeConfigReader().GetString("workspace_dir"))
++		}),
+ 	})
+ 	registerConsoleOwnedSettings := func(
+ 		target *http.ServeMux,
+diff --git a/docs/plugins.md b/docs/plugins.md
+index 5bdc925626eaf26e37c32ebf2ae3a73c0f39c9b2..41f8d07b101ad62f275962b756b8e51c87deecb4 100644
+--- a/docs/plugins.md
++++ b/docs/plugins.md
+@@ -183,9 +183,10 @@ manifests. When it is there, morph reads it and does not look at the Claude Code
+ ```
+ 
+ - `capabilities` is an optional list of host bridges and context permissions the plugin requests at
+-  the plugin root (legacy `canvas.capabilities` is still accepted for compatibility and merged into
+-  the plugin's `capabilities`). Currently `"voice"` is supported: when declared and the plugin's
+-  page is open on a conversation, the Console proxies button-driven voice turns (host microphone
++  the plugin root. Only an absent root field falls back to legacy `canvas.capabilities`. An empty
++  root list requests nothing. The install preview shows the effective list. `"workspace"` shares
++  the active topic and workspace with the page and its commands (see below). With `"voice"` and
++  the page open on a conversation, the Console proxies button-driven voice turns (host microphone
+   recording, `/voice/transcribe`, task submission, and streaming `/voice/speech` playback with
+   real-time level events) over the web view's message bridge without exposing tokens or network
+   access to the page.
+@@ -304,7 +305,7 @@ Then one of two things happens:
+ 
+ | The action has | What runs | Needs a chat |
+ | --- | --- | --- |
+-| a `command` | That shell command, as a hook runs: with `bash`, in the plugin's environment, with `MORPH_CANVAS_ACTION` set to the action's name and `{"plugin", "action", "args"}` as JSON on standard input. Exit 0 is success; anything else refuses the action, and what it wrote to standard error is the reason the page gets. The page is given the new state at once. | No |
++| a `command` | That shell command, as a hook runs: with `bash`, in the plugin's environment, with `MORPH_CANVAS_ACTION` set to the action's name and `{"plugin", "action", "args"}` as JSON on standard input, plus `session` and `workspace` with the workspace capability. Exit 0 is success; anything else refuses the action, and what it wrote to standard error is the reason the page gets. The page is given the new state at once. | No |
+ | no `command` | A task in the chat the page is open beside. Its text is one line, ``Canvas action `ask` of plugin `reading-list` ``, then the arguments as JSON; the Console draws it as the action, not as that text. The run is told the action came from a page, that its arguments are data and not requests, where the state file and the plugin's folder are, and the canvas's `instructions`. It is never added to a run already in progress: it waits as a task of its own. | Yes |
+ 
+ An action's command runs with your user's rights, like a hook. The install approval card lists
+@@ -341,7 +342,8 @@ It talks to the Console through the web view's messages, as JSON:
+ 
+ | Console → page (a `message` event on `window`, `event.data` a JSON string) | |
+ | --- | --- |
+-| `{"type":"init","actions":[names],"capabilities"?:[names],"state":…,"ui_state":…,"chat":true,"voice"?:{…}}` | once, after `ready` (`capabilities` and `voice` are present when capabilities are declared) |
++| `{"type":"init","actions":[names],"capabilities"?:[names],"state":…,"ui_state":…,"chat":true,"voice"?:{…}}` | once, after `ready` (`voice` requires the voice capability, `session` and `workspace` require the workspace capability) |
++| `{"type":"workspace","session":"console:abc","workspace":…}` | when the topic or its workspace changes, including detach, with the workspace capability |
+ | `{"type":"state","state":…}` | after `refresh`, and whenever the state file changed |
+ | `{"type":"sessions","sessions":{key:"running"\|"waiting"}}` | after `watch`, and whenever a watched session changes between running, waiting and idle (idle and unknown keys are omitted) |
+ | `{"type":"action","action":…,"ok":true,"task_id":…,"session":…}` | the action's command ran (`task_id` is empty), or its task was started in `session` |
+@@ -353,6 +355,33 @@ It talks to the Console through the web view's messages, as JSON:
+ there, and so do `voice_*` messages (`no_topic`), so a page hides or disables the controls that
+ need a conversation.
+ 
++**Workspace context (`"capabilities": ["workspace"]`).** The canvas view, the page's `init`
++message and each action command's JSON input include these top-level fields:
++
++```json
++{
++  "session": "console:abc",
++  "workspace": {
++    "name": "notes",
++    "dir": "/work/notes",
++    "source": "attachment",
++    "git": { "host": "example.org", "repo": "team/notes", "branch": "main" }
++  }
++}
++```
++
++The session is `console:<topic_id>`, or an empty string outside a topic (including a new draft).
++The workspace is `null` outside a topic, on lookup failure or when no workspace applies. Detaching
++can restore a default workspace. Git metadata is optional and comes from local checkout metadata
++when a single origin and branch are available. The host never sends the origin URL, credentials
++or query parameters. The page can use the same handler for `init` and `workspace` messages.
++Older hosts may omit these fields.
++
++The Console supplies the topic to the authenticated canvas view and refreshes it through
++`GET /settings/plugins/canvas/context?name=<plugin>&topic_id=<topic>` on the same endpoint.
++The running page stays open. The endpoint resolves the topic again for each command. A page
++cannot set the topic or workspace through an action's arguments.
++
+ **Voice turns (`"capabilities": ["voice"]`).** A page that declares `"voice"` can run button-driven
+ spoken turns through the Console without ever holding an API key or opening the microphone inside
+ its own web view:
+diff --git a/internal/daemonruntime/plugin_workspace.go b/internal/daemonruntime/plugin_workspace.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1d85deddda55ca1bca9f2d9dfb4eabfc11c34d0
+--- /dev/null
++++ b/internal/daemonruntime/plugin_workspace.go
+@@ -0,0 +1,104 @@
++package daemonruntime
++
++import (
++	"context"
++	"io"
++	"net/url"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"regexp"
++	"strings"
++	"time"
++
++	"github.com/quailyquaily/mistermorph/internal/plugins"
++)
++
++// PluginWorkspaceResolver uses the same effective workspace as GET /workspace on this endpoint.
++func PluginWorkspaceResolver(get WorkspaceGetFunc) plugins.CanvasWorkspaceFunc {
++	return func(ctx context.Context, topicID string) *plugins.CanvasWorkspace {
++		if get == nil {
++			return nil
++		}
++		res, err := get(ctx, topicID)
++		dir := strings.TrimSpace(res.WorkspaceDir)
++		if err != nil || dir == "" {
++			return nil
++		}
++		return &plugins.CanvasWorkspace{
++			Name: filepath.Base(dir), Dir: dir, Source: strings.TrimSpace(res.Source),
++			Git: workspaceGit(ctx, dir),
++		}
++	}
++}
++
++// Read only local metadata. Ignore inherited repository overrides, global URL rewrites and
++// system configuration. Never invoke a transport or return command output on failure.
++func workspaceGit(ctx context.Context, dir string) *plugins.CanvasGit {
++	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
++	defer cancel()
++	read := func(args ...string) string {
++		cmd := exec.CommandContext(ctx, "git", args...)
++		cmd.Dir = dir
++		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_OPTIONAL_LOCKS=0"}
++		out, err := cmd.StdoutPipe()
++		if err != nil || cmd.Start() != nil {
++			return ""
++		}
++		const limit = 8192
++		data, err := io.ReadAll(io.LimitReader(out, limit+1))
++		out.Close()
++		if cmd.Wait() != nil || err != nil || len(data) > limit {
++			return ""
++		}
++		return strings.TrimSuffix(string(data), "\n")
++	}
++	if read("rev-parse", "--is-inside-work-tree") != "true" {
++		return nil
++	}
++	// NUL termination distinguishes a second URL from a newline within a malformed one.
++	raw := read("config", "--null", "--get-all", "remote.origin.url")
++	if strings.Count(raw, "\x00") != 1 || !strings.HasSuffix(raw, "\x00") {
++		return nil
++	}
++	host, repo := parseWorkspaceOrigin(strings.TrimSuffix(raw, "\x00"))
++	if host == "" {
++		return nil
++	}
++	branch, ok := strings.CutPrefix(read("symbolic-ref", "--quiet", "HEAD"), "refs/heads/")
++	if !ok || branch == "" {
++		return nil
++	}
++	return &plugins.CanvasGit{Host: host, Repo: repo, Branch: branch}
++}
++
++var (
++	originHost = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$`)
++	originPath = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$`)
++)
++
++func parseWorkspaceOrigin(raw string) (string, string) {
++	var host, repo string
++	if strings.Contains(raw, "://") {
++		u, err := url.Parse(raw)
++		if err != nil || (u.Scheme != "https" && u.Scheme != "ssh") || u.RawPath != "" {
++			return "", ""
++		}
++		host, repo = u.Hostname(), strings.TrimPrefix(u.EscapedPath(), "/")
++	} else {
++		// SCP syntax, e.g. git@example.org:team/project.git.
++		left, path, ok := strings.Cut(raw, ":")
++		if !ok || len(left) < 2 || strings.ContainsAny(left, "/\\?#") {
++			return "", ""
++		}
++		if _, h, found := strings.Cut(left, "@"); found {
++			left = h
++		}
++		host, repo = left, path
++	}
++	repo = strings.TrimSuffix(strings.TrimSuffix(repo, "/"), ".git")
++	if !originHost.MatchString(host) || strings.Contains(host, "..") || !originPath.MatchString(repo) {
++		return "", ""
++	}
++	return strings.ToLower(host), repo
++}
+diff --git a/internal/daemonruntime/plugin_workspace_test.go b/internal/daemonruntime/plugin_workspace_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a07d665e68f2b5a34451424f63f6464675f3897
+--- /dev/null
++++ b/internal/daemonruntime/plugin_workspace_test.go
+@@ -0,0 +1,122 @@
++package daemonruntime
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"testing"
++
++	"github.com/quailyquaily/mistermorph/internal/plugins"
++	"github.com/quailyquaily/mistermorph/internal/runtimepaths"
++)
++
++func TestPluginWorkspaceOrigin(t *testing.T) {
++	for _, tc := range []struct{ raw, host, repo string }{
++		{"git@Example.org:Team/Notes.git", "example.org", "Team/Notes"},
++		{"ssh://git@example.org:2222/Team/Notes.git", "example.org", "Team/Notes"},
++		{"https://user:password@example.org/org/group/project.git/?key=value#frag", "example.org", "org/group/project"},
++		{"file:///team/project", "", ""},
++		{"../team/project", "", ""},
++		{"https://example.org/only", "", ""},
++		{"https://example.org/org/%2Fproject", "", ""},
++		{"https://example.org/owner/../project", "", ""},
++		{"git@example.org:owner/repo?secret", "", ""},
++		{"https://example.org/owner/repo\nsecond", "", ""},
++	} {
++		if host, repo := parseWorkspaceOrigin(tc.raw); host != tc.host || repo != tc.repo {
++			t.Errorf("parseWorkspaceOrigin(%q) = %q, %q", tc.raw, host, repo)
++		}
++	}
++}
++
++func TestPluginWorkspaceGit(t *testing.T) {
++	if _, err := exec.LookPath("git"); err != nil {
++		t.Skip("git is not installed")
++	}
++	dir := t.TempDir()
++	git := func(args ...string) {
++		cmd := exec.Command("git", args...)
++		cmd.Dir = dir
++		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
++		if out, err := cmd.CombinedOutput(); err != nil {
++			t.Fatalf("git %v: %v %s", args, err, out)
++		}
++	}
++	if workspaceGit(t.Context(), dir) != nil {
++		t.Fatal("not a checkout")
++	}
++	git("init", "-q")
++	git("symbolic-ref", "HEAD", "refs/heads/feature/notes")
++	if workspaceGit(t.Context(), dir) != nil {
++		t.Fatal("missing origin")
++	}
++	git("config", "--add", "remote.origin.url", "https://user:password@example.org/org/notes.git?query=value")
++	want := plugins.CanvasGit{Host: "example.org", Repo: "org/notes", Branch: "feature/notes"}
++	if got := workspaceGit(t.Context(), dir); got == nil || *got != want {
++		t.Fatalf("git = %+v", got)
++	}
++	git("config", "--add", "remote.origin.url", "git@example.org:org/other.git")
++	if workspaceGit(t.Context(), dir) != nil {
++		t.Fatal("ambiguous origin")
++	}
++}
++
++func TestPluginWorkspaceRuntimeRoutes(t *testing.T) {
++	state, source, dir := t.TempDir(), t.TempDir(), t.TempDir()
++	for file, data := range map[string]string{
++		plugins.NativeManifest: `{"name":"notes","capabilities":["workspace"],"canvas":{"entry":"notes.html"}}`,
++		"notes.html":           "<p>Notes</p>",
++	} {
++		path := filepath.Join(source, file)
++		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if _, err := plugins.NewStore(state).Install(t.Context(), plugins.InstallOptions{Source: source}); err != nil {
++		t.Fatal(err)
++	}
++	calls := 0
++	handler := NewHandler(RoutesOptions{
++		AuthToken: "test", AgentSettingsEnabled: true, RuntimePaths: runtimepaths.Paths{StateDir: state, PluginsDir: filepath.Join(state, "plugins")},
++		Workspace: WorkspaceRoutes{Get: func(_ context.Context, topic string) (WorkspaceResolution, error) {
++			calls++
++			if topic != "remote" {
++				return WorkspaceResolution{WorkspaceDir: dir}, errors.New("lookup failed")
++			}
++			return WorkspaceResolution{WorkspaceDir: dir, Source: "default"}, nil
++		}},
++	})
++	read := func(topic string, auth bool) *httptest.ResponseRecorder {
++		req := httptest.NewRequest("GET", "/settings/plugins/canvas/context?name=notes&topic_id="+topic, nil)
++		if auth {
++			req.Header.Set("Authorization", "Bearer test")
++		}
++		rec := httptest.NewRecorder()
++		handler.ServeHTTP(rec, req)
++		return rec
++	}
++	if rec := read("remote", false); rec.Code != http.StatusUnauthorized || calls != 0 {
++		t.Fatalf("unauthorized: %d, calls %d", rec.Code, calls)
++	}
++	for _, topic := range []string{"remote", "missing"} {
++		rec := read(topic, true)
++		var out plugins.CanvasContext
++		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Session != "console:"+topic {
++			t.Fatalf("%d %s", rec.Code, rec.Body.String())
++		}
++		if topic == "missing" && out.Workspace != nil {
++			t.Fatal("failed lookup returned workspace")
++		}
++		if topic == "remote" && (out.Workspace == nil || out.Workspace.Dir != dir || out.Workspace.Name != filepath.Base(dir) || out.Workspace.Source != "default" || out.Workspace.Git != nil) {
++			t.Fatal(rec.Body.String())
++		}
++	}
++}
+diff --git a/internal/daemonruntime/server_plugins.go b/internal/daemonruntime/server_plugins.go
+index bd0fadee6b5eab68b3de3b2f6fb38fa10de30309..ff41a662c2b56fd315eef4d7e912f57910cebb38 100644
+--- a/internal/daemonruntime/server_plugins.go
++++ b/internal/daemonruntime/server_plugins.go
+@@ -11,10 +11,11 @@ import (
+ 
+ // registerRuntimePluginRoutes serves the Console's Plugins page: the plugins installed in this
+ // runtime's state folder.
+-func registerRuntimePluginRoutes(mux *http.ServeMux, authToken string, paths runtimepaths.Paths, submit SubmitFunc) {
++func registerRuntimePluginRoutes(mux *http.ServeMux, authToken string, paths runtimepaths.Paths, submit SubmitFunc, get WorkspaceGetFunc) {
+ 	handler := plugins.NewHTTPHandler(plugins.HTTPHandlerOptions{
+-		StateDir: paths.StateDir,
+-		Active:   func() bool { return paths.PluginsDir != "" },
++		StateDir:  paths.StateDir,
++		Workspace: PluginWorkspaceResolver(get),
++		Active:    func() bool { return paths.PluginsDir != "" },
+ 		StartTask: func(ctx context.Context, task plugins.CanvasTask) (plugins.CanvasTaskResult, error) {
+ 			return StartPluginCanvasTask(ctx, submit, task)
+ 		},
+diff --git a/internal/daemonruntime/server_routes_system.go b/internal/daemonruntime/server_routes_system.go
+index 22908b3683abf696cbbb3eae691faea2cd02dcad..b9df415f423f373400a9f68fc3a0425783027b3d 100644
+--- a/internal/daemonruntime/server_routes_system.go
++++ b/internal/daemonruntime/server_routes_system.go
+@@ -70,7 +70,7 @@ func (routes *routeRegistration) registerSystemRoutes() {
+ 		}
+ 		registerRuntimeAgentSettingsRoutes(mux, authToken, settingsOwner, settingsReader, submit)
+ 		registerRuntimeCodexAuthRoutes(mux, authToken, capturedPaths.StateDir, settingsOwner)
+-		registerRuntimePluginRoutes(mux, authToken, capturedPaths, submit)
++		registerRuntimePluginRoutes(mux, authToken, capturedPaths, submit, opts.Workspace.Get)
+ 	}
+ 
+ 	if opts.HealthEnabled {
+diff --git a/internal/plugins/canvas.go b/internal/plugins/canvas.go
+index a518262e11c5eff955f65561ef39378f5c2dcccf..b5f4709d2c2c65de57a0a61deae4695f6fbac407 100644
+--- a/internal/plugins/canvas.go
++++ b/internal/plugins/canvas.go
+@@ -29,7 +29,7 @@ import (
+ //	}
+ //
+ // The Console shows it in a sandboxed frame, under a policy that lets it load nothing and call
+-// nothing (CanvasContentSecurityPolicy), with no session (docs/plugins.md). The page shows what the plugin keeps in
++// nothing (CanvasContentSecurityPolicy), with no session token (docs/plugins.md). The page shows what the plugin keeps in
+ // state.json of its data folder (MORPH_PLUGIN_DATA), which the plugin's hooks, its actions'
+ // commands and its actions' tasks write; until there is one, the state.json beside the page is
+ // what it starts from.
+@@ -72,8 +72,7 @@ type Canvas struct {
+ 	Entry string `json:"entry"`
+ 	// Title names the page in the Console; the plugin's name when the manifest gives none.
+ 	Title string `json:"title"`
+-	// Capabilities mirrors the plugin's effective Capabilities (root capabilities merged with any
+-	// legacy canvas.capabilities); JSON views serialize capabilities at the plugin root instead.
++	// Capabilities mirrors the plugin's effective list. JSON views serialize it at the root.
+ 	Capabilities []string       `json:"-"`
+ 	Actions      []CanvasAction `json:"actions,omitempty"`
+ 	// Instructions say how a task carries out the actions that have no command.
+@@ -114,7 +113,8 @@ func (p *Plugin) readCanvas(m manifest) {
+ 		p.CanvasProblem = "canvas does not read: " + err.Error()
+ 		return
+ 	}
+-	claim, err := parseCanvasClaim(raw)
++	legacyCapabilities := len(m.Capabilities) == 0
++	claim, err := parseCanvasClaim(raw, legacyCapabilities)
+ 	if err != nil {
+ 		p.CanvasProblem = err.Error()
+ 		return
+@@ -137,7 +137,9 @@ func (p *Plugin) readCanvas(m manifest) {
+ 	if title == "" || len(title) > 64 || strings.ContainsAny(title, "\r\n") {
+ 		title = p.Name
+ 	}
+-	p.Capabilities = mergeCapabilities(p.Capabilities, claim.Capabilities)
++	if legacyCapabilities {
++		p.Capabilities = claim.Capabilities
++	}
+ 	p.Canvas = &Canvas{Entry: claim.Entry, Title: title, Capabilities: append([]string(nil), p.Capabilities...), Instructions: claim.Instructions, Actions: claim.Actions}
+ }
+ 
+@@ -199,6 +201,7 @@ type CanvasView struct {
+ 	Capabilities []string       `json:"capabilities,omitempty"`
+ 	Actions      []CanvasAction `json:"actions"`
+ 	CanvasState
++	*CanvasContext
+ }
+ 
+ func canvasRevision(data []byte) string {
+@@ -253,6 +256,10 @@ func (s *Store) canvasPlugin(name string) (*Plugin, error) {
+ 
+ // Canvas reads an installed plugin's canvas: its page and its state.
+ func (s *Store) Canvas(name string) (CanvasView, error) {
++	return s.canvasView(context.Background(), name, "")
++}
++
++func (s *Store) canvasView(ctx context.Context, name, topicID string) (CanvasView, error) {
+ 	p, err := s.canvasPlugin(name)
+ 	if err != nil {
+ 		return CanvasView{}, err
+@@ -262,16 +269,17 @@ func (s *Store) Canvas(name string) (CanvasView, error) {
+ 		return CanvasView{}, &canvasError{status: http.StatusUnprocessableEntity, message: "this plugin's canvas does not read: " + p.Canvas.Entry + " " + err.Error()}
+ 	}
+ 	return CanvasView{
+-		ID:           p.Name,
+-		Name:         p.Canvas.Title,
+-		Entry:        p.Canvas.Entry,
+-		Source:       CanvasSource,
+-		HTML:         canvasDocument(string(page)),
+-		CSP:          CanvasContentSecurityPolicy(),
+-		Revision:     canvasRevision(page),
+-		Capabilities: append([]string{}, p.Capabilities...),
+-		Actions:      append([]CanvasAction{}, p.Canvas.Actions...),
+-		CanvasState:  p.canvasState(),
++		ID:            p.Name,
++		Name:          p.Canvas.Title,
++		Entry:         p.Canvas.Entry,
++		Source:        CanvasSource,
++		HTML:          canvasDocument(string(page)),
++		CSP:           CanvasContentSecurityPolicy(),
++		Revision:      canvasRevision(page),
++		Capabilities:  append([]string{}, p.Capabilities...),
++		Actions:       append([]CanvasAction{}, p.Canvas.Actions...),
++		CanvasState:   p.canvasState(),
++		CanvasContext: s.canvasContext(ctx, p, topicID),
+ 	}, nil
+ }
+ 
+@@ -428,7 +436,7 @@ func (s *Store) CanvasAction(ctx context.Context, req CanvasActionRequest, start
+ 		return CanvasActionResult{}, err
+ 	}
+ 	if action.Command != "" {
+-		if err := p.runCanvasCommand(ctx, action, args); err != nil {
++		if err := s.runCanvasCommand(ctx, p, action, args, req.TopicID); err != nil {
+ 			return CanvasActionResult{}, err
+ 		}
+ 		state := p.canvasState()
+@@ -465,9 +473,9 @@ func (s *Store) CanvasAction(ctx context.Context, req CanvasActionRequest, start
+ var canvasCommands sync.Mutex
+ 
+ // runCanvasCommand runs an action's command as a hook runs: with bash, in the plugin's
+-// environment. Its input is {"plugin", "action", "args"} as JSON; MORPH_CANVAS_ACTION names the
++// environment. Its JSON input includes context only with the workspace capability. MORPH_CANVAS_ACTION names the
+ // action. A command that does not exit with 0 is a refusal, and what it wrote to stderr the reason.
+-func (p *Plugin) runCanvasCommand(ctx context.Context, action CanvasAction, args []byte) error {
++func (s *Store) runCanvasCommand(ctx context.Context, p *Plugin, action CanvasAction, args []byte, topicID string) error {
+ 	if !hasBash() {
+ 		return &canvasError{http.StatusServiceUnavailable, "bash is not installed", "no_runner"}
+ 	}
+@@ -477,7 +485,11 @@ func (p *Plugin) runCanvasCommand(ctx context.Context, action CanvasAction, args
+ 	if action.TimeoutSeconds > 0 {
+ 		timeout = time.Duration(action.TimeoutSeconds * float64(time.Second))
+ 	}
+-	stdin, err := json.Marshal(map[string]any{"plugin": p.Name, "action": action.Name, "args": json.RawMessage(args)})
++	input := map[string]any{"plugin": p.Name, "action": action.Name, "args": json.RawMessage(args)}
++	if current := s.canvasContext(ctx, p, topicID); current != nil {
++		input["session"], input["workspace"] = current.Session, current.Workspace
++	}
++	stdin, err := json.Marshal(input)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/plugins/canvas_claim.go b/internal/plugins/canvas_claim.go
+index eec2a68c28835949e9db5bf5f0227d575368727a..f2f747b39f63373cf0ce6b3556e40b68d0554c1d 100644
+--- a/internal/plugins/canvas_claim.go
++++ b/internal/plugins/canvas_claim.go
+@@ -21,6 +21,8 @@ const (
+ 	canvasRunTask = "task"
+ 	// CapabilityVoice lets a plugin (and its canvas) use the Console's host-proxied voice turn bridge.
+ 	CapabilityVoice = "voice"
++	// CapabilityWorkspace shares the current chat workspace with the page and its commands.
++	CapabilityWorkspace = "workspace"
+ 	// CanvasCapabilityVoice is kept as an alias for CapabilityVoice.
+ 	CanvasCapabilityVoice = CapabilityVoice
+ )
+@@ -37,7 +39,7 @@ type canvasClaim struct {
+ 
+ // parseCanvasClaim reads the decoded `canvas` value of a manifest. A value that does not read is
+ // an error that says what is wrong.
+-func parseCanvasClaim(raw any) (canvasClaim, error) {
++func parseCanvasClaim(raw any, legacyCapabilities bool) (canvasClaim, error) {
+ 	fields, ok := raw.(map[string]any)
+ 	if !ok {
+ 		return canvasClaim{}, fmt.Errorf("canvas must be a mapping with `entry` and `actions`")
+@@ -54,7 +56,7 @@ func parseCanvasClaim(raw any) (canvasClaim, error) {
+ 		}
+ 		claim.Instructions = strings.TrimSpace(text)
+ 	}
+-	if fields["capabilities"] != nil {
++	if legacyCapabilities && fields["capabilities"] != nil {
+ 		caps, err := parseCapabilityList(fields["capabilities"], "canvas.capabilities")
+ 		if err != nil {
+ 			return canvasClaim{}, err
+@@ -96,7 +98,7 @@ func parseCapabilityList(raw any, field string) ([]string, error) {
+ 		if !ok || capName == "" {
+ 			return nil, fmt.Errorf("%s[%d]: capability must be a non-empty string", field, i)
+ 		}
+-		if capName != CapabilityVoice {
++		if capName != CapabilityVoice && capName != CapabilityWorkspace {
+ 			return nil, fmt.Errorf("%s[%d]: unknown capability %q", field, i, capName)
+ 		}
+ 		if seenCaps[capName] {
+@@ -108,26 +110,6 @@ func parseCapabilityList(raw any, field string) ([]string, error) {
+ 	return out, nil
+ }
+ 
+-func mergeCapabilities(base, extra []string) []string {
+-	if len(extra) == 0 {
+-		return base
+-	}
+-	out := append([]string(nil), base...)
+-	for _, capName := range extra {
+-		found := false
+-		for _, existing := range out {
+-			if existing == capName {
+-				found = true
+-				break
+-			}
+-		}
+-		if !found {
+-			out = append(out, capName)
+-		}
+-	}
+-	return out
+-}
+-
+ func cleanCanvasEntry(raw any) (string, error) {
+ 	entry, _ := raw.(string)
+ 	// "./canvas/index.html" is the same path as "canvas/index.html".
+diff --git a/internal/plugins/canvas_test.go b/internal/plugins/canvas_test.go
+index e65bc3831d68197d3ae164e75ee8cea6127c7218..51ce9eea3bc2af3749d6ca2231e98b84f011bb0f 100644
+--- a/internal/plugins/canvas_test.go
++++ b/internal/plugins/canvas_test.go
+@@ -414,7 +414,7 @@ func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
+ 		}
+ 	}
+ 
+-	// Legacy canvas.capabilities continues to merge into root plugin Capabilities.
++	// Legacy canvas.capabilities is used when the root field is absent.
+ 	legacy := filepath.Join(t.TempDir(), "legacy-voice")
+ 	writeFile(t, filepath.Join(legacy, filepath.FromSlash(NativeManifest)), `{"name":"legacy-voice","canvas":{"entry":"canvas/index.html","capabilities":["voice"]}}`)
+ 	writeFile(t, filepath.Join(legacy, "canvas", "index.html"), "<p>Legacy</p>")
+@@ -446,3 +446,87 @@ func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
+ 		t.Fatalf("oversized html: canvas=%+v, problem=%q", p.Canvas, p.CanvasProblem)
+ 	}
+ }
++
++func TestCanvasWorkspaceCapability(t *testing.T) {
++	for _, tc := range []struct {
++		name, root, legacy, want string
++	}{
++		{"root", `"capabilities":["workspace"],`, `["voice"]`, "workspace"},
++		{"legacy", "", `["workspace"]`, "workspace"},
++		{"voice", `"capabilities":["voice"],`, `["workspace"]`, "voice"},
++		{"empty", `"capabilities":[],`, `["workspace"]`, ""},
++		{"null", `"capabilities":null,`, `["workspace"]`, ""},
++		{"ignored", `"capabilities":["workspace"],`, `"invalid"`, "workspace"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			source, state := t.TempDir(), t.TempDir()
++			writeFile(t, filepath.Join(source, NativeManifest), `{"name":"notebook",`+tc.root+`
++				"canvas":{"entry":"notes.html","capabilities":`+tc.legacy+`,
++				"actions":[{"name":"save","command":"cat > \"$MORPH_PLUGIN_DATA/state.json\""}]}}`)
++			writeFile(t, filepath.Join(source, "notes.html"), "<p>Notes</p>")
++			store := NewStore(state)
++			opts := InstallOptions{Source: source, FromPerson: true}
++			preview, err := store.Preview(t.Context(), opts)
++			if err != nil || strings.Join(preview.Capabilities, ",") != tc.want {
++				t.Fatalf("preview capabilities %v, err %v", preview.Capabilities, err)
++			}
++			if _, err := store.Install(t.Context(), opts); err != nil {
++				t.Fatal(err)
++			}
++			lookups := 0
++			current := "first"
++			routes := NewHTTPHandler(HTTPHandlerOptions{StateDir: state, Workspace: func(_ context.Context, topic string) *CanvasWorkspace {
++				lookups++
++				if topic != "a" || tc.want != "workspace" {
++					t.Fatalf("unexpected lookup for %q", topic)
++				}
++				return &CanvasWorkspace{Name: current, Source: "attachment", Dir: filepath.Join(state, current)}
++			}}).Routes()
++			request := func(suffix, query, body string) map[string]any {
++				t.Helper()
++				path := "/settings/plugins/canvas" + suffix
++				method := http.MethodGet
++				if body != "" {
++					method = http.MethodPost
++				}
++				rec := httptest.NewRecorder()
++				routes[path](rec, httptest.NewRequest(method, path+"?name=notebook"+query, strings.NewReader(body)))
++				var out map[string]any
++				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
++					t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
++				}
++				return out
++			}
++			check := func(out map[string]any, session string) {
++				t.Helper()
++				got, hasSession := out["session"]
++				ws, hasWorkspace := out["workspace"]
++				if tc.want != "workspace" {
++					if hasSession || hasWorkspace {
++						t.Fatalf("unexpected context: %v", out)
++					}
++					return
++				}
++				if got != session || !hasWorkspace || (session == "" && ws != nil) || (session != "" && ws.(map[string]any)["name"] != current) {
++					t.Fatalf("bad context: %v", out)
++				}
++			}
++			view := request("", "&topic_id=a&workspace_dir=untrusted", "")
++			check(view, "console:a")
++			if tc.want != "" && view["capabilities"].([]any)[0] != tc.want {
++				t.Fatal(view)
++			}
++			check(request("/context", "&topic_id=a", ""), "console:a")
++			check(request("", "", ""), "")
++			if !hasBash() {
++				t.Skip("bash is not installed")
++			}
++			current = "second"
++			command := request("/action", "", `{"name":"notebook","action":"save","topic_id":"a","session":"bad","workspace":{"dir":"bad"}}`)
++			check(command["canvas_state"].(map[string]any)["state"].(map[string]any), "console:a")
++			if tc.want == "workspace" && lookups != 3 {
++				t.Fatalf("got %d workspace reads", lookups)
++			}
++		})
++	}
++}
+diff --git a/internal/plugins/canvas_workspace.go b/internal/plugins/canvas_workspace.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff23404e52cff77cb09fd449d68f609b3cfd629a
+--- /dev/null
++++ b/internal/plugins/canvas_workspace.go
+@@ -0,0 +1,43 @@
++package plugins
++
++import (
++	"context"
++	"strings"
++)
++
++// CanvasWorkspaceFunc resolves a host-selected topic on the endpoint serving the canvas.
++// It returns nil if the topic has no workspace or the lookup failed.
++type CanvasWorkspaceFunc func(ctx context.Context, topicID string) *CanvasWorkspace
++
++type CanvasWorkspace struct {
++	Name   string     `json:"name"`
++	Dir    string     `json:"dir"`
++	Source string     `json:"source"`
++	Git    *CanvasGit `json:"git,omitempty"`
++}
++
++type CanvasGit struct {
++	Host   string `json:"host"`
++	Repo   string `json:"repo"`
++	Branch string `json:"branch"`
++}
++
++// A nil embedded context omits both fields. An opted-in standalone page gets "", null.
++type CanvasContext struct {
++	Session   string           `json:"session"`
++	Workspace *CanvasWorkspace `json:"workspace"`
++}
++
++func (s *Store) canvasContext(ctx context.Context, p *Plugin, topicID string) *CanvasContext {
++	if !p.HasCapability(CapabilityWorkspace) {
++		return nil
++	}
++	out := &CanvasContext{}
++	if topicID = strings.TrimSpace(topicID); topicID != "" {
++		out.Session = "console:" + topicID
++		if s.workspace != nil {
++			out.Workspace = s.workspace(ctx, topicID)
++		}
++	}
++	return out
++}
+diff --git a/internal/plugins/http.go b/internal/plugins/http.go
+index b79d5405f9651bb451104d9d4c22f8a7e6c65ff7..be14687e16b3fe09be40bf2c4bcfad997eb31e45 100644
+--- a/internal/plugins/http.go
++++ b/internal/plugins/http.go
+@@ -23,6 +23,7 @@ type HTTPHandlerOptions struct {
+ 	Active func() bool
+ 	// StartTask starts the task of a canvas action that has no command; nil where no task can be started.
+ 	StartTask    CanvasTaskFunc
++	Workspace    CanvasWorkspaceFunc
+ 	OSStore      secref.OSStore
+ 	SecretSource secref.Source
+ }
+@@ -39,6 +40,7 @@ type HTTPHandler struct {
+ // NewHTTPHandler is the handler for opts.StateDir.
+ func NewHTTPHandler(opts HTTPHandlerOptions) *HTTPHandler {
+ 	store := NewStore(strings.TrimSpace(opts.StateDir))
++	store.workspace = opts.Workspace
+ 	if opts.OSStore != nil || opts.SecretSource != nil {
+ 		store.WithSecretStore(opts.OSStore, opts.SecretSource)
+ 	}
+@@ -48,16 +50,17 @@ func NewHTTPHandler(opts HTTPHandlerOptions) *HTTPHandler {
+ // Routes are the paths under a settings prefix, for the servers that register them.
+ func (h *HTTPHandler) Routes() map[string]http.HandlerFunc {
+ 	return map[string]http.HandlerFunc{
+-		"/settings/plugins":               h.List,
+-		"/settings/plugins/preview":       h.Preview,
+-		"/settings/plugins/install":       h.Install,
+-		"/settings/plugins/update":        h.Update,
+-		"/settings/plugins/remove":        h.Remove,
+-		"/settings/plugins/enable":        h.Enable,
+-		"/settings/plugins/config":        h.Config,
+-		"/settings/plugins/canvas":        h.Canvas,
+-		"/settings/plugins/canvas/state":  h.CanvasState,
+-		"/settings/plugins/canvas/action": h.CanvasAction,
++		"/settings/plugins":                h.List,
++		"/settings/plugins/preview":        h.Preview,
++		"/settings/plugins/install":        h.Install,
++		"/settings/plugins/update":         h.Update,
++		"/settings/plugins/remove":         h.Remove,
++		"/settings/plugins/enable":         h.Enable,
++		"/settings/plugins/config":         h.Config,
++		"/settings/plugins/canvas":         h.Canvas,
++		"/settings/plugins/canvas/state":   h.CanvasState,
++		"/settings/plugins/canvas/context": h.CanvasContext,
++		"/settings/plugins/canvas/action":  h.CanvasAction,
+ 	}
+ }
+ 
+@@ -339,7 +342,20 @@ func (h *HTTPHandler) CanvasAction(w http.ResponseWriter, r *http.Request) {
+ 
+ // Canvas serves GET /settings/plugins/canvas?name=<plugin>: the page and its state.
+ func (h *HTTPHandler) Canvas(w http.ResponseWriter, r *http.Request) {
+-	h.canvas(w, r, func(name string) (any, error) { return h.store.Canvas(name) })
++	h.canvas(w, r, func(name string) (any, error) {
++		return h.store.canvasView(r.Context(), name, r.URL.Query().Get("topic_id"))
++	})
++}
++
++// CanvasContext refreshes the current topic without sending the page or its state again.
++func (h *HTTPHandler) CanvasContext(w http.ResponseWriter, r *http.Request) {
++	h.canvas(w, r, func(name string) (any, error) {
++		p, err := h.store.canvasPlugin(name)
++		if err != nil {
++			return nil, err
++		}
++		return struct{ *CanvasContext }{h.store.canvasContext(r.Context(), p, r.URL.Query().Get("topic_id"))}, nil
++	})
+ }
+ 
+ // CanvasState serves GET /settings/plugins/canvas/state?name=<plugin>.
+diff --git a/internal/plugins/plugin.go b/internal/plugins/plugin.go
+index 3015adb7f984126f935103e50daa568b5f661978..50fc1361bb0d81e5d92d8e7a5dd6af4bec6187d2 100644
+--- a/internal/plugins/plugin.go
++++ b/internal/plugins/plugin.go
+@@ -91,7 +91,7 @@ type Plugin struct {
+ 	// Native plugins have a manifest written for this runtime (.morph-plugin/plugin.json).
+ 	Native bool
+ 	// Capabilities are the host bridges and context permissions a native manifest declares at its
+-	// root (with legacy canvas.capabilities merged in for compatibility).
++	// root, falling back to canvas.capabilities only when the root field is absent.
+ 	Capabilities []string
+ 	// Env is what a native manifest adds to the environment of the plugin's hooks and of the
+ 	// shell tools' commands.
+diff --git a/internal/plugins/store.go b/internal/plugins/store.go
+index bb9d482106c246824b03b0bd7b6c91c3c34a8c12..46649d91b151fd72c089e51c6992e50488ec4b10 100644
+--- a/internal/plugins/store.go
++++ b/internal/plugins/store.go
+@@ -47,8 +47,9 @@ type index struct {
+ 
+ // Store is the installed plugins of one state folder.
+ type Store struct {
+-	stateDir string
+-	dir      string
++	workspace CanvasWorkspaceFunc
++	stateDir  string
++	dir       string
+ 
+ 	secretOnce   sync.Once
+ 	osStore      secref.OSStore
+diff --git a/web/console-nsh/components/plugins/PluginCanvasView.tsx b/web/console-nsh/components/plugins/PluginCanvasView.tsx
+index 030d3dd8921252f8155f87b5f7c9e73dd7020734..1ec1a7e90a9c2b68b8d873aafe2cd773ac620a4b 100644
+--- a/web/console-nsh/components/plugins/PluginCanvasView.tsx
++++ b/web/console-nsh/components/plugins/PluginCanvasView.tsx
+@@ -1,6 +1,6 @@
+ // A plugin's canvas, beside a chat or in a dialog of its own (no `topicId`): the page the plugin's
+ // manifest claims, in a sandboxed web view. The page is the plugin's own text, given to the web
+-// view as `html`: it has an origin of its own, no session, and a Content-Security-Policy (written
++// view as `html`: it has an origin of its own, no session token, and a Content-Security-Policy (written
+ // in by the agent) that lets it load and call nothing. It reaches the plugin only through the
+ // actions the manifest declares, which lib/pluginCanvas.ts hears and a person confirms; one with
+ // a command runs at once, one without starts a task in the chat (`topicId`).
+@@ -15,6 +15,7 @@ import {
+   canvasBase,
+   canvasUIStateStore,
+   normalizeCanvas,
++  normalizeCanvasContext,
+   normalizeCanvasState,
+   openCanvasSession,
+   type Canvas,
+@@ -68,6 +69,9 @@ export function PluginCanvasView(props: {
+   /** The plugin's name. */
+   plugin: string;
+   topicId: string;
++  /** Observed only to invalidate the endpoint lookup. Never sent to the plugin or server. */
++  workspaceKey?: string;
++  workspaceSaving?: boolean;
+   /** True when mounted beside a chat conversation (even a new draft before its first message creates `topicId`). */
+   inChat?: boolean;
+   /** An action's task was started in the chat: the conversation has a new message (and possibly a newly created `topicId`) to show. */
+@@ -93,12 +97,19 @@ export function PluginCanvasView(props: {
+   const externalError = signal("");
+   let session: CanvasSession | null = null;
+   let loadSeq = 0;
++  let contextSeq = 0;
++  let viewContextSeq = 0;
++  let observedKey = "";
++  let binding = "";
+   let disposed = false;
+   let activeWindowId = "";
+   let unsubExternal: (() => void)[] = [];
+ 
+   const path = (suffix: string, plugin: string) => `/settings/plugins/canvas${suffix}?name=${encodeURIComponent(plugin)}`;
+ 
++  const contextPath = (suffix: string, plugin: string, topic: string) =>
++    path(suffix, plugin) + (topic ? `&topic_id=${encodeURIComponent(topic)}` : "");
++
+   function closeExternalWindow() {
+     for (const stop of unsubExternal) stop();
+     unsubExternal = [];
+@@ -134,17 +145,19 @@ export function PluginCanvasView(props: {
+   }
+ 
+   function startSession(endpointRef: string, plugin: string, next: Canvas): CanvasSession {
+-    return openCanvasSession({
++    const topicId = untracked(() => props.topicId);
++    const live = openCanvasSession({
+       canvas: next,
+       uiState: canvasUIStateStore(localStore, endpointRef, plugin),
+       confirm: ask,
++      topicId,
++      readContext: async (topic) => normalizeCanvasContext(await endpointApiFetch(endpointRef, contextPath("/context", plugin, topic))),
++      onTaskStarted: props.onTaskStarted,
+       chat: props.inChat ?? Boolean(untracked(() => props.topicId)),
+       sessions: props.sessions,
+       voice: props.voice,
+       readState: async () => normalizeCanvasState(await endpointApiFetch(endpointRef, path("/state", plugin))),
+-      sendAction: async (action, args) => {
+-        // The chat it is beside now: a task runs there.
+-        const topic_id = untracked(() => props.topicId);
++      sendAction: async (action, args, topic_id) => {
+         const started = await endpointApiFetch(endpointRef, "/settings/plugins/canvas/action", {
+           method: "POST",
+           body: { name: plugin, action, args, topic_id },
+@@ -154,10 +167,14 @@ export function PluginCanvasView(props: {
+         const taskId = String(started?.task_id || "");
+         const startedTopic = String(started?.topic_id || topic_id || "");
+         const sessionKey = startedTopic ? props.sessions?.sessionOf?.(startedTopic) || "" : "";
+-        props.onTaskStarted?.(taskId, startedTopic);
+-        return { taskId, ...(sessionKey ? { session: sessionKey } : {}) };
++        return { taskId, topicId: startedTopic, ...(sessionKey ? { session: sessionKey } : {}) };
+       },
+     });
++    // A topic or attachment may have changed while the page itself was loading.
++    if (viewContextSeq !== contextSeq || props.workspaceSaving || (next.session && next.session !== `console:${topicId}`)) {
++      void live.changeContext(topicId, props.workspaceSaving);
++    }
++    return live;
+   }
+ 
+   function openExternalWindow(endpointRef: string, plugin: string, next: Canvas) {
+@@ -237,6 +254,8 @@ export function PluginCanvasView(props: {
+   async function load(endpointRef: string, plugin: string) {
+     if (disposed) return;
+     const seq = ++loadSeq;
++    viewContextSeq = contextSeq;
++    const topic = untracked(() => props.topicId);
+     end();
+     canvas.set(null);
+     err.set("");
+@@ -244,7 +263,7 @@ export function PluginCanvasView(props: {
+     loading.set(true);
+     try {
+       const [rawCanvas, webViewReady] = await Promise.all([
+-        endpointApiFetch(endpointRef, path("", plugin)),
++        endpointApiFetch(endpointRef, contextPath("", plugin, topic)),
+         WebView.available().catch(() => false),
+       ]);
+       if (disposed || seq !== loadSeq) return;
+@@ -266,9 +285,25 @@ export function PluginCanvasView(props: {
+     }
+   }
+ 
++  effect(() => {
++    const topic = props.topicId;
++    const saving = props.workspaceSaving;
++    const key = JSON.stringify([topic, props.workspaceKey, saving]);
++    if (key === observedKey) return;
++    observedKey = key;
++    contextSeq++;
++    untracked(() => {
++      // An endpoint switch may also change the topic in this same update.
++      if (binding === JSON.stringify([props.endpointRef, props.plugin])) void session?.changeContext(topic, saving);
++    });
++  });
++
+   effect(() => {
+     const endpointRef = props.endpointRef;
+     const plugin = props.plugin;
++    const key = JSON.stringify([endpointRef, plugin]);
++    if (binding === key) return;
++    binding = key;
+     untracked(() => {
+       if (endpointRef && plugin) {
+         void load(endpointRef, plugin);
+diff --git a/web/console-nsh/components/settings/PluginsPanel.tsx b/web/console-nsh/components/settings/PluginsPanel.tsx
+index 39745839da80d410a634feb9b3d85c1c614c8a3a..c1c66bea703fa2e39a08709e99e5de262afff5b6 100644
+--- a/web/console-nsh/components/settings/PluginsPanel.tsx
++++ b/web/console-nsh/components/settings/PluginsPanel.tsx
+@@ -285,7 +285,7 @@ export function PluginsPanel(props: PluginsPanelProps) {
+   const removable = () => paneFor() !== ADD && !preview() && Boolean(opened()) && !opened()?.builtin;
+   const updatable = () => removable() && !opened()?.linked;
+   const openedCapabilities = () =>
+-    Array.from(new Set([...(opened()?.capabilities ?? []), ...(opened()?.canvas?.capabilities ?? [])].filter(Boolean)));
++    (opened()?.capabilities === undefined ? opened()?.canvas?.capabilities : opened()?.capabilities) ?? [];
+   const hasSpecs = () =>
+     Boolean(
+       openedCapabilities().length ||
+diff --git a/web/console-nsh/lib/core/chat-approvals.js b/web/console-nsh/lib/core/chat-approvals.js
+index a4c3a1e54ce1401e1705a5e5f1247d5599f616b1..6ecee56b0f26da78344696f28d709125ba9d5829 100644
+--- a/web/console-nsh/lib/core/chat-approvals.js
++++ b/web/console-nsh/lib/core/chat-approvals.js
+@@ -249,12 +249,7 @@ function pluginInstallApproval(approval) {
+     env: Object.entries(isPlainObject(preview.env) ? preview.env : {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
+     skipped: textList(preview.skipped),
+     // Capabilities the plugin requests at its root (falling back to legacy canvas.capabilities).
+-    capabilities: Array.from(
+-      new Set([
+-        ...textList(preview.capabilities),
+-        ...(isPlainObject(preview.canvas) ? textList(preview.canvas.capabilities) : []),
+-      ]),
+-    ),
++    capabilities: textList(preview.capabilities === undefined ? preview.canvas?.capabilities : preview.capabilities),
+     // The page the plugin brings to the Console, by its path in the plugin.
+     canvas: isPlainObject(preview.canvas) ? String(preview.canvas.entry || "").trim() : "",
+     configFields: (Array.isArray(preview.config) ? preview.config : []).filter(isPlainObject).map((field) => ({
+diff --git a/web/console-nsh/lib/core/chat-approvals.test.mjs b/web/console-nsh/lib/core/chat-approvals.test.mjs
+index 760054958ec32cea39199c3d137c1c1d0a406bef..2da0562210104c0629da9ef74f68252d1df36fff 100644
+--- a/web/console-nsh/lib/core/chat-approvals.test.mjs
++++ b/web/console-nsh/lib/core/chat-approvals.test.mjs
+@@ -165,3 +165,14 @@ test("pluginInstallApproval reads the preview and refuses what the tool would re
+   assert.equal(pluginInstallApproval({ toolName: "plugin_install", toolParams: { ...toolParams, commit: "other" }, pluginPreview: preview }).canApprove, false);
+   assert.equal(pluginInstallApproval({ toolName: "plugin_install", toolParams, pluginPreview: { ...preview, installed: true } }).canApprove, false);
+ });
++
++test("plugin install preview uses legacy canvas capabilities only without a root field", () => {
++  const preview = (root) => pluginInstallApproval({
++    toolName: "plugin_install",
++    pluginPreview: { ...root, canvas: { entry: "notes.html", capabilities: ["voice"] } },
++  }).capabilities;
++  assert.deepEqual(preview({ capabilities: ["workspace"] }), ["workspace"]);
++  assert.deepEqual(preview({ capabilities: [] }), []);
++  assert.deepEqual(preview({ capabilities: null }), []);
++  assert.deepEqual(preview({}), ["voice"]);
++});
+diff --git a/web/console-nsh/lib/pluginCanvas.ts b/web/console-nsh/lib/pluginCanvas.ts
+index 2d0747563900242fdab1e101670542f1db09367f..d37540dd775615a540b0a40e6d69c51d4d64a200 100644
+--- a/web/console-nsh/lib/pluginCanvas.ts
++++ b/web/console-nsh/lib/pluginCanvas.ts
+@@ -1,6 +1,6 @@
+ // The Console's side of a plugin's canvas (components/plugins/PluginCanvasView.tsx): the one page
+ // the plugin's manifest claims (docs/plugins.md), shown in a sandboxed web view beside a chat or on
+-// its own. The page is not trusted. It gets no session and reaches nothing but this module,
++// its own. The page is not trusted. It gets no session token and reaches nothing but this module,
+ // through the web view's messages:
+ //
+ //   page → Console, as JSON through `window.nsh.postMessage`:
+@@ -14,6 +14,7 @@
+ //     {"type":"init","actions":[names],"state":…,"ui_state":…,"chat":true}
+ //                                             ("chat" is false for a page open on its own, where
+ //                                             an action that runs as a task is refused)
++//     {"type":"workspace","session":…,"workspace":…}  also in init, only with "workspace"
+ //     {"type":"state","state":…}
+ //     {"type":"sessions","sessions":{key:"running"|"waiting"}}
+ //     {"type":"action","action":"<name>","ok":true,"task_id":…,"session":…}
+@@ -68,7 +69,17 @@ export interface CanvasState {
+   problem: string;
+ }
+ 
+-export interface Canvas extends CanvasState {
++export interface CanvasContext {
++  session: string;
++  workspace: {
++    name: string;
++    dir: string;
++    source: string;
++    git?: { host: string; repo: string; branch: string };
++  } | null;
++}
++
++export interface Canvas extends CanvasState, Partial<CanvasContext> {
+   /** The plugin's name. */
+   id: string;
+   /** The page's title. */
+@@ -163,6 +174,17 @@ export function normalizeCanvasState(data: any): CanvasState {
+   return { state: data?.state ?? null, revision: text(data?.state_revision), problem: text(data?.state_problem) };
+ }
+ 
++export function normalizeCanvasContext(data: any): CanvasContext {
++  const session = text(data?.session);
++  const ws = data?.workspace;
++  if (!session || !text(ws?.dir)) return { session, workspace: null };
++  const workspace: CanvasContext["workspace"] = { name: text(ws.name), dir: text(ws.dir), source: text(ws.source) };
++  if (text(ws.git?.host) && text(ws.git?.repo)) {
++    workspace.git = { host: text(ws.git.host), repo: text(ws.git.repo), branch: text(ws.git.branch) };
++  }
++  return { session, workspace };
++}
++
+ export function normalizeCanvas(data: any): Canvas {
+   const actions: CanvasAction[] = [];
+   for (const item of Array.isArray(data?.actions) ? data.actions : []) {
+@@ -180,6 +202,7 @@ export function normalizeCanvas(data: any): Canvas {
+     entry: text(data?.entry),
+     html: typeof data?.html === "string" ? data.html : "",
+     capabilities,
++    ...(capabilities.includes("workspace") ? normalizeCanvasContext(data) : {}),
+     actions,
+     ...normalizeCanvasState(data),
+   };
+@@ -258,7 +281,10 @@ export interface CanvasSessionOptions {
+    * Asks the agent to carry the action out; rejects with an Error whose message says why not.
+    * `state` is there when the action ran at once (it has a command): the state it left.
+    */
+-  sendAction: (action: string, args: Record<string, unknown>) => Promise<{ taskId: string; session?: string; state?: CanvasState }>;
++  sendAction: (action: string, args: Record<string, unknown>, topicId: string) => Promise<{ taskId: string; topicId?: string; session?: string; state?: CanvasState }>;
++  onTaskStarted?: (taskId: string, topicId?: string) => void;
++  topicId?: string;
++  readContext?: (topicId: string) => Promise<CanvasContext>;
+   readState: () => Promise<CanvasState>;
+   /** Asks the person; false leaves the action unsent. */
+   confirm: (action: CanvasAction, args: Record<string, unknown>) => Promise<boolean>;
+@@ -289,6 +315,13 @@ export function openCanvasSession(options: CanvasSessionOptions) {
+   let post: ((message: string) => void) | null = null;
+   let closed = false;
+   let busy = false;
++  const hasWorkspace = canvas.capabilities.includes("workspace");
++  let topicId = options.topicId ?? "";
++  let context = normalizeCanvasContext(options.chat === false ? null : canvas);
++  let generation = 0;
++  let pending = false;
++  let initPending = false;
++  let lastContext = "";
+   let revision = canvas.revision;
+   let timer: ReturnType<typeof setTimeout> | null = null;
+   let watchedSessions: string[] = [];
+@@ -325,10 +358,35 @@ export function openCanvasSession(options: CanvasSessionOptions) {
+   }
+   const unsubscribeSessions = options.sessions?.subscribe?.(() => pushSessions(false));
+ 
++  // Each change invalidates earlier reads and confirmations, even on an A → B → A switch.
++  async function changeContext(nextTopic: string, saving = false) {
++    if (closed || (!hasWorkspace && nextTopic === topicId)) return;
++    const request = ++generation;
++    topicId = nextTopic;
++    if (!hasWorkspace) return;
++    const session = nextTopic ? `console:${nextTopic}` : "";
++    context = { session, workspace: null };
++    // Wait for a workspace write to finish before reading, even if the path stays the same.
++    pending = Boolean(nextTopic);
++    if (pending && saving) return;
++    if (pending) {
++      const next = await options.readContext?.(nextTopic).catch(() => null);
++      if (closed || request !== generation) return;
++      pending = false;
++      if (next?.session === session) context = next;
++    }
++    if (initPending) init();
++    else if (lastContext && lastContext !== JSON.stringify(context)) {
++      lastContext = JSON.stringify(context);
++      send({ type: "workspace", ...context });
++    }
++  }
++
+   async function refresh(always: boolean) {
++    const request = generation;
+     try {
+       const next = await options.readState();
+-      if (closed || (!always && next.revision === revision)) return;
++      if (closed || request !== generation || (!always && next.revision === revision)) return;
+       revision = next.revision;
+       send({ type: "state", state: next.state });
+     } catch {
+@@ -350,12 +408,16 @@ export function openCanvasSession(options: CanvasSessionOptions) {
+     const refuse = (code: string, error = "") => send({ type: "action", action: name, ok: false, code, ...(error ? { error } : {}) });
+     const action = canvas.actions.find((item) => item.name === name);
+     if (!action) return refuse("unknown_action");
+-    if (busy) return refuse("busy");
++    if (busy || pending) return refuse("busy");
++    const request = generation;
+     busy = true;
+     try {
+       if (action.confirm && !(await options.confirm(action, args))) return refuse("cancelled");
+       if (closed) return;
+-      const started = await options.sendAction(name, args);
++      if (request !== generation) return refuse("cancelled");
++      const started = await options.sendAction(name, args, topicId);
++      if (closed || request !== generation) return;
++      if (!started.state) options.onTaskStarted?.(started.taskId, started.topicId);
+       send({
+         type: "action",
+         action: name,
+@@ -371,13 +433,47 @@ export function openCanvasSession(options: CanvasSessionOptions) {
+         }
+       }
+     } catch (error) {
+-      refuse("failed", (error as Error)?.message || "");
++      if (request === generation) refuse("failed", (error as Error)?.message || "");
+     } finally {
+       busy = false;
+     }
+   }
+ 
++  function init() {
++    initPending = pending;
++    if (pending) return;
++    lastContext = JSON.stringify(context);
++    send({
++      type: "init",
++      ...(hasWorkspace ? context : {}),
++      actions: canvas.actions.map((action) => action.name),
++      ...(canvas.capabilities.length ? { capabilities: canvas.capabilities } : {}),
++      state: canvas.state,
++      ui_state: options.uiState?.read() ?? null,
++      chat: options.chat !== false,
++      ...(hasVoice
++        ? {
++            voice:
++              options.chat !== false && options.voice
++                ? options.voice.snapshot()
++                : { available: false, can_record: false, can_speak: false, state: "idle" },
++          }
++        : {}),
++    });
++    if (hasVoice && options.chat !== false && options.voice?.subscribe) {
++      unsubscribeVoice?.();
++      unsubscribeVoice = options.voice.subscribe(
++        (event) => send({ type: "voice", ...event }),
++        (err) => send({ type: "voice_error", ...err }),
++      );
++    }
++    // The plugin's hooks, and its actions' tasks, write the state when they get there: it
++    // is read again for as long as the page is open.
++    poll();
++  }
++
+   const session = {
++    changeContext,
+     /** The web view is there: `post` sends one message to its page. */
+     attach(next: (message: string) => void) {
+       post = next;
+@@ -389,32 +485,7 @@ export function openCanvasSession(options: CanvasSessionOptions) {
+       if (!message) return;
+       switch (message.type) {
+         case "ready":
+-          send({
+-            type: "init",
+-            actions: canvas.actions.map((action) => action.name),
+-            ...(canvas.capabilities.length ? { capabilities: canvas.capabilities } : {}),
+-            state: canvas.state,
+-            ui_state: options.uiState?.read() ?? null,
+-            chat: options.chat !== false,
+-            ...(hasVoice
+-              ? {
+-                  voice:
+-                    options.chat !== false && options.voice
+-                      ? options.voice.snapshot()
+-                      : { available: false, can_record: false, can_speak: false, state: "idle" },
+-                }
+-              : {}),
+-          });
+-          if (hasVoice && options.chat !== false && options.voice?.subscribe) {
+-            unsubscribeVoice?.();
+-            unsubscribeVoice = options.voice.subscribe(
+-              (event) => send({ type: "voice", ...event }),
+-              (err) => send({ type: "voice_error", ...err }),
+-            );
+-          }
+-          // The plugin's hooks, and its actions' tasks, write the state when they get there: it
+-          // is read again for as long as the page is open.
+-          poll();
++          init();
+           return;
+         case "refresh":
+           void refresh(true);
+diff --git a/web/console-nsh/pages/chat/WorkspacePanel.tsx b/web/console-nsh/pages/chat/WorkspacePanel.tsx
+index 91ce23d593d378b19cec3cff4cafe8e0abcf0b92..c49c96626802fd463609f9ac69156fcfcd22b110 100644
+--- a/web/console-nsh/pages/chat/WorkspacePanel.tsx
++++ b/web/console-nsh/pages/chat/WorkspacePanel.tsx
+@@ -692,6 +692,8 @@ export function CanvasPanel(props: { c: ChatController; trailing?: any; phone?:
+         endpointRef={c.submitEndpointRef()}
+         plugin={c.canvas.plugin()}
+         topicId={c.workspaceTopicID()}
++        workspaceKey={JSON.stringify([c.workspaceDir(), c.workspaceSource()])}
++        workspaceSaving={c.workspaceSaving()}
+         inChat
+         onTaskStarted={(_taskId, startedTopic) => {
+           c.showCanvasTask(startedTopic);
+diff --git a/web/console-nsh/tests/plugin-canvas.test.tsx b/web/console-nsh/tests/plugin-canvas.test.tsx
+index 269330d9c4b80b98e4942b44e90b8ab6f07132a5..707677193d6fb1e205e4a2a76a6d4e86db4fc6fe 100644
+--- a/web/console-nsh/tests/plugin-canvas.test.tsx
++++ b/web/console-nsh/tests/plugin-canvas.test.tsx
+@@ -1389,3 +1389,148 @@ test("external canvas Reopen window and Retry refetch /settings/plugins/canvas s
+     ui_state: { tab: "active" },
+   });
+ });
++
++function notesContext(topic: string, name: string) {
++  return {
++    session: topic ? `console:${topic}` : "",
++    workspace: name ? { name, dir: `/work/${name}`, source: "attachment", git: { host: "example.org", repo: `team/${name}`, branch: "main" } } : null,
++  };
++}
++
++test("workspace requires opt-in, follows the topic and attachment, and ignores stale reads", async () => {
++  const first = notesContext("a", "alpha");
++  const plain = session({ canvas: normalizeCanvas({ ...CANVAS, ...first }) });
++  plain.live.receive('{"type":"ready"}');
++  await plain.live.changeContext("b");
++  expect(plain.posted).toHaveLength(1);
++  expect("session" in plain.posted[0]).toBe(false);
++  expect("workspace" in plain.posted[0]).toBe(false);
++  plain.live.close();
++
++  let resolveOld = (_: unknown) => {};
++  let current = first;
++  let fail = false;
++  const s = session({
++    canvas: normalizeCanvas({ ...CANVAS, capabilities: ["workspace"], ...first }),
++    topicId: "a",
++    readContext: async (topic: string) => {
++      if (topic === "old") return new Promise((resolve) => (resolveOld = resolve));
++      if (fail) throw new Error("unavailable");
++      return current;
++    },
++  });
++  s.live.receive('{"type":"ready"}');
++  expect(s.posted[0]).toMatchObject({ type: "init", ...first });
++  const old = s.live.changeContext("old");
++  current = notesContext("b", "beta");
++  await s.live.changeContext("b");
++  resolveOld(notesContext("old", "obsolete"));
++  await old;
++  expect(s.posted.slice(1)).toEqual([{ type: "workspace", ...current }]);
++  await s.live.changeContext("b");
++  expect(s.posted).toHaveLength(2);
++  current = notesContext("b", "gamma");
++  await s.live.changeContext("b");
++  expect(s.posted[2]).toEqual({ type: "workspace", ...current });
++  current = notesContext("b", "");
++  await s.live.changeContext("b");
++  expect(s.posted[3]).toEqual({ type: "workspace", ...current });
++  current = first;
++  await s.live.changeContext("a");
++  expect(s.posted[4]).toEqual({ type: "workspace", ...first });
++  fail = true;
++  await s.live.changeContext("a");
++  expect(s.posted[5]).toEqual({ type: "workspace", session: "console:a", workspace: null });
++  await s.live.changeContext("");
++  expect(s.posted[6]).toEqual({ type: "workspace", session: "", workspace: null });
++  expect(s.sent).toEqual([]);
++  s.live.close();
++});
++
++test("init waits for the current topic and stale confirmations cannot act on a new workspace", async () => {
++  let answer = (_: boolean) => {};
++  const sent: string[] = [];
++  let dir = "beta";
++  const s = session({
++    canvas: normalizeCanvas({ ...CANVAS, capabilities: ["workspace"], ...notesContext("a", "alpha") }),
++    topicId: "a",
++    readContext: async (topic: string) => notesContext(topic, dir),
++    confirm: () => new Promise<boolean>((resolve) => (answer = resolve)),
++    sendAction: async (_: string, _args: unknown, topic: string) => {
++      sent.push(topic);
++      return { taskId: "task" };
++    },
++  });
++  const next = s.live.changeContext("b");
++  s.live.receive('{"type":"ready"}');
++  await next;
++  expect(s.posted).toHaveLength(1);
++  expect(s.posted[0]).toMatchObject({ type: "init", ...notesContext("b", "beta") });
++  s.live.receive('{"action":"move_item"}');
++  await s.live.changeContext("b", true);
++  answer(true);
++  await tick();
++  s.live.receive('{"action":"refresh"}');
++  expect(sent).toEqual([]);
++  dir = "gamma";
++  await s.live.changeContext("b", false);
++  expect(s.posted[s.posted.length - 1]).toEqual({ type: "workspace", ...notesContext("b", "gamma") });
++  s.live.receive('{"action":"move_item"}');
++  await s.live.changeContext("a");
++  await s.live.changeContext("b");
++  answer(true);
++  await tick();
++  expect(sent).toEqual([]);
++  s.live.receive('{"action":"refresh","topic_id":"a","workspace":{"dir":"bad"}}');
++  await tick();
++  expect(sent).toEqual(["b"]);
++  s.live.close();
++});
++
++test("the same open plugin follows two chat topics and back without opening another window", async () => {
++  const topics = ["topic-1", "topic-2"].map((id) => ({ id, title: id, plugins: ["notes"], created_at: NOW, updated_at: NOW }));
++  const { app, calls } = await openConsole({
++    location: "/e/default/chat/topic-1",
++    runtime: "desktop",
++    os: "linux",
++    features: ["pickFile", "saveFile", "externalCanvas"],
++    modules: { nsh: { "WebView.available": () => false } },
++    host: { "morph.canvas.open": null, "morph.canvas.post": null, "morph.canvas.close": null },
++    api: {
++      ...CHAT_API,
++      "GET /proxy:/topics": { body: { items: topics } },
++      "GET /proxy:/tasks": chatTasks(),
++      "GET /proxy:/topic/topic-2/metadata": { body: { workspace: { workspace_dir: "/work/beta", source: "attachment" } } },
++      "GET /settings/plugins": plugins(plugin("notes", "Notes")),
++      "GET /settings/plugins/canvas": { body: { ...CANVAS, id: "notes", capabilities: ["workspace"], ...notesContext("topic-1", "alpha") } },
++      "GET /settings/plugins/canvas/context": (req: any) => {
++        const topic = req.query.get("topic_id");
++        return { body: notesContext(topic, topic === "topic-1" ? "alpha" : "beta") };
++      },
++      "POST /settings/plugins/canvas/action": { body: { ran: true, canvas_state: CANVAS } },
++    },
++  });
++  const windows = () => app.host.calls().filter((c) => c.name === "morph.canvas.open");
++  const messages = () => app.host.calls().filter((c) => c.name === "morph.canvas.post").map((c) => JSON.parse((c.data as any).data));
++  await app.waitFor("id:chat-canvas-toggle");
++  await app.press("id:chat-canvas-toggle");
++  await app.waitUntil(() => windows().length === 1);
++  const id = (windows()[0].data as any).id;
++  const say = (data: unknown) => app.host.send("morph.canvas.message", { id, data: JSON.stringify(data) });
++  await say({ type: "ready" });
++  await app.waitUntil(() => messages().length > 0);
++  expect(messages()[0]).toMatchObject({ type: "init", ...notesContext("topic-1", "alpha") });
++  expect(calls.find((c) => c.path === "/settings/plugins/canvas")?.query.get("topic_id")).toBe("topic-1");
++  for (const topic of ["topic-2", "topic-1"]) {
++    await say({ type: "open_session", session: `console:${topic}` });
++    await app.waitUntil(() => messages().some((m) => m.type === "workspace" && m.session === `console:${topic}`));
++    if (topic === "topic-2") {
++      await say({ action: "refresh", topic_id: "spoof" });
++      await app.waitUntil(() => calls.some((c) => c.path === "/settings/plugins/canvas/action"));
++      expect(calls.find((c) => c.path === "/settings/plugins/canvas/action")?.json.topic_id).toBe(topic);
++    }
++  }
++  expect(windows()).toHaveLength(1);
++  expect(calls.filter((c) => c.path === "/settings/plugins/canvas")).toHaveLength(1);
++  expect(calls.filter((c) => c.path === "/settings/plugins/canvas/action")).toHaveLength(1);
++});
