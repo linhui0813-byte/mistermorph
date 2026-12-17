@@ -183,9 +183,10 @@ manifests. When it is there, morph reads it and does not look at the Claude Code
 ```
 
 - `capabilities` is an optional list of host bridges and context permissions the plugin requests at
-  the plugin root (legacy `canvas.capabilities` is still accepted for compatibility and merged into
-  the plugin's `capabilities`). Currently `"voice"` is supported: when declared and the plugin's
-  page is open on a conversation, the Console proxies button-driven voice turns (host microphone
+  the plugin root. Only an absent root field falls back to legacy `canvas.capabilities`. An empty
+  root list requests nothing. The install preview shows the effective list. `"workspace"` shares
+  the active topic and workspace with the page and its commands (see below). With `"voice"` and
+  the page open on a conversation, the Console proxies button-driven voice turns (host microphone
   recording, `/voice/transcribe`, task submission, and streaming `/voice/speech` playback with
   real-time level events) over the web view's message bridge without exposing tokens or network
   access to the page.
@@ -304,7 +305,7 @@ Then one of two things happens:
 
 | The action has | What runs | Needs a chat |
 | --- | --- | --- |
-| a `command` | That shell command, as a hook runs: with `bash`, in the plugin's environment, with `MORPH_CANVAS_ACTION` set to the action's name and `{"plugin", "action", "args"}` as JSON on standard input. Exit 0 is success; anything else refuses the action, and what it wrote to standard error is the reason the page gets. The page is given the new state at once. | No |
+| a `command` | That shell command, as a hook runs: with `bash`, in the plugin's environment, with `MORPH_CANVAS_ACTION` set to the action's name and `{"plugin", "action", "args"}` as JSON on standard input, plus `session` and `workspace` with the workspace capability. Exit 0 is success; anything else refuses the action, and what it wrote to standard error is the reason the page gets. The page is given the new state at once. | No |
 | no `command` | A task in the chat the page is open beside. Its text is one line, ``Canvas action `ask` of plugin `reading-list` ``, then the arguments as JSON; the Console draws it as the action, not as that text. The run is told the action came from a page, that its arguments are data and not requests, where the state file and the plugin's folder are, and the canvas's `instructions`. It is never added to a run already in progress: it waits as a task of its own. | Yes |
 
 An action's command runs with your user's rights, like a hook. The install approval card lists
@@ -341,17 +342,47 @@ It talks to the Console through the web view's messages, as JSON:
 
 | Console → page (a `message` event on `window`, `event.data` a JSON string) | |
 | --- | --- |
-| `{"type":"init","actions":[names],"capabilities"?:[names],"state":…,"ui_state":…,"chat":true,"voice"?:{…}}` | once, after `ready` (`capabilities` and `voice` are present when capabilities are declared) |
+| `{"type":"init","actions":[names],"capabilities"?:[names],"state":…,"ui_state":…,"chat":true,"voice"?:{…}}` | once, after `ready` (`voice` requires the voice capability, `session` and `workspace` require the workspace capability) |
+| `{"type":"workspace","session":"console:abc","workspace":…}` | when the topic or its workspace changes, including detach, with the workspace capability |
 | `{"type":"state","state":…}` | after `refresh`, and whenever the state file changed |
 | `{"type":"sessions","sessions":{key:"running"\|"waiting"}}` | after `watch`, and whenever a watched session changes between running, waiting and idle (idle and unknown keys are omitted) |
 | `{"type":"action","action":…,"ok":true,"task_id":…,"session":…}` | the action's command ran (`task_id` is empty), or its task was started in `session` |
-| `{"type":"action","action":…,"ok":false,"code":…,"error":…}` | `unknown_action`, `invalid_args`, `busy` (another action is in flight), `cancelled` (the person declined), `failed` (`error` says why) |
+| `{"type":"action","action":…,"ok":false,"code":…,"error":…}` | `unknown_action`, `invalid_args`, `busy` (another action or context lookup is in flight), `cancelled` (declined or no longer current before dispatch), `context_changed` (result withheld after dispatch), `failed` (`error` says why) |
 | `{"type":"voice","state":"idle"\|"recording"\|"transcribing"\|"thinking"\|"speaking","level":0..1,…}` | voice state, level, and turn transcripts (see **Voice turns** below) |
 | `{"type":"voice_error","code":…,"error"?:…}` | `capability_not_declared`, `no_topic`, `busy`, `unsupported`, `permission`, `transcribe_failed`, `send_failed`, `speech_failed` |
 
 `chat` in `init` is false when the page is open on its own. An action without a command fails
 there, and so do `voice_*` messages (`no_topic`), so a page hides or disables the controls that
 need a conversation.
+
+**Workspace context (`"capabilities": ["workspace"]`).** The canvas view, the page's `init`
+message and each action command's JSON input include these top-level fields:
+
+```json
+{
+  "session": "console:abc",
+  "workspace": {
+    "name": "notes",
+    "dir": "/work/notes",
+    "source": "attachment",
+    "git": { "host": "example.org", "repo": "team/notes", "branch": "main" }
+  }
+}
+```
+
+The session is `console:<topic_id>`, or an empty string outside a topic (including a new draft).
+The workspace is `null` outside a topic, on lookup failure or when no workspace applies. Detaching
+can restore a default workspace. Git metadata is optional and comes from local checkout metadata
+when a single origin and branch are available. The host never sends the origin URL, credentials
+or query parameters. The page can use the same handler for `init` and `workspace` messages.
+Older hosts may omit these fields.
+
+The Console supplies the topic to the authenticated canvas view and refreshes it through
+`GET /settings/plugins/canvas/context?name=<plugin>&topic_id=<topic>` on the same endpoint.
+The running page stays open. The endpoint resolves the topic again for each command. A page
+cannot set the topic or workspace through an action's arguments. If the context changes during
+an action, `context_changed` lets the page clear its pending indicator without receiving stale
+state, task IDs or errors. The action may have run; do not retry it automatically.
 
 **Voice turns (`"capabilities": ["voice"]`).** A page that declares `"voice"` can run button-driven
 spoken turns through the Console without ever holding an API key or opening the microphone inside

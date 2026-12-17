@@ -23,18 +23,16 @@ type HTTPHandlerOptions struct {
 	Active func() bool
 	// StartTask starts the task of a canvas action that has no command; nil where no task can be started.
 	StartTask    CanvasTaskFunc
+	Workspace    CanvasWorkspaceFunc
 	OSStore      secref.OSStore
 	SecretSource secref.Source
-	// FactoryBoard returns a board listed in the canvas state, or "" to keep the page's default.
-	FactoryBoard func(ctx context.Context, topicID string, state json.RawMessage) string
 }
 
 // HTTPHandler serves the installed plugins of one state folder.
 type HTTPHandler struct {
-	store        *Store
-	active       func() bool
-	start        CanvasTaskFunc
-	factoryBoard func(context.Context, string, json.RawMessage) string
+	store  *Store
+	active func() bool
+	start  CanvasTaskFunc
 	// One change at a time: each rewrites the index.
 	mu sync.Mutex
 }
@@ -42,25 +40,27 @@ type HTTPHandler struct {
 // NewHTTPHandler is the handler for opts.StateDir.
 func NewHTTPHandler(opts HTTPHandlerOptions) *HTTPHandler {
 	store := NewStore(strings.TrimSpace(opts.StateDir))
+	store.workspace = opts.Workspace
 	if opts.OSStore != nil || opts.SecretSource != nil {
 		store.WithSecretStore(opts.OSStore, opts.SecretSource)
 	}
-	return &HTTPHandler{store: store, active: opts.Active, start: opts.StartTask, factoryBoard: opts.FactoryBoard}
+	return &HTTPHandler{store: store, active: opts.Active, start: opts.StartTask}
 }
 
 // Routes are the paths under a settings prefix, for the servers that register them.
 func (h *HTTPHandler) Routes() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
-		"/settings/plugins":               h.List,
-		"/settings/plugins/preview":       h.Preview,
-		"/settings/plugins/install":       h.Install,
-		"/settings/plugins/update":        h.Update,
-		"/settings/plugins/remove":        h.Remove,
-		"/settings/plugins/enable":        h.Enable,
-		"/settings/plugins/config":        h.Config,
-		"/settings/plugins/canvas":        h.Canvas,
-		"/settings/plugins/canvas/state":  h.CanvasState,
-		"/settings/plugins/canvas/action": h.CanvasAction,
+		"/settings/plugins":                h.List,
+		"/settings/plugins/preview":        h.Preview,
+		"/settings/plugins/install":        h.Install,
+		"/settings/plugins/update":         h.Update,
+		"/settings/plugins/remove":         h.Remove,
+		"/settings/plugins/enable":         h.Enable,
+		"/settings/plugins/config":         h.Config,
+		"/settings/plugins/canvas":         h.Canvas,
+		"/settings/plugins/canvas/state":   h.CanvasState,
+		"/settings/plugins/canvas/context": h.CanvasContext,
+		"/settings/plugins/canvas/action":  h.CanvasAction,
 	}
 }
 
@@ -343,13 +343,18 @@ func (h *HTTPHandler) CanvasAction(w http.ResponseWriter, r *http.Request) {
 // Canvas serves GET /settings/plugins/canvas?name=<plugin>: the page and its state.
 func (h *HTTPHandler) Canvas(w http.ResponseWriter, r *http.Request) {
 	h.canvas(w, r, func(name string) (any, error) {
-		view, err := h.store.Canvas(name)
-		if err == nil && view.ID == "factory" && h.factoryBoard != nil {
-			if topicID := strings.TrimSpace(r.URL.Query().Get("topic_id")); topicID != "" {
-				view.InitialRepo = h.factoryBoard(r.Context(), topicID, view.State)
-			}
+		return h.store.canvasView(r.Context(), name, r.URL.Query().Get("topic_id"))
+	})
+}
+
+// CanvasContext refreshes the current topic without sending the page or its state again.
+func (h *HTTPHandler) CanvasContext(w http.ResponseWriter, r *http.Request) {
+	h.canvas(w, r, func(name string) (any, error) {
+		p, err := h.store.canvasPlugin(name)
+		if err != nil {
+			return nil, err
 		}
-		return view, err
+		return struct{ *CanvasContext }{h.store.canvasContext(r.Context(), p, r.URL.Query().Get("topic_id"))}, nil
 	})
 }
 

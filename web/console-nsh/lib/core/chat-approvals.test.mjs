@@ -165,3 +165,14 @@ test("pluginInstallApproval reads the preview and refuses what the tool would re
   assert.equal(pluginInstallApproval({ toolName: "plugin_install", toolParams: { ...toolParams, commit: "other" }, pluginPreview: preview }).canApprove, false);
   assert.equal(pluginInstallApproval({ toolName: "plugin_install", toolParams, pluginPreview: { ...preview, installed: true } }).canApprove, false);
 });
+
+test("plugin install preview uses legacy canvas capabilities only without a root field", () => {
+  const preview = (root) => pluginInstallApproval({
+    toolName: "plugin_install",
+    pluginPreview: { ...root, canvas: { entry: "notes.html", capabilities: ["voice"] } },
+  }).capabilities;
+  assert.deepEqual(preview({ capabilities: ["workspace"] }), ["workspace"]);
+  assert.deepEqual(preview({ capabilities: [] }), []);
+  assert.deepEqual(preview({ capabilities: null }), []);
+  assert.deepEqual(preview({}), ["voice"]);
+});

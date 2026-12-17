@@ -285,7 +285,7 @@ export function PluginsPanel(props: PluginsPanelProps) {
   const removable = () => paneFor() !== ADD && !preview() && Boolean(opened()) && !opened()?.builtin;
   const updatable = () => removable() && !opened()?.linked;
   const openedCapabilities = () =>
-    Array.from(new Set([...(opened()?.capabilities ?? []), ...(opened()?.canvas?.capabilities ?? [])].filter(Boolean)));
+    (opened()?.capabilities === undefined ? opened()?.canvas?.capabilities : opened()?.capabilities) ?? [];
   const hasSpecs = () =>
     Boolean(
       openedCapabilities().length ||

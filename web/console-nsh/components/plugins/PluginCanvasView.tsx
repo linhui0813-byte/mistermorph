@@ -1,6 +1,6 @@
 // A plugin's canvas, beside a chat or in a dialog of its own (no `topicId`): the page the plugin's
 // manifest claims, in a sandboxed web view. The page is the plugin's own text, given to the web
-// view as `html`: it has an origin of its own, no session, and a Content-Security-Policy (written
+// view as `html`: it has an origin of its own, no session token, and a Content-Security-Policy (written
 // in by the agent) that lets it load and call nothing. It reaches the plugin only through the
 // actions the manifest declares, which lib/pluginCanvas.ts hears and a person confirms; one with
 // a command runs at once, one without starts a task in the chat (`topicId`).
@@ -15,6 +15,7 @@ import {
   canvasBase,
   canvasUIStateStore,
   normalizeCanvas,
+  normalizeCanvasContext,
   normalizeCanvasState,
   openCanvasSession,
   type Canvas,
@@ -68,6 +69,9 @@ export function PluginCanvasView(props: {
   /** The plugin's name. */
   plugin: string;
   topicId: string;
+  /** Observed only to invalidate the endpoint lookup. Never sent to the plugin or server. */
+  workspaceKey?: string;
+  workspaceSaving?: boolean;
   /** True when mounted beside a chat conversation (even a new draft before its first message creates `topicId`). */
   inChat?: boolean;
   /** An action's task was started in the chat: the conversation has a new message (and possibly a newly created `topicId`) to show. */
@@ -93,11 +97,18 @@ export function PluginCanvasView(props: {
   const externalError = signal("");
   let session: CanvasSession | null = null;
   let loadSeq = 0;
+  let contextSeq = 0;
+  let viewContextSeq = 0;
+  let observedKey = "";
+  let binding = "";
   let disposed = false;
   let activeWindowId = "";
   let unsubExternal: (() => void)[] = [];
 
   const path = (suffix: string, plugin: string) => `/settings/plugins/canvas${suffix}?name=${encodeURIComponent(plugin)}`;
+
+  const contextPath = (suffix: string, plugin: string, topic: string) =>
+    path(suffix, plugin) + (topic ? `&topic_id=${encodeURIComponent(topic)}` : "");
 
   function closeExternalWindow() {
     for (const stop of unsubExternal) stop();
@@ -133,18 +144,20 @@ export function PluginCanvasView(props: {
     }
   }
 
-  function startSession(endpointRef: string, plugin: string, next: Canvas, topic: string, seq: number): CanvasSession {
-    return openCanvasSession({
+  function startSession(endpointRef: string, plugin: string, next: Canvas): CanvasSession {
+    const topicId = untracked(() => props.topicId);
+    const live = openCanvasSession({
       canvas: next,
       uiState: canvasUIStateStore(localStore, endpointRef, plugin),
       confirm: ask,
+      topicId,
+      readContext: async (topic) => normalizeCanvasContext(await endpointApiFetch(endpointRef, contextPath("/context", plugin, topic))),
+      onTaskStarted: props.onTaskStarted,
       chat: props.inChat ?? Boolean(untracked(() => props.topicId)),
       sessions: props.sessions,
       voice: props.voice,
       readState: async () => normalizeCanvasState(await endpointApiFetch(endpointRef, path("/state", plugin))),
-      sendAction: async (action, args) => {
-        // The chat it is beside now: a task runs there.
-        const topic_id = topic || untracked(() => props.topicId);
+      sendAction: async (action, args, topic_id) => {
         const started = await endpointApiFetch(endpointRef, "/settings/plugins/canvas/action", {
           method: "POST",
           body: { name: plugin, action, args, topic_id },
@@ -154,13 +167,17 @@ export function PluginCanvasView(props: {
         const taskId = String(started?.task_id || "");
         const startedTopic = String(started?.topic_id || topic_id || "");
         const sessionKey = startedTopic ? props.sessions?.sessionOf?.(startedTopic) || "" : "";
-        if (!topic || seq === loadSeq) props.onTaskStarted?.(taskId, startedTopic);
-        return { taskId, ...(sessionKey ? { session: sessionKey } : {}) };
+        return { taskId, topicId: startedTopic, ...(sessionKey ? { session: sessionKey } : {}) };
       },
     });
+    // A topic or attachment may have changed while the page itself was loading.
+    if (viewContextSeq !== contextSeq || props.workspaceSaving || (next.session && next.session !== `console:${topicId}`)) {
+      void live.changeContext(topicId, props.workspaceSaving);
+    }
+    return live;
   }
 
-  function openExternalWindow(endpointRef: string, plugin: string, next: Canvas, topic: string, seq: number) {
+  function openExternalWindow(endpointRef: string, plugin: string, next: Canvas) {
     if (disposed) return;
     end();
     const windowId = `canvas-${++nextExternalWindowSeq}`;
@@ -170,7 +187,7 @@ export function PluginCanvasView(props: {
     externalStatus.set("open");
     externalError.set("");
 
-    const live = startSession(endpointRef, plugin, next, topic, seq);
+    const live = startSession(endpointRef, plugin, next);
     session = live;
     live.attach((message) => {
       if (isLiveWindow(windowId)) externalCanvas.post(windowId, message);
@@ -234,9 +251,11 @@ export function PluginCanvasView(props: {
       });
   }
 
-  async function load(endpointRef: string, plugin: string, topic: string) {
+  async function load(endpointRef: string, plugin: string) {
     if (disposed) return;
     const seq = ++loadSeq;
+    viewContextSeq = contextSeq;
+    const topic = untracked(() => props.topicId);
     end();
     canvas.set(null);
     err.set("");
@@ -244,7 +263,7 @@ export function PluginCanvasView(props: {
     loading.set(true);
     try {
       const [rawCanvas, webViewReady] = await Promise.all([
-        endpointApiFetch(endpointRef, path("", plugin) + (topic ? `&topic_id=${encodeURIComponent(topic)}` : "")),
+        endpointApiFetch(endpointRef, contextPath("", plugin, topic)),
         WebView.available().catch(() => false),
       ]);
       if (disposed || seq !== loadSeq) return;
@@ -254,9 +273,9 @@ export function PluginCanvasView(props: {
       externalMode.set(useExternal);
       if (useExternal) {
         canvas.set(next);
-        openExternalWindow(endpointRef, plugin, next, topic, seq);
+        openExternalWindow(endpointRef, plugin, next);
       } else {
-        session = startSession(endpointRef, plugin, next, topic, seq);
+        session = startSession(endpointRef, plugin, next);
         canvas.set(next);
       }
     } catch (error) {
@@ -266,15 +285,28 @@ export function PluginCanvasView(props: {
     }
   }
 
-  // Only Factory's opening depends on the thread. State refreshes use the usual page URL.
-  const factoryTopic = () => (props.plugin === "factory" && props.inChat !== false ? props.topicId.trim() : "");
+  effect(() => {
+    const topic = props.topicId;
+    const saving = props.workspaceSaving;
+    const key = JSON.stringify([topic, props.workspaceKey, saving]);
+    if (key === observedKey) return;
+    observedKey = key;
+    contextSeq++;
+    untracked(() => {
+      // An endpoint switch may also change the topic in this same update.
+      if (binding === JSON.stringify([props.endpointRef, props.plugin])) void session?.changeContext(topic, saving);
+    });
+  });
+
   effect(() => {
     const endpointRef = props.endpointRef;
     const plugin = props.plugin;
-    const topic = factoryTopic();
+    const key = JSON.stringify([endpointRef, plugin]);
+    if (binding === key) return;
+    binding = key;
     untracked(() => {
       if (endpointRef && plugin) {
-        void load(endpointRef, plugin, topic);
+        void load(endpointRef, plugin);
         return;
       }
       loadSeq += 1;
@@ -310,7 +342,7 @@ export function PluginCanvasView(props: {
                 size="sm"
                 align="center"
                 label={t("artifact_preview_action_retry")}
-                onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                onPress={() => void load(props.endpointRef, props.plugin)}
                 testID="plugin-canvas-retry"
               />
             </If>
@@ -364,7 +396,7 @@ export function PluginCanvasView(props: {
                   size="sm"
                   align="center"
                   label={t("chat_canvas_external_reopen")}
-                  onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                  onPress={() => void load(props.endpointRef, props.plugin)}
                   testID="plugin-canvas-external-reopen"
                 />
               </If>
@@ -380,7 +412,7 @@ export function PluginCanvasView(props: {
                   size="sm"
                   align="center"
                   label={t("artifact_preview_action_retry")}
-                  onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                  onPress={() => void load(props.endpointRef, props.plugin)}
                   testID="plugin-canvas-external-retry"
                 />
               </If>
@@ -393,7 +425,7 @@ export function PluginCanvasView(props: {
                   size="sm"
                   align="center"
                   label={t("artifact_preview_action_retry")}
-                  onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                  onPress={() => void load(props.endpointRef, props.plugin)}
                   testID="plugin-canvas-external-retry"
                 />
               </If>

@@ -47,8 +47,9 @@ type index struct {
 
 // Store is the installed plugins of one state folder.
 type Store struct {
-	stateDir string
-	dir      string
+	workspace CanvasWorkspaceFunc
+	stateDir  string
+	dir       string
 
 	secretOnce   sync.Once
 	osStore      secref.OSStore

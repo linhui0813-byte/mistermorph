@@ -29,7 +29,7 @@ import (
 //	}
 //
 // The Console shows it in a sandboxed frame, under a policy that lets it load nothing and call
-// nothing (CanvasContentSecurityPolicy), with no session (docs/plugins.md). The page shows what the plugin keeps in
+// nothing (CanvasContentSecurityPolicy), with no session token (docs/plugins.md). The page shows what the plugin keeps in
 // state.json of its data folder (MORPH_PLUGIN_DATA), which the plugin's hooks, its actions'
 // commands and its actions' tasks write; until there is one, the state.json beside the page is
 // what it starts from.
@@ -72,8 +72,7 @@ type Canvas struct {
 	Entry string `json:"entry"`
 	// Title names the page in the Console; the plugin's name when the manifest gives none.
 	Title string `json:"title"`
-	// Capabilities mirrors the plugin's effective Capabilities (root capabilities merged with any
-	// legacy canvas.capabilities); JSON views serialize capabilities at the plugin root instead.
+	// Capabilities mirrors the plugin's effective list. JSON views serialize it at the root.
 	Capabilities []string       `json:"-"`
 	Actions      []CanvasAction `json:"actions,omitempty"`
 	// Instructions say how a task carries out the actions that have no command.
@@ -114,7 +113,8 @@ func (p *Plugin) readCanvas(m manifest) {
 		p.CanvasProblem = "canvas does not read: " + err.Error()
 		return
 	}
-	claim, err := parseCanvasClaim(raw)
+	legacyCapabilities := len(m.Capabilities) == 0
+	claim, err := parseCanvasClaim(raw, legacyCapabilities)
 	if err != nil {
 		p.CanvasProblem = err.Error()
 		return
@@ -137,7 +137,9 @@ func (p *Plugin) readCanvas(m manifest) {
 	if title == "" || len(title) > 64 || strings.ContainsAny(title, "\r\n") {
 		title = p.Name
 	}
-	p.Capabilities = mergeCapabilities(p.Capabilities, claim.Capabilities)
+	if legacyCapabilities {
+		p.Capabilities = claim.Capabilities
+	}
 	p.Canvas = &Canvas{Entry: claim.Entry, Title: title, Capabilities: append([]string(nil), p.Capabilities...), Instructions: claim.Instructions, Actions: claim.Actions}
 }
 
@@ -198,8 +200,8 @@ type CanvasView struct {
 	Revision     string         `json:"revision"`
 	Capabilities []string       `json:"capabilities,omitempty"`
 	Actions      []CanvasAction `json:"actions"`
-	InitialRepo  string         `json:"initial_repo,omitempty"`
 	CanvasState
+	*CanvasContext
 }
 
 func canvasRevision(data []byte) string {
@@ -254,6 +256,10 @@ func (s *Store) canvasPlugin(name string) (*Plugin, error) {
 
 // Canvas reads an installed plugin's canvas: its page and its state.
 func (s *Store) Canvas(name string) (CanvasView, error) {
+	return s.canvasView(context.Background(), name, "")
+}
+
+func (s *Store) canvasView(ctx context.Context, name, topicID string) (CanvasView, error) {
 	p, err := s.canvasPlugin(name)
 	if err != nil {
 		return CanvasView{}, err
@@ -263,16 +269,17 @@ func (s *Store) Canvas(name string) (CanvasView, error) {
 		return CanvasView{}, &canvasError{status: http.StatusUnprocessableEntity, message: "this plugin's canvas does not read: " + p.Canvas.Entry + " " + err.Error()}
 	}
 	return CanvasView{
-		ID:           p.Name,
-		Name:         p.Canvas.Title,
-		Entry:        p.Canvas.Entry,
-		Source:       CanvasSource,
-		HTML:         canvasDocument(string(page)),
-		CSP:          CanvasContentSecurityPolicy(),
-		Revision:     canvasRevision(page),
-		Capabilities: append([]string{}, p.Capabilities...),
-		Actions:      append([]CanvasAction{}, p.Canvas.Actions...),
-		CanvasState:  p.canvasState(),
+		ID:            p.Name,
+		Name:          p.Canvas.Title,
+		Entry:         p.Canvas.Entry,
+		Source:        CanvasSource,
+		HTML:          canvasDocument(string(page)),
+		CSP:           CanvasContentSecurityPolicy(),
+		Revision:      canvasRevision(page),
+		Capabilities:  append([]string{}, p.Capabilities...),
+		Actions:       append([]CanvasAction{}, p.Canvas.Actions...),
+		CanvasState:   p.canvasState(),
+		CanvasContext: s.canvasContext(ctx, p, topicID),
 	}, nil
 }
 
@@ -429,7 +436,7 @@ func (s *Store) CanvasAction(ctx context.Context, req CanvasActionRequest, start
 		return CanvasActionResult{}, err
 	}
 	if action.Command != "" {
-		if err := p.runCanvasCommand(ctx, action, args); err != nil {
+		if err := s.runCanvasCommand(ctx, p, action, args, req.TopicID); err != nil {
 			return CanvasActionResult{}, err
 		}
 		state := p.canvasState()
@@ -466,9 +473,9 @@ func (s *Store) CanvasAction(ctx context.Context, req CanvasActionRequest, start
 var canvasCommands sync.Mutex
 
 // runCanvasCommand runs an action's command as a hook runs: with bash, in the plugin's
-// environment. Its input is {"plugin", "action", "args"} as JSON; MORPH_CANVAS_ACTION names the
+// environment. Its JSON input includes context only with the workspace capability. MORPH_CANVAS_ACTION names the
 // action. A command that does not exit with 0 is a refusal, and what it wrote to stderr the reason.
-func (p *Plugin) runCanvasCommand(ctx context.Context, action CanvasAction, args []byte) error {
+func (s *Store) runCanvasCommand(ctx context.Context, p *Plugin, action CanvasAction, args []byte, topicID string) error {
 	if !hasBash() {
 		return &canvasError{http.StatusServiceUnavailable, "bash is not installed", "no_runner"}
 	}
@@ -478,7 +485,11 @@ func (p *Plugin) runCanvasCommand(ctx context.Context, action CanvasAction, args
 	if action.TimeoutSeconds > 0 {
 		timeout = time.Duration(action.TimeoutSeconds * float64(time.Second))
 	}
-	stdin, err := json.Marshal(map[string]any{"plugin": p.Name, "action": action.Name, "args": json.RawMessage(args)})
+	input := map[string]any{"plugin": p.Name, "action": action.Name, "args": json.RawMessage(args)}
+	if current := s.canvasContext(ctx, p, topicID); current != nil {
+		input["session"], input["workspace"] = current.Session, current.Workspace
+	}
+	stdin, err := json.Marshal(input)
 	if err != nil {
 		return err
 	}

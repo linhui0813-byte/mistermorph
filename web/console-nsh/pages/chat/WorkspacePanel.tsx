@@ -692,6 +692,8 @@ export function CanvasPanel(props: { c: ChatController; trailing?: any; phone?: 
         endpointRef={c.submitEndpointRef()}
         plugin={c.canvas.plugin()}
         topicId={c.workspaceTopicID()}
+        workspaceKey={JSON.stringify([c.workspaceDir(), c.workspaceSource()])}
+        workspaceSaving={c.workspaceSaving()}
         inChat
         onTaskStarted={(_taskId, startedTopic) => {
           c.showCanvasTask(startedTopic);

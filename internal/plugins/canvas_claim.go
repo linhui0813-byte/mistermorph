@@ -21,6 +21,8 @@ const (
 	canvasRunTask = "task"
 	// CapabilityVoice lets a plugin (and its canvas) use the Console's host-proxied voice turn bridge.
 	CapabilityVoice = "voice"
+	// CapabilityWorkspace shares the current chat workspace with the page and its commands.
+	CapabilityWorkspace = "workspace"
 	// CanvasCapabilityVoice is kept as an alias for CapabilityVoice.
 	CanvasCapabilityVoice = CapabilityVoice
 )
@@ -37,7 +39,7 @@ type canvasClaim struct {
 
 // parseCanvasClaim reads the decoded `canvas` value of a manifest. A value that does not read is
 // an error that says what is wrong.
-func parseCanvasClaim(raw any) (canvasClaim, error) {
+func parseCanvasClaim(raw any, legacyCapabilities bool) (canvasClaim, error) {
 	fields, ok := raw.(map[string]any)
 	if !ok {
 		return canvasClaim{}, fmt.Errorf("canvas must be a mapping with `entry` and `actions`")
@@ -54,7 +56,7 @@ func parseCanvasClaim(raw any) (canvasClaim, error) {
 		}
 		claim.Instructions = strings.TrimSpace(text)
 	}
-	if fields["capabilities"] != nil {
+	if legacyCapabilities && fields["capabilities"] != nil {
 		caps, err := parseCapabilityList(fields["capabilities"], "canvas.capabilities")
 		if err != nil {
 			return canvasClaim{}, err
@@ -96,7 +98,7 @@ func parseCapabilityList(raw any, field string) ([]string, error) {
 		if !ok || capName == "" {
 			return nil, fmt.Errorf("%s[%d]: capability must be a non-empty string", field, i)
 		}
-		if capName != CapabilityVoice {
+		if capName != CapabilityVoice && capName != CapabilityWorkspace {
 			return nil, fmt.Errorf("%s[%d]: unknown capability %q", field, i, capName)
 		}
 		if seenCaps[capName] {
@@ -106,26 +108,6 @@ func parseCapabilityList(raw any, field string) ([]string, error) {
 		out = append(out, capName)
 	}
 	return out, nil
-}
-
-func mergeCapabilities(base, extra []string) []string {
-	if len(extra) == 0 {
-		return base
-	}
-	out := append([]string(nil), base...)
-	for _, capName := range extra {
-		found := false
-		for _, existing := range out {
-			if existing == capName {
-				found = true
-				break
-			}
-		}
-		if !found {
-			out = append(out, capName)
-		}
-	}
-	return out
 }
 
 func cleanCanvasEntry(raw any) (string, error) {

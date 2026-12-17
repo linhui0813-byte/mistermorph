@@ -414,7 +414,7 @@ func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
 		}
 	}
 
-	// Legacy canvas.capabilities continues to merge into root plugin Capabilities.
+	// Legacy canvas.capabilities is used when the root field is absent.
 	legacy := filepath.Join(t.TempDir(), "legacy-voice")
 	writeFile(t, filepath.Join(legacy, filepath.FromSlash(NativeManifest)), `{"name":"legacy-voice","canvas":{"entry":"canvas/index.html","capabilities":["voice"]}}`)
 	writeFile(t, filepath.Join(legacy, "canvas", "index.html"), "<p>Legacy</p>")
@@ -444,5 +444,89 @@ func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
 	}
 	if p.Canvas != nil || !strings.Contains(p.CanvasProblem, "at most 1024 KB") {
 		t.Fatalf("oversized html: canvas=%+v, problem=%q", p.Canvas, p.CanvasProblem)
+	}
+}
+
+func TestCanvasWorkspaceCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name, root, legacy, want string
+	}{
+		{"root", `"capabilities":["workspace"],`, `["voice"]`, "workspace"},
+		{"legacy", "", `["workspace"]`, "workspace"},
+		{"voice", `"capabilities":["voice"],`, `["workspace"]`, "voice"},
+		{"empty", `"capabilities":[],`, `["workspace"]`, ""},
+		{"null", `"capabilities":null,`, `["workspace"]`, ""},
+		{"ignored", `"capabilities":["workspace"],`, `"invalid"`, "workspace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, state := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(source, NativeManifest), `{"name":"notebook",`+tc.root+`
+				"canvas":{"entry":"notes.html","capabilities":`+tc.legacy+`,
+				"actions":[{"name":"save","command":"cat > \"$MORPH_PLUGIN_DATA/state.json\""}]}}`)
+			writeFile(t, filepath.Join(source, "notes.html"), "<p>Notes</p>")
+			store := NewStore(state)
+			opts := InstallOptions{Source: source, FromPerson: true}
+			preview, err := store.Preview(t.Context(), opts)
+			if err != nil || strings.Join(preview.Capabilities, ",") != tc.want {
+				t.Fatalf("preview capabilities %v, err %v", preview.Capabilities, err)
+			}
+			if _, err := store.Install(t.Context(), opts); err != nil {
+				t.Fatal(err)
+			}
+			lookups := 0
+			current := "first"
+			routes := NewHTTPHandler(HTTPHandlerOptions{StateDir: state, Workspace: func(_ context.Context, topic string) *CanvasWorkspace {
+				lookups++
+				if topic != "a" || tc.want != "workspace" {
+					t.Fatalf("unexpected lookup for %q", topic)
+				}
+				return &CanvasWorkspace{Name: current, Source: "attachment", Dir: filepath.Join(state, current)}
+			}}).Routes()
+			request := func(suffix, query, body string) map[string]any {
+				t.Helper()
+				path := "/settings/plugins/canvas" + suffix
+				method := http.MethodGet
+				if body != "" {
+					method = http.MethodPost
+				}
+				rec := httptest.NewRecorder()
+				routes[path](rec, httptest.NewRequest(method, path+"?name=notebook"+query, strings.NewReader(body)))
+				var out map[string]any
+				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+					t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+				}
+				return out
+			}
+			check := func(out map[string]any, session string) {
+				t.Helper()
+				got, hasSession := out["session"]
+				ws, hasWorkspace := out["workspace"]
+				if tc.want != "workspace" {
+					if hasSession || hasWorkspace {
+						t.Fatalf("unexpected context: %v", out)
+					}
+					return
+				}
+				if got != session || !hasWorkspace || (session == "" && ws != nil) || (session != "" && ws.(map[string]any)["name"] != current) {
+					t.Fatalf("bad context: %v", out)
+				}
+			}
+			view := request("", "&topic_id=a&workspace_dir=untrusted", "")
+			check(view, "console:a")
+			if tc.want != "" && view["capabilities"].([]any)[0] != tc.want {
+				t.Fatal(view)
+			}
+			check(request("/context", "&topic_id=a", ""), "console:a")
+			check(request("", "", ""), "")
+			if !hasBash() {
+				t.Skip("bash is not installed")
+			}
+			current = "second"
+			command := request("/action", "", `{"name":"notebook","action":"save","topic_id":"a","session":"bad","workspace":{"dir":"bad"}}`)
+			check(command["canvas_state"].(map[string]any)["state"].(map[string]any), "console:a")
+			if tc.want == "workspace" && lookups != 3 {
+				t.Fatalf("got %d workspace reads", lookups)
+			}
+		})
 	}
 }

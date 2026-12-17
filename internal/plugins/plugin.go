@@ -91,7 +91,7 @@ type Plugin struct {
 	// Native plugins have a manifest written for this runtime (.morph-plugin/plugin.json).
 	Native bool
 	// Capabilities are the host bridges and context permissions a native manifest declares at its
-	// root (with legacy canvas.capabilities merged in for compatibility).
+	// root, falling back to canvas.capabilities only when the root field is absent.
 	Capabilities []string
 	// Env is what a native manifest adds to the environment of the plugin's hooks and of the
 	// shell tools' commands.

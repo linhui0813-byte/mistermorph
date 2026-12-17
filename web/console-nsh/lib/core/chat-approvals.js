@@ -249,12 +249,7 @@ function pluginInstallApproval(approval) {
     env: Object.entries(isPlainObject(preview.env) ? preview.env : {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
     skipped: textList(preview.skipped),
     // Capabilities the plugin requests at its root (falling back to legacy canvas.capabilities).
-    capabilities: Array.from(
-      new Set([
-        ...textList(preview.capabilities),
-        ...(isPlainObject(preview.canvas) ? textList(preview.canvas.capabilities) : []),
-      ]),
-    ),
+    capabilities: textList(preview.capabilities === undefined ? preview.canvas?.capabilities : preview.capabilities),
     // The page the plugin brings to the Console, by its path in the plugin.
     canvas: isPlainObject(preview.canvas) ? String(preview.canvas.entry || "").trim() : "",
     configFields: (Array.isArray(preview.config) ? preview.config : []).filter(isPlainObject).map((field) => ({
