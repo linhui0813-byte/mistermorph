@@ -57,6 +57,7 @@ const (
 )
 
 type managedRuntimeSupervisor struct {
+	wecomAuthActive bool
 	agentLink       *agentlink.Node
 	transitionMu    sync.Mutex
 	wecom           *wecom.Runtime
@@ -271,7 +272,7 @@ func (s *managedRuntimeSupervisor) applyPrepared(prepared *managedRuntimePrepare
 	s.mu.Lock()
 	s.configReader = prepared.reader
 	s.kinds = append([]string(nil), prepared.kinds...)
-	s.wecom = prepareWeCom(prepared.reader, slices.Contains(prepared.kinds, "wecom"), s.agentLink)
+	s.wecom = prepareWeCom(prepared.reader, slices.Contains(prepared.kinds, "wecom"), s.agentLink, s.wecomAuthActive)
 	children := append([]managedPreparedRuntime(nil), prepared.children...)
 	if channel := s.wecom; channel != nil {
 		if localRuntime != nil {

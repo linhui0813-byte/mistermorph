@@ -17,6 +17,8 @@ import (
 // Config is supplied by the managed server. FreshnessVerified is a deployment
 // attestation for authenticated create_time and bot-scoped user identity.
 type Config struct {
+	FactoryLimit               int                                // operator-verified private Markdown bytes, independent of general sends
+	FactoryCheck               func(context.Context, string) bool `json:"-"`
 	Bot, Secret                string
 	Enabled, FreshnessVerified bool
 	ProactiveLimit             int
@@ -52,6 +54,7 @@ type ResendView struct {
 }
 
 type Status struct {
+	Factory           *FactoryAccess `json:"factory_alerts,omitempty"`
 	Connection        string         `json:"connection"`
 	Candidate         *Candidate     `json:"candidate,omitempty"`
 	Approvals         []ApprovalView `json:"approvals,omitempty"`
@@ -69,6 +72,7 @@ type resendRequest struct {
 }
 
 type Runtime struct {
+	factory      factoryWorker
 	blocked      bool
 	stopSession  context.CancelFunc
 	reconnect    chan struct{}
@@ -106,6 +110,9 @@ func (r *Runtime) initialize(ctx context.Context) error {
 			clear(state.Approvals)
 		}
 		if !r.config.Enabled || !r.config.FreshnessVerified {
+			if state.Binding != nil {
+				state.Binding.factory = nil
+			}
 			state.Epoch = randomToken()
 			clear(state.Tasks)
 			clear(state.Deliveries)
@@ -181,6 +188,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 				return
 			case <-ticker.C:
 				r.work(workerCtx)
+				r.pollFactory(workerCtx, time.Now())
 			}
 		}
 	}()
@@ -217,6 +225,7 @@ func (r *Runtime) receive(ctx context.Context, generation string, incoming callb
 	}
 	t, err := r.store.admit(ctx, incoming, generation, now, time.Unix(incoming.Created, 0), r.proactiveLimit() > 0)
 	if err == nil && t.State == "clear" {
+		r.factory = factoryWorker{}
 		for _, cancel := range r.active {
 			cancel()
 		}
@@ -235,6 +244,9 @@ func (r *Runtime) streamTick(ctx context.Context, generation string, write func(
 	if err := r.store.reconcileOutbox(ctx, generation, now, r.proactiveLimit()); err != nil {
 		return
 	}
+	// Let callback replies use their short window first. Run after all
+	// normal outbox transactions have returned, while still holding mu.
+	defer r.writeFactory(ctx, generation, write)
 	select {
 	case manual := <-r.manual:
 		err := errScope
@@ -387,6 +399,7 @@ func (r *Runtime) View(ctx context.Context) (Status, error) {
 	result := Status{Connection: string(r.status), FreshnessVerified: r.config.FreshnessVerified}
 	err := r.store.view(ctx, func(state *installationState) error {
 		result.Bound = state.Binding != nil
+		result.Factory = r.factoryAccess(state)
 		if r.status == connected && state.Enabled {
 			result.Connection = "unpaired"
 			if state.Binding != nil && r.config.FreshnessVerified {
@@ -482,6 +495,9 @@ func (r *Runtime) Control(ctx context.Context, action, id string) error {
 			state.Epoch = randomToken()
 			fallthrough
 		case "clear":
+			if state.Binding != nil {
+				state.Binding.factory = nil
+			}
 			state.Turns = nil
 			clear(state.Tasks)
 			clear(state.Deliveries)
@@ -516,6 +532,9 @@ func (r *Runtime) Control(ctx context.Context, action, id string) error {
 		return err
 	}
 	r.pairing = nil
+	if action == "clear" || action == "unpair" {
+		r.factory = factoryWorker{}
+	}
 	for taskID, cancel := range r.active {
 		if action != "stop" || id == taskID {
 			cancel()

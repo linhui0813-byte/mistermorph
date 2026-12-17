@@ -381,6 +381,7 @@ func newServer(cfg serveConfig) (*server, error) {
 		return nil, err
 	}
 	managed := newManagedRuntimeSupervisor(localRuntime, cfg.inspectPrompt, cfg.inspectRequest)
+	managed.wecomAuthActive = !cfg.authDisabled()
 	if err := managed.ReloadConfig(reader); err != nil {
 		localRuntime.Close()
 		return nil, err

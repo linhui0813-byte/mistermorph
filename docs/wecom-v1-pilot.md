@@ -3,6 +3,10 @@
 WeCom is a managed private Intelligent Robot channel. It is disabled by default.
 The Console owns one outbound TLS WebSocket to WeCom's public-cloud endpoint.
 
+[Private Factory alerts](wecom-factory-alerts.md) are a separate exception to the
+passive-only default. They require their own verified limit and signed-in
+permission. The general proactive limit below does not enable them.
+
 1. Configure a Console password and sign in. Open **Settings → Channels → WeCom**.
 2. Save the dedicated robot's Bot ID and Bot Secret. The Console stores the
    secret in the OS secret store and does not reveal it. An installation can
