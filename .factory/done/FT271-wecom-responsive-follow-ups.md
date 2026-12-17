@@ -62,3 +62,9 @@ notes:
 - gofmt was clean. `go vet ./...` and `go test ./...` passed. `go test -race ./internal/wecom` passed. The patch applies to custom/hui-mac-mini at 5de10b8c, and its focused race tests passed.
 - Live tenant stream lifetime was not checked.
 - cleanup: skipped — busy: build/
+
+## factory · 2026-12-17 20:19
+
+Shipped FT271 only. Merged reviewed head `8675f468575d3edb61b1f9bb034b46901a6b56f4` into `release/hui-v0.3.182` at `a4e246664b80b3d032f9bdde5ddae37e34ecc590`. Verified the remote branch and annotated tag `v0.3.178` after the atomic push. No linked issues or PRs to close. Retained `factory/FT271-wecom-responsive-follow-ups` and all other branches.
+
+The affected WeCom and Console command packages, formatting, `go vet ./...`, `go test ./...` (179 packages with tests) and `go test -race ./internal/wecom` passed. Temporary Go 1.25.5 only. The separate direct-chat patch applies cleanly to `custom/hui-mac-mini` at `5de10b8c`; it was not installed. No live WeCom trial or deployment.
