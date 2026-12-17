@@ -33,3 +33,13 @@ Passed: Go formatting, vet and full Go suite (179 packages with tests), Android 
 12 headless Console files still failed after the runner's retries. Example: `dialog-sheet.test.tsx: expected 78.495 to be greater than 114`. The unchanged base reproduced failures in chat-markdown-tables, dialog-sheet, mobile-nav-morph, plugin-canvas and settings-plugins. Also failing on this branch: chat-detail-panel, chat-file-paste, chat-quiet-runs, chat-topic-touch-drag, mobile-bottom-nav, mobile-popup and scroll-memory. Cause not established; investigate before Ready. The Hui, ordinary Android and update selection tests passed.
 
 Temporary tools only: pip go-bin 1.25.5, jdk4py 17.0.9.2 (runtime only), install-jdk 1.1.0 and PySocks 1.7.1 for Zulu JDK 17, with Android 35 and nsh 0.8.0 compile libraries. No project dependency changes. No manual UI inspection, signed APK, emulator or device test, publication, deployment or install. Live Android confirmation, cancellation and retention of app data still need a separate emulator check before release.
+
+## factory · review · 2026-12-17 11:50
+head: 60d91ae996d206cfd2c8eb1b595d0dceef7662a9
+verdict: pass
+notes:
+- No P0 or P1. The Hui-only path offers one newer approved fork APK, treats upstream as news, and rechecks package, current signer set, increasing versionCode and SHA-256 before Android's required confirmation. A missing, false or non-boolean huiUpdates flag does not enable Hui downloads.
+- Go suite passed offline after a bounded module download through the proxy helper: 201 packages, no product failures. Three packages that touch the live agent database passed in a throwaway home.
+- nsh check passed. Focused Console tests passed: android-hui-update (6) and update-targets (5). Manifest tests passed (13). The build's unrelated full Console failures were not rerun; they were already reproduced on the unchanged base.
+- android-host.sh test was not run: no JDK on this machine. Live confirmation, cancellation and data retention remain an emulator check before release, as the build recorded.
+- Cleanup: build and review were idle apart from this run. Removed this review's scratch and the build worktree's generated .nsh cache. Nothing to remove from the build tmp for this item. Left FT273 build leftovers in place.
