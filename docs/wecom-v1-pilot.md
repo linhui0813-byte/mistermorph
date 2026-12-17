@@ -67,6 +67,10 @@ streamed final remains `sent_unverified` even if another ACK arrives.
 
 ### Separate persistent Console integration
 
+For split receipt stores, see the [FT276 replay add-on and offline
+fixture](wecom-direct-replay/README.md). The single-store instructions
+and quota below apply only to the original snapshot.
+
 `docs/wecom-direct-followups.patch` targets only the custom snapshot
 `5de10b8c`. Apply it once to a clean export of that snapshot with
 `git apply` and run the following in the export.

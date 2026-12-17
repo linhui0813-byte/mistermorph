@@ -1,0 +1,74 @@
+diff --git a/internal/wecom/confirmed_chat.go b/internal/wecom/confirmed_chat.go
+--- a/internal/wecom/confirmed_chat.go
++++ b/internal/wecom/confirmed_chat.go
+@@ -148,3 +148,5 @@
+ 			// mode's short-lived quota.
+-			if err := state.reserveDirectMessage(c, now); err != nil {
++			fresh, err := state.reserveDirectPair(c, now)
++			if err != nil || !fresh {
++				// A replay can still need a commit for its unseen partner.
+ 				return err
+@@ -176,13 +178,6 @@
+ 		if full {
+-			// Reserve the callback separately, including refusals without a task.
+-			key := fingerprint(state.Key, "direct-callback\x00"+c.RequestID)
+-			if _, used := state.Receipts[key]; used {
+-				return nil
+-			}
+-			if len(state.Receipts) >= maxChatReceipts {
+-				return errScope
+-			}
+-			state.Receipts[key] = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
++			// Older tasks may predate callback receipts. Keep the pair
++			// even when that task belongs to a previous connection.
+ 			for _, prior := range state.Tasks {
+-				if prior.Generation == generation && prior.Request == c.RequestID {
++				if prior.Request == c.RequestID {
+ 					return nil
+diff --git a/internal/wecom/state.go b/internal/wecom/state.go
+--- a/internal/wecom/state.go
++++ b/internal/wecom/state.go
+@@ -275,7 +275,27 @@
+ // restarts, re-pairing, and policy changes.
+-func (state *installationState) reserveDirectMessage(c callback, now time.Time) error {
++func (state *installationState) reserveDirectPair(c callback, now time.Time) (bool, error) {
++	message := messageReceipt(state.Key, c)
++	request := fingerprint(state.Key, "direct-callback\x00"+c.RequestID)
++	if message == request {
++		return false, errScope
++	}
++	// Skip a redundant write only if both keys were already permanent.
++	_, haveMessage := state.DirectReceipts[message]
++	_, haveRequest := state.DirectReceipts[request]
++	if haveMessage && haveRequest {
++		return false, errNoChange
++	}
++
+ 	state.pruneReceipts(now)
+-	receipt := messageReceipt(state.Key, c)
+-	if state.hasReceipt(receipt) {
+-		return errNoChange
++	fresh := !state.hasReceipt(message) && !state.hasReceipt(request)
++	// A live temporary receipt blocks admission too. Make its protection
++	// permanent without changing the confirmed-mode receipt or its expiry.
++	var missing []string
++	for _, key := range []string{message, request} {
++		if _, ok := state.DirectReceipts[key]; !ok {
++			missing = append(missing, key)
++		}
++	}
++	if len(state.DirectReceipts)+len(missing) > maxDirectReceipts {
++		return false, errScope
+ 	}
+@@ -284,7 +304,6 @@
+ 	}
+-	if len(state.DirectReceipts) >= maxDirectReceipts {
+-		return errScope
+-	}
+-	state.DirectReceipts[receipt] = now.UTC()
+-	return nil
++	for _, key := range missing {
++		state.DirectReceipts[key] = now.UTC()
++	}
++	return fresh, nil
+ }
