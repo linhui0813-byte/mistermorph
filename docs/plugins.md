@@ -96,7 +96,7 @@ error there.
 The routes behind it are `GET /settings/plugins` and `POST /settings/plugins/preview` (a source;
 answers with the preview), `/install` (a preview's `preview_id`, `name`, `source` and `commit`:
 nothing is installed from a source alone), `/update`, `/remove` and `/enable`, and for a plugin's page `GET /settings/plugins/canvas` and
-`/canvas/state` and `POST /settings/plugins/canvas/action`, on the Console's API and on each runtime's.
+`/canvas/state`, `/canvas/context` and `POST /settings/plugins/canvas/action`, on the Console's API and on each runtime's.
 
 ### In a conversation
 
@@ -154,7 +154,7 @@ as written, and the scripts they call are not shown. Approve a plugin only from 
 
 | Part | Where | Here |
 | --- | --- | --- |
-| Manifest | `.morph-plugin/plugin.json`, else `.claude-plugin/plugin.json` | `name`, `version`, `description`, `skills`, `hooks`; in the first also `env` and `canvas`. Optional: without either the folder's name is the plugin's. |
+| Manifest | `.morph-plugin/plugin.json`, else `.claude-plugin/plugin.json` | `name`, `version`, `description`, `skills`, `hooks`; in the first also `env`, `capabilities` and `canvas`. Optional: without either the folder's name is the plugin's. |
 | Skills | `skills/<skill>/SKILL.md`, plus the manifest's `skills` paths | Listed with the agent's other skills as `<plugin>:<skill>`. |
 | Hooks | `hooks/hooks.json`, plus the manifest's `hooks` | Command hooks for the events below. |
 | Page | The file the morph manifest's `canvas` names | Shown in the Console beside a chat. See [A page in the Console](#a-page-in-the-console). |
@@ -181,6 +181,7 @@ manifests. When it is there, morph reads it and does not look at the Claude Code
 - `env` adds variables to the plugin's hooks and to the commands the agent runs with its shell
   tools. `${MORPH_PLUGIN_ROOT}` and `${MORPH_PLUGIN_DATA}` are filled in. A plugin cannot set
   `PATH`, `HOME`, `LD_*`, or the `MISTERMORPH_*`, `MORPH_PLUGIN_*` and `CLAUDE_*` variables.
+- `capabilities` lists the access the plugin requests. The install preview shows the effective list.
 - `canvas` claims the plugin's page: see [A page in the Console](#a-page-in-the-console).
 - Such a plugin is expected to bring its own tool names; the note that maps Claude Code's tool
   names is added to the prompt only for plugins without this manifest.
@@ -286,6 +287,51 @@ It talks to the Console through the web view's messages, as JSON:
 
 `chat` in `init` is false when the page is open on its own. An action without a command fails
 there, so a page hides the buttons that need the agent.
+
+**Following the chat workspace.** A native plugin can opt in by adding this field at the
+root of `.morph-plugin/plugin.json`.
+
+```json
+{
+  "name": "project-notes",
+  "capabilities": ["workspace"],
+  "canvas": { "entry": "canvas/index.html" }
+}
+```
+
+Only when the root field is absent does the host read the older `canvas.capabilities` list.
+An empty root list disables that fallback. Without `workspace`, the page and its commands
+receive neither of the additional fields.
+
+With access, the canvas view, the page's `init` message and each action command's JSON input
+include `session` and `workspace` at the top level. When the topic or its effective workspace
+changes, the Console updates the running page with a message like this one.
+
+```json
+{
+  "type": "workspace",
+  "session": "console:topic-1",
+  "workspace": {
+    "name": "notes",
+    "dir": "/projects/notes",
+    "source": "attachment",
+    "git": { "host": "example.org", "repo": "team/notes", "branch": "main" }
+  }
+}
+```
+
+The session identifies the chat as `console:<topic_id>`. Outside chat it is empty and
+`workspace` is `null`. A missing workspace or failed lookup also gives `null`. Detaching an
+attachment can reveal the runtime's default workspace. The optional `git` object requires
+a local checkout with one supported origin in owner/repository form. Git is read locally
+without contacting a remote. Credentials, query strings and raw origins are never sent.
+A detached HEAD has an empty branch.
+
+The Console supplies the topic to the selected runtime when opening the view and refreshing
+it via authenticated `GET /settings/plugins/canvas/context?name=…&topic_id=…`. Commands
+resolve the workspace again at execution time. Page messages cannot override the topic or
+directory. Keep page preferences in `ui_state` separately and handle older hosts that omit
+both fields. Confirmation and task rules stay the same.
 
 **Opening it.**
 

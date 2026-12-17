@@ -14,6 +14,7 @@ const PREVIEW = {
   version: "1.136.1",
   description: "Artideck skills for coding agents, plus the artifacts workbench they design in.",
   source: { url: "https://github.com/Innei/artideck.git", commit: COMMIT },
+  capabilities: ["workspace"],
   skills: [{ name: "adeck:artifacts" }, { name: "adeck:route" }],
   hooks: [
     { event: "SessionStart", matcher: "startup", command: '"${MORPH_PLUGIN_ROOT}/hooks/run-hook.cmd" session-start' },

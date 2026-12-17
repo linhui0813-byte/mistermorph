@@ -549,6 +549,7 @@ export function createChatController() {
   // endpoint that reported it: a path shows `~` for it on that endpoint only.
   const workspaceHome = signal<{ endpointRef: string; dir: string } | null>(null);
   const workspaceSource = signal("none");
+  const workspaceRevision = signal(0);
   const workspaceLoading = signal(false);
   const workspaceSaving = signal(false);
   const workspaceOpening = signal(false);
@@ -2358,7 +2359,7 @@ export function createChatController() {
    * own answer: its `home_dir` (the host's home, absent from runtimes that do not report it) is
    * kept for it. Without one (a payload made here) the home known for the endpoint stays.
    */
-  function applyWorkspacePayload(data: any, endpointRef = "") {
+  function applyWorkspacePayload(data: any, endpointRef = "", reattached = false) {
     const dir = String(data?.workspace_dir || "").trim();
     const raw = String(data?.source || "").trim().toLowerCase();
     const source = ["attachment", "default", "none", "todo"].includes(raw) ? raw : dir ? "attachment" : "none";
@@ -2369,6 +2370,9 @@ export function createChatController() {
         const known = untracked(workspaceHome);
         if (home) workspaceHome.set({ endpointRef: ref, dir: home });
         else if (known?.endpointRef === ref) workspaceHome.set(null);
+      }
+      if (reattached || dir !== untracked(workspaceDir) || source !== untracked(workspaceSource)) {
+        workspaceRevision.update((n) => n + 1);
       }
       workspaceDir.set(dir);
       workspaceSource.set(source);
@@ -2663,8 +2667,9 @@ export function createChatController() {
       workspaceChanges += 1;
       composerPaste.recheck();
       const data = await runtimeApiFetchForEndpoint(endpointRef, "/workspace", { method: "PUT", body: { topic_id: topicID, workspace_dir: next } });
+      if (endpointRef !== untracked(submitEndpointRef) || topicID !== untracked(workspaceTopicID)) return;
       rememberRecentWorkspaceDir(String(data?.workspace_dir || next || "").trim());
-      applyWorkspacePayload(data, endpointRef);
+      applyWorkspacePayload(data, endpointRef, true);
       workspaceBrowserOpen.set(false);
       if (untracked(workspaceSidebarOpen)) await loadWorkspaceTree("", { force: true });
     } catch (error) {
@@ -2685,7 +2690,9 @@ export function createChatController() {
     try {
       workspaceChanges += 1;
       composerPaste.recheck();
-      applyWorkspacePayload(await runtimeApiFetchForEndpoint(endpointRef, `/workspace?topic_id=${encodeURIComponent(topicID)}`, { method: "DELETE" }), endpointRef);
+      const data = await runtimeApiFetchForEndpoint(endpointRef, `/workspace?topic_id=${encodeURIComponent(topicID)}`, { method: "DELETE" });
+      if (endpointRef !== untracked(submitEndpointRef) || topicID !== untracked(workspaceTopicID)) return;
+      applyWorkspacePayload(data, endpointRef, true);
     } catch (error) {
       pushNotice({ type: "error", text: errorMessage(error, t("msg_save_failed")) });
     } finally {
@@ -4838,6 +4845,7 @@ export function createChatController() {
     sending,
     err,
     workspaceDir,
+    workspaceRevision,
     workspaceSource,
     workspaceLoading,
     workspaceSaving,

@@ -553,6 +553,7 @@ export function CanvasPanel(props: { c: ChatController; trailing?: any; phone?: 
         endpointRef={c.submitEndpointRef()}
         plugin={c.canvas.plugin()}
         topicId={c.workspaceTopicID()}
+        workspaceRevision={c.workspaceRevision()}
         onTaskStarted={() => c.showCanvasTask()}
         class={`m-3 flex-1 overflow-hidden ${WEB_SAFE_CARD_CORNERS} border border-line-soft`}
       />

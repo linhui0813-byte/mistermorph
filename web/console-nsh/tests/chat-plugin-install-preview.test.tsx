@@ -11,6 +11,8 @@ test("plugin_install: the card lists the source, skills, environment and every h
   const texts = app.texts();
   for (const want of [
     "adeck",
+    "Capabilities",
+    "workspace",
     "1.136.1",
     "https://github.com/Innei/artideck.git",
     "@279b4970c1f6",
