@@ -133,8 +133,10 @@ func TestAgentSettingsRouteRejectsWrites(t *testing.T) {
 func TestAgentSettingsRouteUsesWritableOwner(t *testing.T) {
 	clearRuntimeAgentSettingsEnv(t)
 
-	configPath := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(configPath, []byte("llm:\n  provider: openai\n  model: before\n"), 0o600); err != nil {
+	stateDir := t.TempDir()
+	configPath := filepath.Join(stateDir, "config.yaml")
+	config := "file_state_dir: " + stateDir + "\nllm:\n  provider: openai\n  model: before\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	reader := viper.New()
