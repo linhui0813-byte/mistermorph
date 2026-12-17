@@ -26,9 +26,10 @@ import { dismissNotice, isNetworkErrorMessage, noticeState, pushNotice } from ".
 import { CARD_CORNERS, CONTINUOUS, CONTROL_CORNERS, cornersClass, fittingRadius, nestedRadius, POPOVER_CORNERS, RADIUS, TRACK_CORNERS, WEB_SAFE_CONTINUOUS } from "./corners";
 import { drawFabMark, FAB_MARK, FAB_MARK_SIZE, type FabMarkCorner } from "./fabMark";
 import { FILLED_ICONS, ICONS, type IconName } from "./icons";
-import { PickerList, type PickerItem, type PickerProbe } from "./shared/PickerList";
+import { PickerList, type PickerItem, type PickerProbe, type PickerTab } from "./shared/PickerList";
 import { withAlpha } from "./motion/color";
-import { cachedToken, shadowColor, solidBox, SOLID_SHADOWS, solidStateStyles, type SolidTone } from "./solidLook";
+import { elev1, elev3 } from "./elevation";
+import { cachedToken, outlinedShadow, solidBox, solidStateStyles, type SolidTone } from "./solidLook";
 import { BorderBeam, type BeamTone } from "./motion/BorderBeam";
 import { RunningMark } from "./motion/RunningMark";
 import { sagHalf, SagRule } from "./motion/Sag";
@@ -236,7 +237,7 @@ export function Markdown(props: {
 
 // The console's tooltip (the Vue console's .app-tooltip, core/tooltips.js): a small paper card
 // with a hairline, rising 3pt into place after a short pause, in place of a grey box.
-const tipShadow = computed(() => `0 4px 14px ${shadowColor(0.1)}`);
+const tipShadow = computed(() => elev1());
 
 /** A tooltip: `tooltip={<Tip text="…" />}` on any view. */
 /** A tooltip; `shortcut` is the keyboard shortcut of what it names, shown after it (`⇧⌘O`). */
@@ -284,9 +285,39 @@ function splitButtonClass(cls: string | undefined): [string, string] {
   return [outer.join(" "), inner.join(" ")];
 }
 
+/** The box-shadow props a button passes to nsh/base's Button (for tests: `probeButtonShadows`). */
+export interface ButtonShadowSnapshot {
+  rest?: string;
+  hover?: string;
+  focusVisible?: string;
+  active?: string;
+  disabled?: string;
+}
+
+let buttonShadowListener: ((testID: string, shadows: ButtonShadowSnapshot) => void) | null = null;
+/** Hears the box-shadow props each `TipButton` with a `testID` draws with; `null` stops it (for tests). */
+export function probeButtonShadows(listener: ((testID: string, shadows: ButtonShadowSnapshot) => void) | null) {
+  buttonShadowListener = listener;
+}
+
 /** nsh/base's Button with a `tooltip` that shows (see above). Same props. */
 export function TipButton(props: BaseButtonProps) {
   const split = () => splitButtonClass(props.class ?? undefined);
+  if (buttonShadowListener) {
+    effect(() => {
+      if (!buttonShadowListener || !props.testID) return;
+      const read = (style: BaseButtonProps["style"]) =>
+        style && typeof style === "object" && "boxShadow" in style ? (style.boxShadow as string | undefined) : undefined;
+      const snapshot: ButtonShadowSnapshot = {
+        rest: read(props.style),
+        hover: read(props.hoverStyle),
+        focusVisible: read(props.focusVisibleStyle),
+        active: read(props.activeStyle),
+        disabled: read(props.disabledStyle),
+      };
+      untracked(() => buttonShadowListener?.(props.testID!, snapshot));
+    });
+  }
   return (
     // The wrapper is what sits in the parent, so it reports the layout (a sliding selection places
     // its highlight from these frames, which are relative to the parent).
@@ -312,11 +343,6 @@ export type ButtonSize = "md" | "sm" | "xs" | "xxs";
 // Disabled is one rule for every variant and control: the look at rest at DISABLED_OPACITY, so a
 // disabled button reads as the same button, unavailable (loading, also unpressable, keeps its own
 // look). Each box's `disabled:` classes only hold it at rest: nsh's `hover:` reaches disabled controls.
-/** The outlined boxes' shadow (outlined, outlined-danger): a lit top edge and a soft fall, at rest and on hover. */
-const outlinedShadow = (): [string, string] => [
-  `inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 0 4px ${shadowColor(0.05)}`,
-  `inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 3px ${shadowColor(0.1)}`,
-];
 
 const BUTTON_VARIANTS: Record<
   ButtonVariant,
@@ -686,15 +712,10 @@ export function busyLook(variant: ButtonVariant = "primary"): { box: string; tex
   return { box: v.loadingBox ?? "", text: v.loadingText };
 }
 
-/** The console's button: one command, any input. */
-// nsh 0.4.0 on Android: a box that clips (`overflow-hidden`, which rounds the press layer) and casts
-// an outer shadow moves its children into an inner box that takes the presses, and the button
-// never gets them. Android buttons go without the shadow (SOLID_SHADOWS, for the solid ones too).
-const BUTTON_SHADOWS = SOLID_SHADOWS;
-
 /** A selected solid button: the toggles' soft blue under ink (`bg-selection`), with none of the solid fills. */
 const SELECTED_SOLID_BOX = "border-[0.5px] border-transparent";
 
+/** The console's button: one command, any input. */
 export function Button(props: ButtonProps) {
   // In a dialog's actions row it counts itself, and shares the row's width when it is one of two
   // on a sheet (DialogActions).
@@ -703,7 +724,7 @@ export function Button(props: ButtonProps) {
   const variant = () => BUTTON_VARIANTS[props.variant ?? "primary"];
   // A selected solid button is a soft toggle, not a raised fill: no solid finish then.
   const solid = () => (props.selected ? undefined : variant().solid);
-  const shadow = () => (BUTTON_SHADOWS && !variant().solid ? variant().shadow?.() : undefined);
+  const shadow = () => (!variant().solid ? variant().shadow?.() : undefined);
   const states = () => solidStateStyles(solid());
   const size = () => BUTTON_SIZES[props.size ?? "md"];
   const enabled = () => !props.disabled && !props.loading;
@@ -1053,6 +1074,54 @@ export function trackPopup(open: () => boolean) {
   });
 }
 
+/* ---------- full-screen overlays and modals over native views ---------- */
+
+// Native child views (`<WebView>` on macOS WKWebView / Windows WebView2) paint above GPUI layers
+// in the same rectangle. Every modal dialog, side sheet, mobile bottom sheet and full-screen
+// overlay registers its active layer here in stack order and provides its layer id to descendants
+// so an inline `<WebView>` hides itself whenever any overlay sits above its own host layer.
+let nextOverlayLayerId = 0;
+const activeOverlayLayers = signal<number[]>([]);
+const OverlayLayerContext = context<number>(0);
+
+/** Allocates a unique overlay layer id (for sharing between a wrapper like `Modal` and `DialogLayer`). */
+export function allocateOverlayLayerId(): number {
+  return ++nextOverlayLayerId;
+}
+
+/** Registers a modal or full-screen overlay layer while `active()` holds; returns its layer id. */
+export function trackOverlayLayer(active: () => boolean, layerId?: number): number {
+  const id = layerId ?? allocateOverlayLayerId();
+  const isActive = computed(() => !!active());
+  effect(() => {
+    if (!isActive()) return;
+    untracked(() => {
+      activeOverlayLayers.set([...untracked(activeOverlayLayers).filter((entry) => entry !== id), id]);
+    });
+    cleanup(() => {
+      activeOverlayLayers.set(untracked(activeOverlayLayers).filter((entry) => entry !== id));
+    });
+  });
+  return id;
+}
+
+/** The enclosing modal/sheet overlay layer id (0 when mounted on the base page). */
+export const currentOverlayLayer = () => OverlayLayerContext();
+
+/** Wraps an overlay layer's body so descendants know which layer hosts them. */
+export function OverlayLayerProvider(props: { layerId: number; children?: JSX.Element }) {
+  return <OverlayLayerContext.Provider value={props.layerId}>{props.children}</OverlayLayerContext.Provider>;
+}
+
+/** Whether any registered modal or full-screen overlay currently sits above `hostLayerId`. */
+export function hasOverlayAbove(hostLayerId = 0): boolean {
+  const stack = activeOverlayLayers();
+  if (stack.length === 0) return false;
+  if (hostLayerId <= 0) return true;
+  const index = stack.indexOf(hostLayerId);
+  return index >= 0 ? index < stack.length - 1 : true;
+}
+
 // What else Escape is for while it is there, beside the popups: a layer over the page (a sheet, the
 // phone navigation's sheet, a picker's list, a drag under way), or a panel beside the content that
 // Escape closes. The chat's own Escape (components/chat/composerStop.ts: stopping the running
@@ -1282,7 +1351,7 @@ export const MENU_ITEM_BOX = `mx-2 px-2 ${MENU_ITEM_CORNERS}`;
 export const MENU_POPUP_STYLE = {
   // The lit top edge is the theme's (`sheen`): bright on a light popup, faint on a dark one.
   get boxShadow() {
-    return `inset 0 1px 0 ${token("sheen")}, 0 10px 24px ${shadowColor(0.12)}`;
+    return `inset 0 1px 0 ${token("sheen")}, ${elev3()}`;
   },
   transitionTimingFunction: MOTION_EASE_CSS,
 };
@@ -1505,6 +1574,8 @@ export function PopupList(props: {
   onClose: () => void;
   label?: string;
   items: PickerItem[];
+  /** Optional tab groups over the rows when 2+ tabs are provided. */
+  tabs?: PickerTab[];
   /** The chosen item's value, marked in the list; none for a menu of commands. */
   value?: string;
   onChoose: (value: string) => void;
@@ -1560,6 +1631,10 @@ export function PopupList(props: {
             open={props.open}
             accessibilityLabel={props.label ?? ""}
             role={props.role}
+            tabs={props.tabs}
+            renderTabs={(state) => (
+              <Tabs equal narrow items={state.items} value={state.value} onChange={state.onChange} testID={state.testID} />
+            )}
             filterPlaceholder={props.filterPlaceholder}
             filterAutoFocus={false}
             emptyText={props.emptyText}
@@ -2274,8 +2349,6 @@ export function Tabs(props: {
 // backdrop
 // and the panel are drawn here (the base Dialog is only the layer), so both can move, natively, on
 // opacity and transform alone; the panel stays drawn until it is out.
-const dialogShadow = () => `0 12px 24px ${shadowColor(0.14)}`;
-
 // The phone-popup predicates live in lib/layout.ts, beside the layout's breakpoint, so the shared
 // parts below this file (PickerList) can read them; handed on here for the pages.
 export { DIALOG_SHEET_WIDTH, dialogIsSheet, mobilePopups, popupSheets };
@@ -2388,10 +2461,13 @@ export function DialogLayer(props: {
   label?: string;
   /** For tests: the panel's frame and motion. */
   probe?: DialogProbe;
+  /** Optional pre-allocated overlay layer id so wrappers like `Modal` can expose it inside `<If>`. */
+  overlayId?: number;
   children?: JSX.Element;
 }) {
   const shown = signal(untracked(() => props.open));
   trackPopup(() => props.open);
+  const overlayId = trackOverlayLayer(shown, untracked(() => props.overlayId));
   let wasShown = untracked(shown);
   effect(() => {
     const now = shown();
@@ -2549,14 +2625,12 @@ export function DialogLayer(props: {
         ...(props.panelStyle ?? {}),
         ...(narrow() ? { maxHeight: popupFrame().maxHeight } : raisedPanel()),
         borderRadius: POPUP_RADIUS,
-        // Not on Android, as the bottom bar: a shadow there would not follow the corners, and
-        // a view that clips and casts one moves its children into a box of their own (PORTING.md).
-        boxShadow: platform.os === "android" ? undefined : narrow() ? MENU_POPUP_STYLE.boxShadow : dialogShadow(),
+        boxShadow: narrow() ? MENU_POPUP_STYLE.boxShadow : elev3(),
         transformOrigin: origin() ?? "center",
         ...panel.style,
       }}
     >
-      {props.children}
+      <OverlayLayerProvider layerId={overlayId}>{props.children}</OverlayLayerProvider>
     </View>,
   ];
   const layerClass = () =>
@@ -2696,6 +2770,7 @@ export function Modal(props: {
   /** For tests: the panel's frame and motion. */
   probe?: DialogProbe;
 }) {
+  const overlayId = allocateOverlayLayerId();
   return (
     <DialogLayer
       open={props.open}
@@ -2706,6 +2781,7 @@ export function Modal(props: {
       panelClass={props.width ? "w-full" : MODAL_WIDTHS[props.size ?? "md"]}
       panelStyle={props.width ? { maxWidth: props.width } : undefined}
       probe={props.probe}
+      overlayId={overlayId}
     >
       <View class="min-h-11 flex-row items-stretch border-b border-line">
         <View class="flex-1 justify-center gap-0.5 py-2 pl-3 pr-2">
@@ -2734,9 +2810,16 @@ export function Modal(props: {
           />
         </View>
       </View>
-      <If when={props.scroll !== false} else={<View class={props.flush ? "flex-1" : "flex-1 p-4"}>{props.children}</View>}>
+      <If
+        when={props.scroll !== false}
+        else={
+          <View class={props.flush ? "flex-1" : "flex-1 p-4"}>
+            <OverlayLayerProvider layerId={overlayId}>{props.children}</OverlayLayerProvider>
+          </View>
+        }
+      >
         <EdgeScroll class="shrink" contentClass={props.flush ? "gap-3" : "p-4 gap-3"}>
-          {props.children}
+          <OverlayLayerProvider layerId={overlayId}>{props.children}</OverlayLayerProvider>
         </EdgeScroll>
       </If>
       <If when={props.footer}>
@@ -3354,6 +3437,7 @@ export function SidePane(props: {
   class?: string;
   children?: JSX.Element;
 }) {
+  const overlayId = trackOverlayLayer(() => props.open);
   return (
     <Sheet
       open={props.open}
@@ -3365,8 +3449,10 @@ export function SidePane(props: {
       popupClass={`relative h-full border-l border-line bg-card ${props.class ?? ""}`}
       popupStyle={{ ...rightSheetPopupStyle(), width: sidePaneWidth() }}
     >
-      {props.children}
-      <SidePaneResizer />
+      <OverlayLayerProvider layerId={overlayId}>
+        {props.children}
+        <SidePaneResizer />
+      </OverlayLayerProvider>
     </Sheet>
   );
 }
@@ -3421,8 +3507,8 @@ export function Fab(props: {
         testID={props.testID}
         tooltip={<Tip text={props.label} placement="left" />}
         class="size-13 items-center justify-center rounded-full border border-primary-line bg-primary transition duration-120 active:translate-y-px disabled:opacity-50"
-        style={{ boxShadow: `0 6px 16px ${shadowColor(0.2)}, 0 1px 3px ${shadowColor(0.12)}`, transitionTimingFunction: MOTION_EASE_CSS }}
-        activeStyle={{ boxShadow: `0 2px 6px ${shadowColor(0.18)}` }}
+        style={{ boxShadow: elev1(), transitionTimingFunction: MOTION_EASE_CSS }}
+        activeStyle={{ boxShadow: "none" }}
       >
         <Icon name={props.icon ?? "PhPlus"} size={22} color="primary-foreground" />
       </TipButton>

@@ -89,7 +89,8 @@ type Plugin struct {
 	// Skipped names what the folder has that is not read (unsupported events, monitors, ...).
 	Skipped []string
 	// Native plugins have a manifest written for this runtime (.morph-plugin/plugin.json).
-	Native bool
+	Native       bool
+	Capabilities []string
 	// Env is what a native manifest adds to the environment of the plugin's hooks and of the
 	// shell tools' commands.
 	Env map[string]string
@@ -97,6 +98,12 @@ type Plugin struct {
 	// the claim does not read (CanvasProblem then says why, and the rest of the plugin works).
 	Canvas        *Canvas
 	CanvasProblem string
+	// Config are the user-configurable settings a native manifest declares (config.go);
+	// ConfigProblem says why a malformed `config` block was skipped.
+	Config          []ConfigField
+	ConfigProblem   string
+	configHookEnv   map[string]string
+	configSharedEnv map[string]string
 
 	// sources are the files and folders the plugin was read from, and the ones it would have been
 	// read from had they been there: a change of one of them is a change of the plugin.
@@ -127,6 +134,9 @@ type manifest struct {
 	Env map[string]string `json:"env"`
 	// Canvas is read from a native manifest only.
 	Canvas json.RawMessage `json:"canvas"`
+	// Config is read from a native manifest only.
+	Config       json.RawMessage `json:"config"`
+	Capabilities json.RawMessage `json:"capabilities"`
 
 	// file is the manifest's path under the plugin's folder; "" when the plugin has none.
 	file   string
@@ -156,11 +166,34 @@ func readManifest(root string) (manifest, error) {
 		}
 		m.file, m.native = rel, rel == NativeManifest
 		if !m.native {
-			m.Env, m.Canvas = nil, nil
+			m.Env, m.Canvas, m.Config, m.Capabilities = nil, nil, nil, nil
 		}
 		return m, nil
 	}
 	return manifest{}, nil
+}
+
+// An explicit root field (including null or an invalid list) always supersedes
+// the legacy page claim. Only native manifests can grant capabilities.
+func (m manifest) capabilities() []string {
+	if !m.native {
+		return nil
+	}
+	raw := m.Capabilities
+	if raw == nil {
+		var legacy struct {
+			Capabilities json.RawMessage `json:"capabilities"`
+		}
+		if json.Unmarshal(m.Canvas, &legacy) != nil {
+			return nil
+		}
+		raw = legacy.Capabilities
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) != nil {
+		return nil
+	}
+	return names
 }
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -173,16 +206,8 @@ func manifestEnv(m manifest) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(m.Env))
 	for name, value := range m.Env {
-		upper := strings.ToUpper(name)
-		switch {
-		case !envNameRE.MatchString(name):
-			return nil, fmt.Errorf("%s: env: invalid name %q", m.file, name)
-		case upper == "PATH", upper == "HOME", upper == "SHELL", upper == "IFS", upper == "BASH_ENV", upper == "ENV",
-			strings.HasPrefix(upper, "LD_"), strings.HasPrefix(upper, "DYLD_"),
-			strings.HasPrefix(upper, "MISTERMORPH_"), strings.HasPrefix(upper, "MISTER_MORPH_"),
-			strings.HasPrefix(upper, "MORPH_PLUGIN_"), strings.HasPrefix(upper, "MORPH_PROJECT_"),
-			strings.HasPrefix(upper, "CLAUDE_"):
-			return nil, fmt.Errorf("%s: env: %s cannot be set by a plugin", m.file, name)
+		if err := checkPluginEnvName(m.file, "env", name); err != nil {
+			return nil, err
 		}
 		out[name] = value
 	}
@@ -224,21 +249,29 @@ func Load(root string, opts LoadOptions) (*Plugin, error) {
 		return nil, fmt.Errorf("invalid plugin name %q", name)
 	}
 	p := &Plugin{
-		Name:        name,
-		Version:     strings.TrimSpace(m.Version),
-		Description: strings.TrimSpace(m.Description),
-		Root:        root,
-		DataDir:     opts.DataDir,
-		StateDir:    opts.StateDir,
-		Hooks:       map[string][]HookGroup{},
-		Native:      m.native,
-		sources:     baseSources(root),
+		Name:         name,
+		Version:      strings.TrimSpace(m.Version),
+		Description:  strings.TrimSpace(m.Description),
+		Root:         root,
+		DataDir:      opts.DataDir,
+		StateDir:     opts.StateDir,
+		Hooks:        map[string][]HookGroup{},
+		Native:       m.native,
+		Capabilities: m.capabilities(),
+		sources:      baseSources(root),
 	}
 	if p.Env, err = manifestEnv(m); err != nil {
 		return nil, err
 	}
 
 	p.readCanvas(m)
+	if m.native && len(m.Config) > 0 {
+		if cfg, err := parseManifestConfig(m.file, m.Config, p.Env); err != nil {
+			p.ConfigProblem = err.Error()
+		} else {
+			p.Config = cfg
+		}
+	}
 
 	skillDirs := opts.SkillDirs
 	if len(skillDirs) == 0 {

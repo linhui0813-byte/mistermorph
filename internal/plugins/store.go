@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/quailyquaily/mistermorph/internal/fsstore"
+	"github.com/quailyquaily/mistermorph/internal/pathutil"
+	"github.com/quailyquaily/mistermorph/internal/secref"
 )
 
 // DirName is the plugins folder under the state folder.
@@ -45,11 +49,52 @@ type index struct {
 type Store struct {
 	stateDir string
 	dir      string
+
+	secretOnce   sync.Once
+	osStore      secref.OSStore
+	secretSource secref.Source
+	customSecret bool
 }
 
 // NewStore is the store under stateDir.
 func NewStore(stateDir string) *Store {
 	return &Store{stateDir: stateDir, dir: filepath.Join(stateDir, DirName)}
+}
+
+// WithSecretStore overrides the OS secret store and secret resolver source used for plugin secret
+// fields (primarily for tests or custom host wiring).
+func (s *Store) WithSecretStore(osStore secref.OSStore, source secref.Source) *Store {
+	s.osStore = osStore
+	s.secretSource = source
+	s.customSecret = true
+	return s
+}
+
+func (s *Store) initDefaultSecrets() {
+	s.secretOnce.Do(func() {
+		if s.customSecret {
+			return
+		}
+		s.osStore = secref.NewOSStore()
+		s.secretSource = secref.NewDefaultSourceWithOSStore(secref.AWSSecretsManagerConfig{}, s.osStore)
+	})
+}
+
+func (s *Store) effectiveOSStore() secref.OSStore {
+	if !s.customSecret {
+		s.initDefaultSecrets()
+	}
+	return s.osStore
+}
+
+func (s *Store) effectiveSecretSource() secref.Source {
+	if !s.customSecret {
+		s.initDefaultSecrets()
+	}
+	if s.secretSource != nil {
+		return s.secretSource
+	}
+	return secref.NewDefaultSourceWithOSStore(secref.AWSSecretsManagerConfig{}, s.osStore)
 }
 
 // indexName is the index of installed plugins, a file beside their folders: no plugin is named so.
@@ -90,13 +135,14 @@ func (s *Store) Root(r Record) string {
 	return base
 }
 
-// Stamp changes whenever the index is written; "" without an index.
+// Stamp changes whenever the index or a plugin's saved configuration is written; "" when neither exists.
 func (s *Store) Stamp() string {
+	cfg := s.configStamp()
 	info, err := os.Stat(s.indexPath())
 	if err != nil {
-		return ""
+		return cfg
 	}
-	return fmt.Sprintf("%d/%d", info.ModTime().UnixNano(), info.Size())
+	return fmt.Sprintf("%d/%d%s", info.ModTime().UnixNano(), info.Size(), cfg)
 }
 
 // List returns the installed plugins by name.
@@ -117,24 +163,34 @@ func (s *Store) save(records []Record) error {
 	return fsstore.WriteJSONAtomic(s.indexPath(), index{Plugins: records}, fsstore.FileOptions{})
 }
 
-// Load reads a record's plugin from its folder.
+// Load reads a record's plugin from its folder and resolves any saved configuration for it.
 func (s *Store) Load(r Record) (*Plugin, error) {
 	if r.Builtin {
 		if err := s.unpackBuiltin(r.Name); err != nil {
 			return nil, err
 		}
 	}
-	return Load(s.Root(r), LoadOptions{Name: r.Name, SkillDirs: r.Skills, DataDir: s.DataDir(r.Name), StateDir: s.stateDir})
+	p, err := Load(s.Root(r), LoadOptions{Name: r.Name, SkillDirs: r.Skills, DataDir: s.DataDir(r.Name), StateDir: s.stateDir})
+	if err != nil {
+		return nil, err
+	}
+	s.populatePluginConfigEnv(p)
+	return p, nil
 }
 
 // InstallOptions say what to install.
 type InstallOptions struct {
 	// Source is a local folder or a git URL (ParseSource).
 	Source string
-	// FromPerson says the person typed the source themselves (the command line). A source from a
-	// conversation or the Console is a git URL over https only: no local path, ssh key or git
-	// helper transport is reached through it.
+	// UpdateName, when set in place of Source, previews the latest commit of an installed git plugin
+	// (keeping its Subdir).
+	UpdateName string
+	// FromPerson says the person typed the source themselves (the command line or Settings). A source
+	// from a conversation is a git URL over https only: no local path, ssh key or git helper transport
+	// is reached through it.
 	FromPerson bool
+	// Replace overwrites an already installed plugin of the same name, keeping its data folder.
+	Replace bool
 }
 
 // Source is where a plugin is installed from: a folder on this machine, or a git repository and
@@ -148,6 +204,29 @@ type Source struct {
 	Subdir string
 }
 
+// looksLikeLocalSource reports whether source is written as a local filesystem path or file URI.
+func looksLikeLocalSource(source string) bool {
+	return strings.HasPrefix(source, "/") || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~") || strings.HasPrefix(source, "file:")
+}
+
+func resolveLocalCandidate(source string) (string, bool) {
+	if strings.HasPrefix(source, "file:") {
+		u, err := url.Parse(source)
+		if err != nil || u.Scheme != "file" || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || u.Path == "" {
+			return "", false
+		}
+		p := u.Path
+		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:]
+		}
+		return filepath.FromSlash(p), true
+	}
+	if source == "~" || strings.HasPrefix(source, "~/") || strings.HasPrefix(source, `~\`) {
+		return pathutil.ExpandHomePath(strings.ReplaceAll(source, `\`, "/")), true
+	}
+	return source, true
+}
+
 // ParseSource reads what a person gives as a plugin's source: a folder on this machine, or a git
 // URL. A link to a folder of a GitHub repository (.../tree/<branch>/<folder>) names the plugin in
 // that folder; the repository's default branch is the one taken, whatever branch the link names.
@@ -156,14 +235,16 @@ func ParseSource(source string) (Source, error) {
 	if source == "" {
 		return Source{}, errors.New("no plugin source given")
 	}
-	if info, err := os.Stat(source); err == nil && info.IsDir() {
-		abs, err := filepath.Abs(source)
-		if err != nil {
-			return Source{}, err
+	if candidate, ok := resolveLocalCandidate(source); ok && candidate != "" {
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			abs, err := filepath.Abs(candidate)
+			if err != nil {
+				return Source{}, err
+			}
+			return Source{Local: abs}, nil
 		}
-		return Source{Local: abs}, nil
 	}
-	if strings.HasPrefix(source, "/") || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~") || strings.HasPrefix(source, "file:") {
+	if looksLikeLocalSource(source) {
 		return Source{}, fmt.Errorf("there is no folder at %s", source)
 	}
 	for _, prefix := range []string{"https://github.com/", "http://github.com/", "github.com/"} {
@@ -224,12 +305,21 @@ func (s *Store) Install(ctx context.Context, opts InstallOptions) (Record, error
 	if err := nameRecord(checkout, &record); err != nil {
 		return Record{}, err
 	}
-	return s.adopt(record, checkout)
+	return s.adoptWith(record, checkout, adoptOptions{replace: opts.Replace})
 }
 
-// adopt makes a fetched plugin an installed one: a clone is moved into the store, and the record
-// is saved once the plugin loads. The index is held from reading it to saving it.
+type adoptOptions struct {
+	replace     bool
+	keepEnabled bool
+}
+
 func (s *Store) adopt(record Record, checkout string) (Record, error) {
+	return s.adoptWith(record, checkout, adoptOptions{})
+}
+
+// adoptWith makes a fetched plugin an installed one: a clone is moved into the store, and the
+// record is saved once the plugin loads. The index is held from reading it to saving it.
+func (s *Store) adoptWith(record Record, checkout string, opts adoptOptions) (Record, error) {
 	// The name is also the clone's folder beside the index: checked here too, whoever made the record.
 	if !ValidName(record.Name) {
 		return Record{}, fmt.Errorf("invalid plugin name %q", record.Name)
@@ -239,32 +329,82 @@ func (s *Store) adopt(record Record, checkout string) (Record, error) {
 		if err != nil {
 			return err
 		}
-		for _, existing := range records {
+		existingIdx := -1
+		for i, existing := range records {
 			if strings.EqualFold(existing.Name, record.Name) {
-				return fmt.Errorf("plugin %q is already installed (update or remove it first)", existing.Name)
+				if existing.Builtin {
+					return fmt.Errorf("plugin %q comes with the program and cannot be replaced", existing.Name)
+				}
+				if !opts.replace {
+					return fmt.Errorf("plugin %q is already installed (update or remove it first)", existing.Name)
+				}
+				existingIdx = i
+				break
+			}
+		}
+		var existing Record
+		if existingIdx >= 0 {
+			existing = records[existingIdx]
+			record.Name = existing.Name
+			if existing.InstalledAt != "" {
+				record.InstalledAt = existing.InstalledAt
+			}
+			record.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			if opts.keepEnabled {
+				record.Enabled = existing.Enabled
+			}
+		}
+		target := filepath.Join(s.dir, record.Name)
+		var backup string
+		restoreBackup := func() {
+			if backup != "" {
+				_ = os.RemoveAll(target)
+				_ = os.Rename(backup, target)
+				_ = os.RemoveAll(filepath.Dir(backup))
 			}
 		}
 		if !record.Linked {
-			target := filepath.Join(s.dir, record.Name)
-			// What an install that did not finish left is replaced; anything else there is not a
-			// plugin's folder and is not this install's to delete.
 			if info, err := os.Lstat(target); err == nil {
 				if !info.IsDir() {
 					return fmt.Errorf("cannot install plugin %q: %s is in the way and is not a plugin folder", record.Name, target)
 				}
-				if err := os.RemoveAll(target); err != nil {
+				if existingIdx >= 0 && !existing.Linked {
+					backupDir, err := os.MkdirTemp(s.dir, ".replace-")
+					if err != nil {
+						return err
+					}
+					backup = filepath.Join(backupDir, "prev")
+					if err := os.Rename(target, backup); err != nil {
+						_ = os.RemoveAll(backupDir)
+						return err
+					}
+				} else if err := os.RemoveAll(target); err != nil {
 					return err
 				}
 			}
 			if err := os.Rename(checkout, target); err != nil {
+				restoreBackup()
 				return err
 			}
 		}
 		if _, err := s.Load(record); err != nil {
 			if !record.Linked {
-				_ = os.RemoveAll(filepath.Join(s.dir, record.Name))
+				_ = os.RemoveAll(target)
+				restoreBackup()
 			}
 			return err
+		}
+		if backup != "" {
+			_ = os.RemoveAll(filepath.Dir(backup))
+		}
+		if existingIdx >= 0 {
+			// Switching a cloned plugin to a linked local folder removes the old clone while keeping DataDir.
+			if !existing.Linked && record.Linked {
+				_ = os.RemoveAll(target)
+			}
+			// Switching out of a legacy marketplace skill subset takes the new plugin's whole skills list.
+			records[existingIdx] = record
+			return s.save(records)
 		}
 		return s.save(append(records, record))
 	})
@@ -378,6 +518,7 @@ func (s *Store) Remove(name string) error {
 			}
 		}
 		_ = os.RemoveAll(s.DataDir(r.Name))
+		s.deleteStoredPluginConfig(context.Background(), r.Name)
 		return append(records[:i], records[i+1:]...), nil
 	})
 }

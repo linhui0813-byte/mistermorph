@@ -72,10 +72,7 @@ func (r *Runtime) captureSend(ctx context.Context, source, operation, target str
 		if lifetime.Err() != nil || !now.Before(expiry) || (source == "heartbeat" && !r.config.Heartbeat) {
 			return errScope
 		}
-		if r.peer.CheckOutput == nil {
-			return errScope
-		}
-		text, err := r.peer.CheckOutput(ctx, text)
+		text, err := r.CheckOutput(ctx, text)
 		if err != nil {
 			return err
 		}
@@ -115,4 +112,12 @@ func (r *Runtime) CaptureContactSend(ctx context.Context, operation, contact, ta
 		return nil, errScope
 	}
 	return r.captureSend(ctx, "contacts_send", operation, target)
+}
+
+// CheckOutput runs the configured output guard before a proactive send.
+func (r *Runtime) CheckOutput(ctx context.Context, text string) (string, error) {
+	if r.peer.CheckOutput == nil {
+		return "", errScope
+	}
+	return r.peer.CheckOutput(ctx, text)
 }

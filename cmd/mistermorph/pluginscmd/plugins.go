@@ -31,7 +31,7 @@ func New() *cobra.Command {
 		Short: "Install and manage plugins (Claude Code plugin format)",
 	}
 	cmd.AddCommand(newListCmd(), newInstallCmd(), newUpdateCmd(), newRemoveCmd(),
-		newEnableCmd(true), newEnableCmd(false), newNotifyCmd(), newFieldCmd())
+		newEnableCmd(true), newEnableCmd(false), newConfigCmd(), newNotifyCmd(), newFieldCmd())
 	// A failed command says why; the usage text would bury that for the programs that call notify.
 	for _, sub := range cmd.Commands() {
 		sub.SilenceUsage = true
@@ -69,6 +69,12 @@ func describe(store *plugins.Store, record plugins.Record) string {
 		source = "built in"
 	}
 	detail := fmt.Sprintf("%s  version=%s  skills=%d  hooks=%s  source=%s", state, orDash(plugin.Version), len(plugin.Skills), orDash(strings.Join(events, ",")), source)
+	if len(plugin.Config) > 0 {
+		snap := store.ConfigSnapshotOf(plugin)
+		if len(snap.Missing) > 0 {
+			detail += "  needs-setup=" + strings.Join(snap.Missing, ",")
+		}
+	}
 	if len(plugin.Skipped) > 0 {
 		detail += "  not used: " + strings.Join(plugin.Skipped, ", ")
 	}
@@ -124,6 +130,7 @@ func newInstallCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			yes, _ := cmd.Flags().GetBool("yes")
+			replaceFlag, _ := cmd.Flags().GetBool("replace")
 			store := plugins.NewStore(stateDir())
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 			defer cancel()
@@ -133,11 +140,15 @@ func newInstallCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			printPreview(out, preview)
-			if preview.Installed {
-				return fmt.Errorf("plugin %q is already installed (update or remove it first)", preview.Name)
+			if preview.Builtin {
+				return fmt.Errorf("plugin %q comes with the program and cannot be replaced", preview.Name)
 			}
 			if !yes {
-				ok, err := confirmInstall(cmd.InOrStdin(), out)
+				prompt := "Install this plugin? [y/N] "
+				if preview.Installed {
+					prompt = fmt.Sprintf("Replace installed plugin %q (keeping its data)? [y/N] ", preview.Name)
+				}
+				ok, err := confirmInstallPrompt(cmd.InOrStdin(), out, prompt)
 				if err != nil {
 					return err
 				}
@@ -145,18 +156,30 @@ func newInstallCmd() *cobra.Command {
 					fmt.Fprintln(out, "Not installed.")
 					return nil
 				}
+			} else if preview.Installed && !replaceFlag {
+				// --yes upgrades an installed plugin when --replace is given, or directly at the CLI.
+				replaceFlag = true
 			}
 			record, err := store.InstallPreviewed(plugins.PreviewedInstall{
-				PreviewID: preview.ID, Name: preview.Name, Source: preview.Source.URL, Commit: preview.Source.Commit,
+				PreviewID: preview.ID,
+				Name:      preview.Name,
+				Source:    preview.Source.URL,
+				Commit:    preview.Source.Commit,
+				Replace:   preview.Installed || replaceFlag,
 			})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "Installed %s: %s\nConversations use it from their next message.\n", record.Name, describe(store, record))
+			verb := "Installed"
+			if preview.Installed {
+				verb = "Updated"
+			}
+			fmt.Fprintf(out, "%s %s: %s\nConversations use it from their next message.\n", verb, record.Name, describe(store, record))
 			return nil
 		},
 	}
-	cmd.Flags().BoolP("yes", "y", false, "Install without asking, after showing the plugin.")
+	cmd.Flags().BoolP("yes", "y", false, "Install (or replace an installed plugin) without asking, after showing the plugin.")
+	cmd.Flags().Bool("replace", false, "Replace an already installed plugin of the same name, keeping its data.")
 	return cmd
 }
 
@@ -178,6 +201,16 @@ func printPreview(out io.Writer, p plugins.Preview) {
 		fmt.Fprintf(out, "  From: %s, folder %s, commit %s\n", p.Source.URL, p.Source.Subdir, shortCommit(p.Source.Commit))
 	default:
 		fmt.Fprintf(out, "  From: %s, commit %s\n", p.Source.URL, shortCommit(p.Source.Commit))
+	}
+	if p.Installed && !p.Builtin {
+		prev := p.Name
+		if p.InstalledVersion != "" {
+			prev += " " + p.InstalledVersion
+		}
+		if p.InstalledSource != "" {
+			prev += " (" + p.InstalledSource + ")"
+		}
+		fmt.Fprintf(out, "  Replaces: %s — its data is kept\n", prev)
 	}
 	if len(p.Skills) > 0 {
 		fmt.Fprintf(out, "\n  Skills (%d):\n", len(p.Skills))
@@ -215,6 +248,22 @@ func printPreview(out io.Writer, p plugins.Preview) {
 	}
 	if p.Canvas != nil {
 		fmt.Fprintf(out, "\n  Adds a page to the Console: %s\n", p.Canvas.Title)
+		if len(p.Canvas.Capabilities) > 0 {
+			fmt.Fprintf(out, "    Capabilities: %s\n", strings.Join(p.Canvas.Capabilities, ", "))
+		}
+	}
+	if len(p.Config) > 0 {
+		fmt.Fprintf(out, "\n  Configuration (%d):\n", len(p.Config))
+		for _, field := range p.Config {
+			meta := field.Type
+			if field.Required {
+				meta += ", required"
+			}
+			if field.Env != "" {
+				meta += ", env=" + field.Env
+			}
+			fmt.Fprintf(out, "    %s (%s)\n", field.Key, meta)
+		}
 	}
 	if len(p.Skills) == 0 && len(p.Hooks) == 0 {
 		fmt.Fprintln(out, "\n  It has no skills and no hooks.")
@@ -240,14 +289,14 @@ func clip(text string, max int) string {
 	return text
 }
 
-// confirmInstall asks whether to install the plugin just shown. Anything but y or yes is no.
-// Without a terminal to ask on there is no one to say yes: the command is refused, and --yes is
-// how a script says it.
-func confirmInstall(in io.Reader, out io.Writer) (bool, error) {
+// confirmInstallPrompt asks whether to install or replace the plugin just shown. Anything but y or
+// yes is no. Without a terminal to ask on there is no one to say yes: the command is refused, and
+// --yes is how a script says it.
+func confirmInstallPrompt(in io.Reader, out io.Writer, prompt string) (bool, error) {
 	if file, ok := in.(*os.File); ok && !term.IsTerminal(int(file.Fd())) {
 		return false, errors.New("not installed: there is no terminal to confirm on; pass --yes to install without the question")
 	}
-	fmt.Fprint(out, "Install this plugin? [y/N] ")
+	fmt.Fprint(out, prompt)
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && line == "" {
 		fmt.Fprintln(out)
@@ -307,6 +356,132 @@ func newEnableCmd(enable bool) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newConfigCmd() *cobra.Command {
+	var unsetKeys []string
+	cmd := &cobra.Command{
+		Use:   "config <name> [set <key>=<value>...]",
+		Short: "Inspect or update an installed plugin's configuration",
+		Long: "Inspect or update the configuration fields declared by an installed plugin.\n\n" +
+			"  mistermorph plugins config lingo-call\n" +
+			"  mistermorph plugins config lingo-call set target_language=ja max_duration_sec=180\n" +
+			"  mistermorph plugins config lingo-call --unset dict_api_key",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store := plugins.NewStore(stateDir())
+			name := args[0]
+			records, err := store.List()
+			if err != nil {
+				return err
+			}
+			var found *plugins.Record
+			for i := range records {
+				if strings.EqualFold(records[i].Name, name) {
+					found = &records[i]
+					break
+				}
+			}
+			if found == nil {
+				return fmt.Errorf("plugin %q is not installed", name)
+			}
+			plugin, err := store.Load(*found)
+			if err != nil {
+				return err
+			}
+			if len(args) == 1 && len(unsetKeys) == 0 {
+				if plugin.ConfigProblem != "" {
+					return fmt.Errorf("plugin %q has an invalid config manifest: %s", found.Name, plugin.ConfigProblem)
+				}
+				if len(plugin.Config) == 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "Plugin %s declares no configuration fields.\n", found.Name)
+					return nil
+				}
+				snap := store.ConfigSnapshotOf(plugin)
+				rows := make([]clifmt.NameDetailRow, 0, len(plugin.Config))
+				for _, field := range plugin.Config {
+					valText := "(unset)"
+					if field.Type == plugins.ConfigTypeSecret {
+						st := snap.Secrets[field.Key]
+						if st.Configured {
+							valText = "(set: " + st.Source + ")"
+						}
+					} else if v, ok := snap.Values[field.Key]; ok && v != nil {
+						valText = fmt.Sprint(v)
+					}
+					meta := field.Type
+					if field.Required {
+						meta += ", required"
+					}
+					if field.Env != "" {
+						meta += ", env=" + field.Env
+					}
+					detail := fmt.Sprintf("value=%s  (%s)", valText, meta)
+					if field.Description != "" {
+						detail += "  " + field.Description
+					}
+					rows = append(rows, clifmt.NameDetailRow{Name: field.Key, Detail: detail})
+				}
+				clifmt.PrintNameDetailTable(cmd.OutOrStdout(), clifmt.NameDetailTableOptions{
+					Title:          fmt.Sprintf("Configuration for %s", found.Name),
+					Rows:           rows,
+					NameHeader:     "KEY",
+					DetailHeader:   "VALUE",
+					MinDetailWidth: 48,
+				})
+				return nil
+			}
+
+			pairs := args[1:]
+			if len(pairs) > 0 && pairs[0] == "set" {
+				pairs = pairs[1:]
+			}
+			if len(pairs) == 0 && len(unsetKeys) == 0 {
+				return errors.New("pass key=value after 'set', or --unset <key>")
+			}
+			fieldsByKey := make(map[string]plugins.ConfigField, len(plugin.Config))
+			for _, f := range plugin.Config {
+				fieldsByKey[f.Key] = f
+			}
+			upd := plugins.ConfigUpdate{
+				Values:  map[string]any{},
+				Secrets: map[string]string{},
+				Unset:   unsetKeys,
+			}
+			for _, pair := range pairs {
+				k, rawVal, ok := strings.Cut(pair, "=")
+				if !ok || strings.TrimSpace(k) == "" {
+					return fmt.Errorf("expected key=value, got %q", pair)
+				}
+				k = strings.TrimSpace(k)
+				field, exists := fieldsByKey[k]
+				if !exists {
+					return fmt.Errorf("unknown config field %q", k)
+				}
+				if field.Type == plugins.ConfigTypeSecret {
+					upd.Secrets[k] = rawVal
+				} else if field.Type == plugins.ConfigTypeBoolean {
+					switch strings.ToLower(strings.TrimSpace(rawVal)) {
+					case "true", "1", "yes", "on":
+						upd.Values[k] = true
+					case "false", "0", "no", "off":
+						upd.Values[k] = false
+					default:
+						return fmt.Errorf("%s: invalid boolean %q", k, rawVal)
+					}
+				} else {
+					upd.Values[k] = rawVal
+				}
+			}
+			if err := store.SetConfig(cmd.Context(), found.Name, upd); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Updated configuration for %s.\n", found.Name)
+			return nil
+		},
+	}
+	cmd.Flags().StringSliceVar(&unsetKeys, "unset", nil, "Reset config field(s) to default / clear secret.")
+	return cmd
 }
 
 // exitError ends the command with a chosen exit code.

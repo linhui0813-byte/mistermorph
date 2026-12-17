@@ -49,13 +49,21 @@ type Preview struct {
 	// Hooks are the shell commands the plugin runs by itself, outside the guard.
 	Hooks []HookView `json:"hooks"`
 	// Env is what the plugin adds to the environment of its hooks and of the shell tools.
-	Env map[string]string `json:"env,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
+	Capabilities []string          `json:"capabilities,omitempty"`
 	// Canvas is the page the plugin brings to the Console.
-	Canvas  *Canvas  `json:"canvas,omitempty"`
-	Skipped []string `json:"skipped,omitempty"`
-	// Installed is set when a plugin of this name is installed already: this one cannot be.
-	Installed bool      `json:"installed,omitempty"`
-	ExpiresAt time.Time `json:"expires_at"`
+	Canvas        *Canvas       `json:"canvas,omitempty"`
+	Config        []ConfigField `json:"config,omitempty"`
+	ConfigProblem string        `json:"config_problem,omitempty"`
+	Skipped       []string      `json:"skipped,omitempty"`
+	// Installed is set when a plugin of this name is installed already: installing requires Replace.
+	Installed bool `json:"installed,omitempty"`
+	// Builtin is set when the installed plugin of this name comes inside the program and cannot be replaced.
+	Builtin bool `json:"builtin,omitempty"`
+	// InstalledSource and InstalledVersion describe the currently installed plugin when Installed is true.
+	InstalledSource  string    `json:"installed_source,omitempty"`
+	InstalledVersion string    `json:"installed_version,omitempty"`
+	ExpiresAt        time.Time `json:"expires_at"`
 }
 
 type stagedPreview struct {
@@ -103,21 +111,40 @@ func (s *Store) sweepPreviews(now time.Time) {
 // say yes. A git source is cloned into a staging folder, and installing the preview installs those
 // very files. A local folder (opts.FromPerson only) is read where it is, and is linked on install.
 func (s *Store) Preview(ctx context.Context, opts InstallOptions) (Preview, error) {
-	from, err := ParseSource(opts.Source)
-	if err != nil {
-		return Preview{}, err
-	}
-	if !opts.FromPerson {
-		if from.Local != "" {
-			return Preview{}, errors.New("a plugin is installed here from a git URL, not from a folder on the agent's machine")
-		}
-		if !strings.HasPrefix(from.URL, "https://") {
-			return Preview{}, errors.New("a plugin is installed here from an https git URL")
-		}
-	}
 	records, err := s.List()
 	if err != nil {
 		return Preview{}, err
+	}
+	var from Source
+	if updateName := strings.TrimSpace(opts.UpdateName); updateName != "" {
+		i, err := find(records, updateName)
+		if err != nil {
+			return Preview{}, err
+		}
+		existing := records[i]
+		if existing.Builtin {
+			return Preview{}, fmt.Errorf("plugin %q comes with the program and is updated with it", existing.Name)
+		}
+		if existing.Linked {
+			return Preview{}, fmt.Errorf("plugin %q is linked to %s and read in place", existing.Name, existing.Source)
+		}
+		from = Source{URL: existing.Source, Subdir: existing.Subdir}
+	} else {
+		if !opts.FromPerson && looksLikeLocalSource(strings.TrimSpace(opts.Source)) {
+			return Preview{}, errors.New("a plugin is installed here from a git URL, not from a folder on the agent's machine")
+		}
+		from, err = ParseSource(opts.Source)
+		if err != nil {
+			return Preview{}, err
+		}
+		if !opts.FromPerson {
+			if from.Local != "" {
+				return Preview{}, errors.New("a plugin is installed here from a git URL, not from a folder on the agent's machine")
+			}
+			if !strings.HasPrefix(from.URL, "https://") {
+				return Preview{}, errors.New("a plugin is installed here from an https git URL")
+			}
+		}
 	}
 	now := time.Now().UTC()
 	id, err := newPreviewID()
@@ -173,17 +200,20 @@ func (s *Store) Preview(ctx context.Context, opts InstallOptions) (Preview, erro
 		return Preview{}, err
 	}
 	preview := Preview{
-		ID:          id,
-		Name:        p.Name,
-		Version:     p.Version,
-		Description: p.Description,
-		Source:      PreviewSource{URL: record.Source, Commit: commit, Subdir: record.Subdir, Linked: record.Linked},
-		Skills:      []SkillView{},
-		Hooks:       []HookView{},
-		Env:         p.Env,
-		Canvas:      p.Canvas,
-		Skipped:     p.Skipped,
-		ExpiresAt:   now.Add(previewTTL),
+		ID:            id,
+		Name:          p.Name,
+		Version:       p.Version,
+		Description:   p.Description,
+		Source:        PreviewSource{URL: record.Source, Commit: commit, Subdir: record.Subdir, Linked: record.Linked},
+		Skills:        []SkillView{},
+		Hooks:         []HookView{},
+		Env:           p.Env,
+		Canvas:        p.Canvas,
+		Config:        p.Config,
+		ConfigProblem: p.ConfigProblem,
+		Skipped:       p.Skipped,
+		ExpiresAt:     now.Add(previewTTL),
+		Capabilities:  p.Capabilities,
 	}
 	for _, skill := range p.Skills {
 		preview.Skills = append(preview.Skills, SkillView{Name: skill.Name, Description: skill.Description})
@@ -203,6 +233,14 @@ func (s *Store) Preview(ctx context.Context, opts InstallOptions) (Preview, erro
 	for _, existing := range records {
 		if strings.EqualFold(existing.Name, record.Name) {
 			preview.Installed = true
+			preview.Builtin = existing.Builtin
+			if !existing.Builtin {
+				preview.InstalledSource = existing.Source
+			}
+			if loaded, err := s.Load(existing); err == nil {
+				preview.InstalledVersion = loaded.Version
+			}
+			break
 		}
 	}
 	previews.Lock()
@@ -225,10 +263,12 @@ func LookupPreview(id string) (Preview, bool) {
 
 // PreviewedInstall names the preview to install, with what the caller believes it holds.
 type PreviewedInstall struct {
-	PreviewID string
-	Name      string
-	Source    string
-	Commit    string
+	PreviewID   string
+	Name        string
+	Source      string
+	Commit      string
+	Replace     bool
+	KeepEnabled bool
 }
 
 // InstallPreviewed installs the files of a preview. The name, source and commit must be the
@@ -247,7 +287,7 @@ func (s *Store) InstallPreviewed(req PreviewedInstall) (Record, error) {
 	}
 	record := staged.record
 	record.InstalledAt = time.Now().UTC().Format(time.RFC3339)
-	installed, err := s.adopt(record, staged.checkout)
+	installed, err := s.adoptWith(record, staged.checkout, adoptOptions{replace: req.Replace, keepEnabled: req.KeepEnabled})
 	if err != nil {
 		return Record{}, err
 	}

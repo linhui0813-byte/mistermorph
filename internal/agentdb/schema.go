@@ -8,6 +8,11 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/stateimport"
 )
 
+// Migrations returns a copy of agent.db's ordered schema migrations.
+func Migrations() []sqlitedb.Migration {
+	return migrations()
+}
+
 // The schema of agent.db, in the order it was added. A released step never changes: add a new one.
 func migrations() []sqlitedb.Migration {
 	return []sqlitedb.Migration{
@@ -29,6 +34,8 @@ func migrations() []sqlitedb.Migration {
 		// instead. Rebuilding the route tables preserves every row in either
 		// case; ensure the missing WeCom table in the same transaction.
 		{Name: "let the route table hold every route purpose", SQL: openRoutePurposesSQL, Apply: ensureWeComTargets},
+		// Version 15 means routes + WeCom on the fork, routes + coder on upstream.
+		{Name: "reconcile fork WeCom targets and direct coder jobs", Apply: reconcileJobSchema},
 	}
 }
 
@@ -484,3 +491,25 @@ DROP TABLE llm_routes;
 ALTER TABLE llm_routes_open RENAME TO llm_routes;
 ALTER TABLE llm_route_candidates_open RENAME TO llm_route_candidates;
 `
+
+// jobCoderSQL: the direct coding CLI (codex, claude, agy or grok) a job runs against instead of an
+// outer Morph LLM loop; empty when the job runs on Morph's LLM routes as usual.
+const jobCoderSQL = `
+ALTER TABLE jobs ADD COLUMN coder TEXT NOT NULL DEFAULT '';
+`
+
+func reconcileJobSchema(ctx context.Context, tx *sql.Tx) error {
+	if err := ensureWeComTargets(ctx, tx); err != nil {
+		return err
+	}
+	var hasCoder bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'coder')`).Scan(&hasCoder); err != nil {
+		return err
+	}
+	if !hasCoder {
+		if _, err := tx.ExecContext(ctx, jobCoderSQL); err != nil {
+			return err
+		}
+	}
+	return nil
+}

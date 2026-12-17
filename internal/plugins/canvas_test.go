@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,6 +23,7 @@ func TestCanvasClaim(t *testing.T) {
 		problem  string
 	}{
 		{name: "claimed", manifest: NativeManifest, claim: `{"entry":"./canvas/index.html","title":"Wall"}`, entry: "canvas/index.html", title: "Wall"},
+		{name: "with voice capability", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","title":"Call","capabilities":["voice"]}`, entry: "canvas/index.html", title: "Call"},
 		{name: "no title", manifest: NativeManifest, claim: `{"entry":"canvas/index.html"}`, entry: "canvas/index.html", title: "demo"},
 		{name: "no claim", manifest: NativeManifest, claim: `null`},
 		{name: "not this runtime's manifest", manifest: claudeManifest, claim: `{"entry":"canvas/index.html"}`},
@@ -31,6 +33,9 @@ func TestCanvasClaim(t *testing.T) {
 		{name: "absolute", manifest: NativeManifest, claim: `{"entry":"/etc/x.html"}`, problem: "inside the plugin"},
 		{name: "not a page", manifest: NativeManifest, claim: `{"entry":"hooks/run.sh"}`, problem: ".html file"},
 		{name: "missing", manifest: NativeManifest, claim: `{"entry":"canvas/none.html"}`, problem: "is not there"},
+		{name: "capabilities not a list", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","capabilities":"voice"}`, problem: "capabilities must be a list"},
+		{name: "unknown capability", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","capabilities":["camera"]}`, problem: "unknown capability"},
+		{name: "duplicate capability", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","capabilities":["voice","voice"]}`, problem: "declared twice"},
 		{name: "a bad action", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","actions":[{"name":"Bad Name"}]}`, problem: "actions[0]"},
 		{name: "actions that are no list", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","actions":"go"}`, problem: "must be a list"},
 		{name: "an action declared twice", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","actions":[{"name":"go"},{"name":"go"}]}`, problem: "declared twice"},
@@ -356,5 +361,138 @@ printf '{"n":1,"input":%s}' "$input" > "$MORPH_PLUGIN_DATA/state.json"
 	NewHTTPHandler(HTTPHandlerOptions{StateDir: state}).CanvasAction(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"demo","action":"rename","args":{"title":"x"},"topic_id":"t"}`)))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a task where none can be started = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "rich")
+	writeFile(t, filepath.Join(source, filepath.FromSlash(NativeManifest)), `{"name":"rich","canvas":{"entry":"canvas/index.html","title":"Call","capabilities":["voice"]}}`)
+	// A 512 KB HTML entry (> 256 KB, <= 1 MB) loads cleanly.
+	bigPage := "<p>" + strings.Repeat("a", 512*1024) + "</p>"
+	writeFile(t, filepath.Join(source, "canvas", "index.html"), bigPage)
+	writeFile(t, filepath.Join(source, "canvas", "state.json"), `{"ok":true}`)
+
+	state := t.TempDir()
+	store := NewStore(state)
+	if _, err := store.Install(context.Background(), InstallOptions{Source: source}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.Canvas("rich")
+	if err != nil {
+		t.Fatalf("512 KB canvas failed: %v", err)
+	}
+	if len(view.Capabilities) != 1 || view.Capabilities[0] != CanvasCapabilityVoice {
+		t.Fatalf("capabilities = %v, want [voice]", view.Capabilities)
+	}
+
+	// state.json stays bounded at 256 KB.
+	tooBigState := `{"pad":"` + strings.Repeat("x", 260*1024) + `"}`
+	writeFile(t, filepath.Join(store.DataDir("rich"), CanvasStateFile), tooBigState)
+	kept, err := store.CanvasState("rich")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(kept.Problem, "at most 256 KB") {
+		t.Fatalf("oversized state problem = %q, want 256 KB bound", kept.Problem)
+	}
+
+	// Entry over 1 MB is refused.
+	overLimit := filepath.Join(t.TempDir(), "huge")
+	writeFile(t, filepath.Join(overLimit, filepath.FromSlash(NativeManifest)), `{"name":"huge","canvas":{"entry":"canvas/index.html"}}`)
+	writeFile(t, filepath.Join(overLimit, "canvas", "index.html"), "<p>"+strings.Repeat("b", 1025*1024)+"</p>")
+	p, err := Load(overLimit, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Canvas != nil || !strings.Contains(p.CanvasProblem, "at most 1024 KB") {
+		t.Fatalf("oversized html: canvas=%+v, problem=%q", p.Canvas, p.CanvasProblem)
+	}
+}
+
+func TestCanvasWorkspaceCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name, root, legacy string
+		enabled            bool
+	}{
+		{"root", `"capabilities":["workspace"],`, "", true},
+		{"legacy", "", `"capabilities":["workspace"],`, true},
+		{"absent", "", "", false},
+		{"empty", `"capabilities":[],`, `"capabilities":["workspace"],`, false},
+		{"null", `"capabilities":null,`, `"capabilities":["workspace"],`, false},
+		{"malformed", `"capabilities":"workspace",`, `"capabilities":["workspace"],`, false},
+		{"other", `"capabilities":["other"],`, `"capabilities":["workspace"],`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, state := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(source, NativeManifest), `{"name":"reader",`+tc.root+`"canvas":{`+tc.legacy+`"entry":"page.html","actions":[{"name":"capture","command":"cat > \"${MORPH_PLUGIN_DATA}/state.json\""}]}}`)
+			writeFile(t, filepath.Join(source, "page.html"), "<p>reader</p>")
+			store := NewStore(state)
+			opts := InstallOptions{Source: source, FromPerson: true}
+			preview, err := store.Preview(t.Context(), opts)
+			if err != nil || slices.Contains(preview.Capabilities, "workspace") != tc.enabled {
+				t.Fatalf("preview: %v, %v", preview.Capabilities, err)
+			}
+			if _, err := store.Install(t.Context(), opts); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			dir := t.TempDir()
+			routes := NewHTTPHandler(HTTPHandlerOptions{StateDir: state, Workspace: func(_ context.Context, topic string) *CanvasWorkspace {
+				calls++
+				if topic != "chat" {
+					t.Fatalf("unexpected topic %q", topic)
+				}
+				return &CanvasWorkspace{Dir: dir, Name: filepath.Base(dir), Source: "attachment"}
+			}}).Routes()
+			call := func(suffix, body string) map[string]any {
+				t.Helper()
+				method := http.MethodGet
+				if body != "" {
+					method = http.MethodPost
+				}
+				path := "/settings/plugins/canvas" + suffix
+				rec := httptest.NewRecorder()
+				routes[path](rec, httptest.NewRequest(method, path+"?name=reader&topic_id=chat", strings.NewReader(body)))
+				var result map[string]any
+				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+					t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+				}
+				return result
+			}
+			check := func(data map[string]any, session string) {
+				t.Helper()
+				got, hasSession := data["session"]
+				ws, hasWorkspace := data["workspace"]
+				if hasSession != tc.enabled || hasWorkspace != tc.enabled {
+					t.Fatalf("unexpected fields: %v", data)
+				}
+				if tc.enabled && (got != session || (session == "" && ws != nil) || (session != "" && ws.(map[string]any)["dir"] != dir)) {
+					t.Fatalf("wrong context: %v", data)
+				}
+			}
+			page := call("", "")
+			check(page, "console:chat")
+			view, err := store.Canvas("reader")
+			if err != nil || !slices.Equal(view.Capabilities, preview.Capabilities) {
+				t.Fatalf("preview %v differs from view %v", preview.Capabilities, page["capabilities"])
+			}
+			check(call("/context", ""), "console:chat")
+			if !hasBash() {
+				t.Skip("bash unavailable")
+			}
+			dir = t.TempDir()
+			for _, topic := range []string{"chat", ""} {
+				result := call("/action", `{"name":"reader","action":"capture","topic_id":"`+topic+`","workspace":{"dir":"ignored"},"session":"ignored"}`)
+				input := result["canvas_state"].(map[string]any)["state"].(map[string]any)
+				want := ""
+				if topic != "" {
+					want = "console:" + topic
+				}
+				check(input, want)
+			}
+			if tc.enabled && calls != 3 || !tc.enabled && calls != 0 {
+				t.Fatalf("workspace reads: %d", calls)
+			}
+		})
 	}
 }

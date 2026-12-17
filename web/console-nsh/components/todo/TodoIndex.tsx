@@ -21,6 +21,7 @@ import type { JSX } from "nsh";
 import { cleanup, computed, effect, keymap, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { translate } from "../../lib/core/context.js";
+import { coderMeta, type CoderMeta } from "../../lib/coderTopics";
 import { useScrollMemory } from "../../lib/scrollMemory";
 import { touchSlop } from "../../lib/touchTarget";
 import { TODO_RUN_RUNNING } from "../../lib/core/todo-runs.js";
@@ -28,7 +29,9 @@ import { BarRoom, glassBarClass, glassBarStyle, underBar } from "../frame/glassB
 import { gutterX, gutterY, listTitleSize } from "../frame/metrics";
 import { createArrivalTint, createScrollEdges, SCROLLBAR } from "../motion";
 import { withAlpha } from "../motion/color";
-import { Button, DISABLED_OPACITY, Icon, type IconName, StatusMark, Tip, TipButton } from "../ui";
+import { HeadButton } from "../knowledge/parts";
+import { LogoMark } from "../shared/LogoMark";
+import { DISABLED_OPACITY, Icon, type IconName, StatusMark, Tip, TipButton } from "../ui";
 import { createPartProbe, type PartLayoutListener } from "../shared/partProbe";
 import type { TodoRun, TodoState, TodoTask } from "./todo-state";
 import { TodoViewRule, todoViewRuleColor, todoViewSagCenter, TodoViewTabs } from "./TodoViewTabs";
@@ -134,6 +137,8 @@ function IndexItem(props: {
   runLabel: string;
   run: TodoRun | null;
   enabled: boolean;
+  /** Direct coding CLI bound to this job, if any. */
+  coder?: CoderMeta | null;
   /** Its last run failed: the red marker. */
   failed?: boolean;
   /** Its instruction, where the search found it there and not in its name. */
@@ -181,11 +186,32 @@ function IndexItem(props: {
           <RunMarker run={props.run} enabled={props.enabled} failed={props.failed} probe={props.markerProbe} />
         </View>
         <View class={`min-w-0 flex-1 gap-px ${props.mobile ? "py-2.5" : "py-[9px]"}`}>
-          <Text
-            class={`${listTitleSize(!!props.mobile)} ${props.mobile ? "leading-(--leading-24)" : "leading-(--leading-22)"} font-normal tracking-[-0.2px] line-clamp-1 ${props.enabled ? "text-foreground" : "text-muted-foreground"}`}
+          <If
+            when={props.coder}
+            else={
+              <Text
+                class={`${listTitleSize(!!props.mobile)} ${props.mobile ? "leading-(--leading-24)" : "leading-(--leading-22)"} font-normal tracking-[-0.2px] line-clamp-1 ${props.enabled ? "text-foreground" : "text-muted-foreground"}`}
+              >
+                {props.title}
+              </Text>
+            }
           >
-            {props.title}
-          </Text>
+            {(meta) => (
+              <View class="flex-row items-center gap-1.5">
+                <LogoMark
+                  src={meta().logo}
+                  shape="circle"
+                  size={15}
+                  testID={props.testID ? `${props.testID}-coder` : undefined}
+                />
+                <Text
+                  class={`min-w-0 flex-1 ${listTitleSize(!!props.mobile)} ${props.mobile ? "leading-(--leading-24)" : "leading-(--leading-22)"} font-normal tracking-[-0.2px] line-clamp-1 ${props.enabled ? "text-foreground" : "text-muted-foreground"}`}
+                >
+                  {props.title}
+                </Text>
+              </View>
+            )}
+          </If>
           {/* Found by its instruction: that text, so the row says why it is there. On a phone it takes the schedule's place. */}
           <If
             when={props.snippet}
@@ -360,6 +386,7 @@ export function TodoIndex(props: {
         runLabel={state.runStateLabel(state.taskRun(task()))}
         run={state.taskRun(task())}
         enabled={on(task())}
+        coder={coderMeta(display(task()).coder)}
         failed={state.lastRunFailed(task())}
         snippet={item().snippet}
         arrived={state.isArrived(task())}
@@ -443,32 +470,30 @@ export function TodoIndex(props: {
           >
             {t("todo_title")}
           </Text>
-          {/* A desktop: the search, then Add (an empty form), between the title and the views'
-              tabs. A phone has the search under the head and the floating Add. */}
+          {/* A desktop: the search, then the round Add icon button flush beside the views' tabs.
+              A phone has the search under the head and the floating Add. */}
           <If when={!props.mobile}>
-            <View class="min-w-0 shrink flex-row items-center gap-3">
-              {search()}
-              <Button
-                variant="primary"
-                size="sm"
-                align="center"
+            <View class="min-w-0 shrink">{search()}</View>
+          </If>
+          <View class="flex-row items-center">
+            <If when={!props.mobile}>
+              <HeadButton
                 icon="PhPlus"
-                label={t("todo_action_add")}
+                title={t("todo_action_add")}
                 disabled={state.loading()}
                 onPress={() => state.addTask()}
-                class="shrink-0"
                 testID="todo-add"
               />
-            </View>
-          </If>
-          {/* The page's views, as tabs (the flow only where the runtime knows which job uses which). */}
-          <TodoViewTabs
-            value="list"
-            flow={flow()}
-            mobile={props.mobile}
-            onChange={(view) => state.setTodoView(view)}
-            onPartLayout={props.onPartLayout}
-          />
+            </If>
+            {/* The page's views, as tabs (the flow only where the runtime knows which job uses which). */}
+            <TodoViewTabs
+              value="list"
+              flow={flow()}
+              mobile={props.mobile}
+              onChange={(view) => state.setTodoView(view)}
+              onPartLayout={props.onPartLayout}
+            />
+          </View>
         </View>
         <TodoViewRule
           center={() => todoViewSagCenter("list", flow(), !!props.mobile, headWidth(), gutterX())}

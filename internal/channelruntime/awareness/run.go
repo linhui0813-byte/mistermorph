@@ -29,6 +29,7 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/memories"
 	"github.com/quailyquaily/mistermorph/internal/outputfmt"
 	"github.com/quailyquaily/mistermorph/internal/pathroots"
+	"github.com/quailyquaily/mistermorph/internal/plugins"
 	"github.com/quailyquaily/mistermorph/internal/promptprofile"
 	"github.com/quailyquaily/mistermorph/internal/taskdomain"
 	"github.com/quailyquaily/mistermorph/internal/toolsutil"
@@ -217,7 +218,7 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 	}
 
 	// runCtx is the run's own context: a cron item's execution context, so stopping it ends the run.
-	runAwarenessTaskWithOpts := func(runCtx context.Context, behavior awarenessutil.Behavior, task string, meta map[string]any, taskRunID, llmProfile, workspaceDir string, bashEnv []cronstore.BashEnvRef, topicID, topicTitle string, cronManual bool, sourceData awarenessdomain.PokeInput, job *cronstore.Task, jobRun cronstore.DueTask) (string, error) {
+	runAwarenessTaskWithOpts := func(runCtx context.Context, behavior awarenessutil.Behavior, task string, meta map[string]any, taskRunID, llmProfile, coder, workspaceDir string, bashEnv []cronstore.BashEnvRef, topicID, topicTitle string, cronManual bool, sourceData awarenessdomain.PokeInput, job *cronstore.Task, jobRun cronstore.DueTask) (string, error) {
 		var contextScope topiccontext.Scope
 		if topicID != "" && opts.TopicContextScope != nil {
 			contextScope = opts.TopicContextScope(topicID)
@@ -233,6 +234,7 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 			Meta:                     meta,
 			TaskRunID:                taskRunID,
 			LLMProfile:               llmProfile,
+			Coder:                    coder,
 			WorkspaceDir:             workspaceDir,
 			BaseRegistry:             baseReg,
 			SharedGuard:              sharedGuard,
@@ -262,7 +264,7 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 		})
 	}
 	runTask := func(runCtx context.Context, behavior awarenessutil.Behavior, task string, meta map[string]any, taskRunID string) (string, error) {
-		return runAwarenessTaskWithOpts(runCtx, behavior, task, meta, taskRunID, "", "", nil, "", "", false, awarenessdomain.PokeInput{}, nil, cronstore.DueTask{})
+		return runAwarenessTaskWithOpts(runCtx, behavior, task, meta, taskRunID, "", "", "", nil, "", "", false, awarenessdomain.PokeInput{}, nil, cronstore.DueTask{})
 	}
 
 	runTaskAsync := func(behavior awarenessutil.Behavior, task string, taskEmpty bool, wakeSignal awarenessdomain.PokeInput) string {
@@ -407,6 +409,9 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 					if profile := strings.TrimSpace(task.LLMProfile); profile != "" {
 						extra["llm_profile"] = profile
 					}
+					if coder := strings.TrimSpace(task.Coder); coder != "" {
+						extra["coder"] = coder
+					}
 					if dir := strings.TrimSpace(task.WorkspaceDir); dir != "" {
 						extra["workspace_dir"] = dir
 					}
@@ -426,7 +431,7 @@ func runAwarenessLoop(ctx context.Context, d Dependencies, opts RunOptions) (run
 						extra["started_by_job_id"] = strings.TrimSpace(due.Cause.FromJobID)
 					}
 					meta := awarenessutil.BuildCronMeta("cron", strings.TrimSpace(task.ID), due.ScheduledAtUTC, cronstore.ScheduleForTask(task), strings.TrimSpace(task.TZ), strings.TrimSpace(task.ChatID), extra)
-					summary, err := runAwarenessTaskWithOpts(ctx, awarenessutil.BehaviorCron, strings.TrimSpace(task.Content), meta, taskRunID, task.LLMProfile, task.WorkspaceDir, task.BashEnv,
+					summary, err := runAwarenessTaskWithOpts(ctx, awarenessutil.BehaviorCron, strings.TrimSpace(task.Content), meta, taskRunID, task.LLMProfile, task.Coder, task.WorkspaceDir, task.BashEnv,
 						daemonruntime.CronTopicID(task.ID), cronTopicTitle(task), due.Manual, due.Input, &task, due)
 					if err != nil {
 						if errors.Is(context.Cause(ctx), cronstore.ErrRunStopped) {
@@ -472,6 +477,7 @@ type awarenessTaskOptions struct {
 	Meta       map[string]any
 	TaskRunID  string
 	LLMProfile string
+	Coder      string
 	// WorkspaceDir, when set, replaces the default workspace for this run.
 	WorkspaceDir             string
 	BaseRegistry             *tools.Registry
@@ -525,9 +531,13 @@ type TopicRun struct {
 	WorkspaceDir string
 	Provider     string
 	Model        string
+	Coder        string
 }
 
 func runAwarenessTask(ctx context.Context, d Dependencies, opts awarenessTaskOptions) (summary string, runErr error) {
+	if strings.TrimSpace(opts.Coder) != "" {
+		return runDirectCoderAwarenessTask(ctx, d, opts)
+	}
 	task := strings.TrimSpace(opts.Task)
 	if task == "" {
 		return "", fmt.Errorf("awareness task is empty")
@@ -844,6 +854,7 @@ func runAwarenessTask(ctx context.Context, d Dependencies, opts awarenessTaskOpt
 	taskruntime.AppendMemoriesPrompt(memoryStore, &promptSpec, audience.Owner(), true)
 	promptprofile.AppendAwarenessPromptPatch(&promptSpec)
 	promptprofile.AppendModelPromptPatches(&promptSpec, taskModel)
+	appendAwarenessPluginSkills(d, opts.Logger, &promptSpec)
 	engineToolsConfig := opts.EngineToolsConfig
 	engineToolsConfig.ToolTriggers = toolTriggers
 	engineToolsConfig.PathRoots = pathroots.New(
@@ -877,10 +888,8 @@ func runAwarenessTask(ctx context.Context, d Dependencies, opts awarenessTaskOpt
 	if progress != nil {
 		engineOptions = append(engineOptions, agent.WithPlanStepUpdate(progress.PlanStepUpdate))
 	}
-	if opts.ToolEnv != nil {
-		if env := opts.ToolEnv(opts.ContextScope); len(env) > 0 {
-			engineOptions = append(engineOptions, agent.WithToolEnv(env))
-		}
+	if env := awarenessToolEnv(d, opts); len(env) > 0 {
+		engineOptions = append(engineOptions, agent.WithToolEnv(env))
 	}
 	engine := agent.New(taskClient, reg, opts.Config, promptSpec, engineOptions...)
 	runOpts := agent.RunOptions{
@@ -1024,6 +1033,66 @@ func jobInputs(ctx context.Context, opts awarenessTaskOptions) []jobrefs.Use {
 		uses = append(uses, jobrefs.Use{JobID: id, RunRecordID: chainRecords[id]})
 	}
 	return uses
+}
+
+func appendAwarenessPluginSkills(d Dependencies, logger *slog.Logger, promptSpec *agent.PromptSpec) {
+	if promptSpec == nil {
+		return
+	}
+	stateDir := strings.TrimSpace(d.RuntimePaths.StateDir)
+	if stateDir == "" || strings.TrimSpace(d.RuntimePaths.PluginsDir) == "" {
+		return
+	}
+	pluginSkills, pluginBlock := plugins.For(stateDir).SkillsPrompt(logger)
+	if len(pluginSkills) == 0 {
+		return
+	}
+	existing := make(map[string]bool, len(promptSpec.Skills))
+	for _, sk := range promptSpec.Skills {
+		if key := strings.ToLower(strings.TrimSpace(sk.Name)); key != "" {
+			existing[key] = true
+		}
+	}
+	for _, skill := range pluginSkills {
+		key := strings.ToLower(strings.TrimSpace(skill.Name))
+		if key == "" || existing[key] {
+			continue
+		}
+		existing[key] = true
+		desc := strings.TrimSpace(skill.Description)
+		if desc == "" {
+			desc = "(not provided)"
+		}
+		promptSpec.Skills = append(promptSpec.Skills, agent.PromptSkill{
+			Name:        skill.Name,
+			FilePath:    skill.File,
+			Description: desc,
+		})
+	}
+	if pluginBlock != "" {
+		promptSpec.Blocks = append(promptSpec.Blocks, agent.PromptBlock{Content: pluginBlock})
+	}
+}
+
+func awarenessToolEnv(d Dependencies, opts awarenessTaskOptions) map[string]string {
+	var out map[string]string
+	if stateDir := strings.TrimSpace(d.RuntimePaths.StateDir); stateDir != "" && strings.TrimSpace(d.RuntimePaths.PluginsDir) != "" {
+		if env := plugins.For(stateDir).ToolEnv(opts.Logger, opts.ContextScope.ConversationKey); len(env) > 0 {
+			out = make(map[string]string, len(env))
+			for k, v := range env {
+				out[k] = v
+			}
+		}
+	}
+	if opts.ToolEnv != nil {
+		for k, v := range opts.ToolEnv(opts.ContextScope) {
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func closeAwarenessTaskClient(logger *slog.Logger, client llm.Client) {

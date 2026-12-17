@@ -13,7 +13,7 @@
 // (AgentSwitcher's `AgentList`, the sidebar switcher's rows). Escape, Android's Back or a press
 // outside closes either.
 import type { JSX, ViewRef } from "nsh";
-import { batch, cleanup, computed, createAnimatedValue, effect, keyboardFrame, keymap, LayoutAnimation, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, untracked, View, windowSize } from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, keyboardFrame, keymap, LayoutAnimation, PanResponder, reduceMotion, safeArea, Scroll, signal, untracked, View, windowSize } from "nsh";
 import { translate } from "../../lib/core/context.js";
 import {
   closeMobileMore,
@@ -41,7 +41,7 @@ import { bezier, easeProgress, MOTION_EASE, MOTION_EXIT_EASE, MOTION_SHEET_IN, M
 import defaultEndpointProfileImage from "../../assets/images/app_logo_current.svg";
 import { mobilePopupEntrance } from "../../lib/mobilePopup";
 import { CONTINUOUS } from "../corners";
-import { holdEscape, MENU_POPUP_STYLE, POPUP_RADIUS, POPUP_TITLE_HEIGHT, PopupTitle, type IconName } from "../ui";
+import { holdEscape, MENU_POPUP_STYLE, POPUP_RADIUS, POPUP_TITLE_HEIGHT, PopupTitle, trackOverlayLayer, type IconName } from "../ui";
 import { AgentProfileImage, AgentList } from "./AgentSwitcher";
 import { usePersonaSummary } from "./personaSummary";
 import { NavList } from "./Sidebar";
@@ -197,6 +197,7 @@ function SheetLayer(props: {
 }) {
   keymap.bind("escape", () => props.onClose());
   holdEscape(() => true);
+  trackOverlayLayer(() => true);
   // Android's Back closes the sheet before it leaves the page.
   onSystemBack(() => !props.closing, () => props.onClose());
   // The page's size (the layer covers it), the window's until the layer's first layout.
@@ -254,8 +255,7 @@ function SheetLayer(props: {
           maxWidth: frame().maxWidth,
           maxHeight: sheetMax(),
           borderRadius: POPUP_RADIUS,
-          // As the bar: no outer shadow on Android, where it would not follow the corners.
-          boxShadow: platform.os === "android" ? undefined : MENU_POPUP_STYLE.boxShadow,
+          boxShadow: MENU_POPUP_STYLE.boxShadow,
           transform: [
             {
               translateY: props.progress.interpolate({

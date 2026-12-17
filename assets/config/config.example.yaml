@@ -987,14 +987,16 @@ discord:
   # Protected by server.auth_token.
   serve_listen: ""
 
-# WeChat bot mode (`morph wechat`, Tencent iLink protocol, private chats only).
-# Run `morph wechat login` (or connect in Console) to scan the QR code; it fills these in.
-# Managed Intelligent Robot. Add "wecom" to console.managed_runtimes to subscribe.
+# WeCom Intelligent Robot (private paired Console channel).
+# Add "wecom" to console.managed_runtimes to connect.
 wecom:
-  bot_id: "" # placeholder: BOT_ID
-  bot_secret: "" # use the Console secret store or MISTER_MORPH_WECOM_BOT_SECRET
+  # Dedicated Intelligent Robot Bot ID (or MISTER_MORPH_WECOM_BOT_ID).
+  bot_id: ""
+  # Intelligent Robot Bot Secret; prefer the Console secret store or MISTER_MORPH_WECOM_BOT_SECRET.
+  bot_secret: ""
+  # Private text-only chat mode: confirm each request within 60s, no tools. Changing mode revokes pairing.
+  confirmed_chat: false
   freshness_verified: false # enable only after the authorized identity and replay pilot
-  confirmed_chat: false # private chat only; confirm every request within 60s, no tools. Changing mode revokes pairing.
   owner_workspace: "" # existing absolute folder separate from private state and cache; empty disables file and shell tools
   confirmed_owner: false # owner tasks: confirm exact request within 60s. Changing mode revokes pairing. Never grants command approval.
   # Undated private text, even from before pairing, can reach the model. It never proves a Mac send time.
@@ -1008,7 +1010,8 @@ wecom:
   heartbeat: false # opt in to text summaries from the existing Console heartbeat
   allowed_peers: [] # pilot only, entries have the form NAME=INSTANCE_ID
 
-
+# WeChat bot mode (`morph wechat`, Tencent iLink protocol, private chats only).
+# Run `morph wechat login` (or connect in Console) to scan the QR code; it fills these in.
 wechat:
   # Bot token from the QR login. Prefer env var: MISTER_MORPH_WECHAT_BOT_TOKEN
   bot_token: ""

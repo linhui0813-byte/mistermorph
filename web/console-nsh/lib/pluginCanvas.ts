@@ -1,6 +1,6 @@
 // The Console's side of a plugin's canvas (components/plugins/PluginCanvasView.tsx): the one page
 // the plugin's manifest claims (docs/plugins.md), shown in a sandboxed web view beside a chat or on
-// its own. The page is not trusted. It gets no session and reaches nothing but this module,
+// its own. The page is not trusted. It gets no session token and reaches nothing but this module,
 // through the web view's messages:
 //
 //   page → Console, as JSON through `window.nsh.postMessage`:
@@ -14,6 +14,7 @@
 //     {"type":"init","actions":[names],"state":…,"ui_state":…,"chat":true}
 //                                             ("chat" is false for a page open on its own, where
 //                                             an action that runs as a task is refused)
+//     {"type":"workspace","session":…,"workspace":…}   only with workspace access (also in init)
 //     {"type":"state","state":…}
 //     {"type":"sessions","sessions":{key:"running"|"waiting"}}
 //     {"type":"action","action":"<name>","ok":true,"task_id":…,"session":…}
@@ -30,12 +31,12 @@
 //   plugin=<plugin name>
 //   ```
 
-import { signal } from "nsh";
-
 export const CANVAS_MESSAGE_MAX = 64 * 1024;
 export const CANVAS_UI_STATE_MAX = 16 * 1024;
 export const CANVAS_WATCH_SESSIONS_MAX = 32;
 export const CANVAS_SESSION_MAX = 160;
+export const CANVAS_SPEAK_MAX = 600;
+export const CANVAS_CAPABILITY_VOICE = "voice";
 /** The host every canvas page's address is under: `.invalid` names no host, the page is the text it is given. */
 export const CANVAS_HOST = "plugin-canvas.invalid";
 
@@ -68,6 +69,11 @@ export interface CanvasState {
   problem: string;
 }
 
+interface CanvasContext {
+  session: string;
+  workspace: Record<string, unknown> | null;
+}
+
 export interface Canvas extends CanvasState {
   /** The plugin's name. */
   id: string;
@@ -75,10 +81,59 @@ export interface Canvas extends CanvasState {
   name: string;
   entry: string;
   html: string;
+  capabilities: string[];
   actions: CanvasAction[];
+  context?: CanvasContext;
 }
 
 export type CanvasSessionStatus = "running" | "waiting";
+
+export type CanvasVoiceState = "idle" | "recording" | "transcribing" | "thinking" | "speaking";
+
+export interface CanvasVoiceSnapshot {
+  available: boolean;
+  can_record: boolean;
+  can_speak: boolean;
+  state: CanvasVoiceState;
+}
+
+export interface CanvasVoiceEvent {
+  state: CanvasVoiceState;
+  level: number;
+  turn?: number;
+  user_text?: string;
+  agent_text?: string;
+  task_id?: string;
+  empty?: boolean;
+  can_record?: boolean;
+  can_speak?: boolean;
+}
+
+export type CanvasVoiceErrorCode =
+  | "capability_not_declared"
+  | "no_topic"
+  | "busy"
+  | "unsupported"
+  | "permission"
+  | "transcribe_failed"
+  | "send_failed"
+  | "speech_failed";
+
+export interface CanvasVoiceError {
+  code: CanvasVoiceErrorCode;
+  error?: string;
+}
+
+/** Optional host adapter that proxies button-driven voice turns for a `"voice"`-capable canvas. */
+export interface CanvasVoiceHost {
+  snapshot: () => CanvasVoiceSnapshot;
+  subscribe?: (onVoice: (event: CanvasVoiceEvent) => void, onError: (err: CanvasVoiceError) => void) => () => void;
+  start: () => void;
+  stop: (send: boolean) => void;
+  cancel: () => void;
+  speak: (text: string) => void;
+  shush: () => void;
+}
 
 /** Optional host adapter that maps opaque `MISTERMORPH_SESSION_ID` keys to live UI activity. */
 export interface CanvasSessionHost {
@@ -96,7 +151,12 @@ export type CanvasMessage =
   | { type: "watch"; sessions: string[] }
   | { type: "open_session"; session: string }
   | { type: "action"; action: string; args: Record<string, unknown> }
-  | { type: "refused"; action: string; code: "unknown_action" | "invalid_args" };
+  | { type: "refused"; action: string; code: "unknown_action" | "invalid_args" }
+  | { type: "voice_start" }
+  | { type: "voice_stop"; send: boolean }
+  | { type: "voice_cancel" }
+  | { type: "voice_speak"; text: string }
+  | { type: "voice_shush" };
 
 function text(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -110,18 +170,32 @@ export function normalizeCanvasState(data: any): CanvasState {
   return { state: data?.state ?? null, revision: text(data?.state_revision), problem: text(data?.state_problem) };
 }
 
+function canvasContext(data: any, topicId: string): CanvasContext {
+  const session = topicId ? `console:${topicId}` : "";
+  return { session, workspace: session && data?.session === session && isObject(data.workspace) ? data.workspace : null };
+}
+
 export function normalizeCanvas(data: any): Canvas {
   const actions: CanvasAction[] = [];
   for (const item of Array.isArray(data?.actions) ? data.actions : []) {
     const name = text(item?.name);
     if (name) actions.push({ name, confirm: item?.confirm !== false });
   }
+  const capabilities: string[] = [];
+  for (const item of Array.isArray(data?.capabilities) ? data.capabilities : []) {
+    const cap = text(item);
+    if (cap && !capabilities.includes(cap)) capabilities.push(cap);
+  }
   return {
     id: text(data?.id),
     name: text(data?.name) || text(data?.id),
     entry: text(data?.entry),
     html: typeof data?.html === "string" ? data.html : "",
+    capabilities,
     actions,
+    context: Array.isArray(data?.capabilities) && data.capabilities.includes("workspace")
+      ? { session: text(data.session), workspace: isObject(data.workspace) ? data.workspace : null }
+      : undefined,
     ...normalizeCanvasState(data),
   };
 }
@@ -172,6 +246,22 @@ export function readCanvasMessage(data: unknown, actions: CanvasAction[]): Canva
       const session = cleanSessionKey(message.session);
       return session ? { type: "open_session", session } : null;
     }
+    case "voice_start":
+      return { type: "voice_start" };
+    case "voice_stop": {
+      if (message.send !== undefined && typeof message.send !== "boolean") return null;
+      return { type: "voice_stop", send: message.send !== false };
+    }
+    case "voice_cancel":
+      return { type: "voice_cancel" };
+    case "voice_speak": {
+      if (typeof message.text !== "string") return null;
+      const line = message.text.trim();
+      if (!line || line.length > CANVAS_SPEAK_MAX) return null;
+      return { type: "voice_speak", text: line };
+    }
+    case "voice_shush":
+      return { type: "voice_shush" };
     default:
       return null;
   }
@@ -183,35 +273,68 @@ export interface CanvasSessionOptions {
    * Asks the agent to carry the action out; rejects with an Error whose message says why not.
    * `state` is there when the action ran at once (it has a command): the state it left.
    */
-  sendAction: (action: string, args: Record<string, unknown>) => Promise<{ taskId: string; session?: string; state?: CanvasState }>;
+  sendAction: (action: string, args: Record<string, unknown>, topicId: string) => Promise<{ taskId: string; startedTopic?: string; session?: string; state?: CanvasState }>;
   readState: () => Promise<CanvasState>;
+  topicId?: string;
+  readContext?: (topicId: string) => Promise<unknown>;
+  onTaskStarted?: (taskId: string, startedTopic?: string) => void;
   /** Asks the person; false leaves the action unsent. */
   confirm: (action: CanvasAction, args: Record<string, unknown>) => Promise<boolean>;
   /** What the page kept for itself on this device (`ui_state`). */
   uiState?: { read: () => unknown; write: (value: unknown) => void };
   /** Optional host adapter for watching and opening opaque conversation sessions. */
   sessions?: CanvasSessionHost;
+  /** Optional host adapter for proxying button-driven voice turns when `"voice"` is declared. */
+  voice?: CanvasVoiceHost;
   /** How often the state is read again while the page is open. */
   pollMs?: number;
   /** Whether the page is beside a chat (default true): its actions' tasks run there. */
   chat?: boolean;
 }
 
+let canvasSessionWatcher: ((session: CanvasSession) => void) | null = null;
+
+/** For tests: told of every canvas session as it opens (to speak as its page would). null stops it. */
+export function watchCanvasSessions(watcher: ((session: CanvasSession) => void) | null) {
+  canvasSessionWatcher = watcher;
+}
+
 /** One opening of a canvas, from its page's first message to its closing. */
 export function openCanvasSession(options: CanvasSessionOptions) {
   const { canvas } = options;
   const pollMs = options.pollMs ?? 3000;
+  const hasVoice = canvas.capabilities.includes(CANVAS_CAPABILITY_VOICE);
   let post: ((message: string) => void) | null = null;
   let closed = false;
   let busy = false;
   let revision = canvas.revision;
+  let state = canvas.state;
+  let topicId = options.topicId ?? "";
+  let context = canvas.context && canvasContext(canvas.context, topicId);
+  let generation = 0;
+  let pending = false;
+  let ready = false;
+  let needsInit = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let watchedSessions: string[] = [];
   let lastSessionsJSON = "";
+  let unsubscribeVoice: (() => void) | undefined;
 
   const send = (message: Record<string, unknown>) => {
     if (!closed) post?.(JSON.stringify(message));
   };
+
+  function routeVoice(run: (voice: CanvasVoiceHost) => void) {
+    if (!hasVoice) {
+      send({ type: "voice_error", code: "capability_not_declared" });
+      return;
+    }
+    if (options.chat === false || !options.voice) {
+      send({ type: "voice_error", code: "no_topic" });
+      return;
+    }
+    run(options.voice);
+  }
 
   function pushSessions(always: boolean) {
     if (closed || (!always && !watchedSessions.length)) return;
@@ -227,12 +350,68 @@ export function openCanvasSession(options: CanvasSessionOptions) {
   }
   const unsubscribeSessions = options.sessions?.subscribe?.(() => pushSessions(false));
 
+  function showState(next: CanvasState) {
+    revision = next.revision;
+    state = next.state;
+    send({ type: "state", state: next.state });
+  }
+
+  function init() {
+    needsInit = false;
+    ready = true;
+    send({
+      type: "init",
+      actions: canvas.actions.map((action) => action.name),
+      ...(canvas.capabilities.length ? { capabilities: canvas.capabilities } : {}),
+      state,
+      ui_state: options.uiState?.read() ?? null,
+      ...context,
+      chat: options.chat !== false,
+      ...(hasVoice
+        ? {
+            voice:
+              options.chat !== false && options.voice
+                ? options.voice.snapshot()
+                : { available: false, can_record: false, can_speak: false, state: "idle" },
+          }
+        : {}),
+    });
+    if (hasVoice && options.chat !== false && options.voice?.subscribe) {
+      unsubscribeVoice?.();
+      unsubscribeVoice = options.voice.subscribe(
+        (event) => send({ type: "voice", ...event }),
+        (err) => send({ type: "voice_error", ...err }),
+      );
+    }
+    poll();
+  }
+
+  // Invalidate confirmations and in-flight replies even on a round trip to the same topic.
+  async function changeContext(nextTopic: string) {
+    const seq = ++generation;
+    topicId = nextTopic;
+    if (!context || closed) return;
+    pending = true;
+    context = canvasContext(null, topicId);
+    let data: unknown = null;
+    try {
+      if (topicId) data = await options.readContext?.(topicId);
+    } catch {
+      // A failed lookup leaves this session with no workspace.
+    }
+    if (closed || seq !== generation) return;
+    pending = false;
+    context = canvasContext(data, topicId);
+    if (needsInit) init();
+    else if (ready) send({ type: "workspace", ...context });
+  }
+
   async function refresh(always: boolean) {
     try {
+      const seq = generation;
       const next = await options.readState();
-      if (closed || (!always && next.revision === revision)) return;
-      revision = next.revision;
-      send({ type: "state", state: next.state });
+      if (closed || seq !== generation || (!always && next.revision === revision)) return;
+      showState(next);
     } catch {
       // The state shown stays; the next read may reach the agent.
     }
@@ -252,12 +431,16 @@ export function openCanvasSession(options: CanvasSessionOptions) {
     const refuse = (code: string, error = "") => send({ type: "action", action: name, ok: false, code, ...(error ? { error } : {}) });
     const action = canvas.actions.find((item) => item.name === name);
     if (!action) return refuse("unknown_action");
-    if (busy) return refuse("busy");
+    if (busy || pending) return refuse("busy");
+    const seq = generation;
     busy = true;
     try {
-      if (action.confirm && !(await options.confirm(action, args))) return refuse("cancelled");
-      if (closed) return;
-      const started = await options.sendAction(name, args);
+      const allowed = !action.confirm || await options.confirm(action, args);
+      if (closed || seq !== generation) return;
+      if (!allowed) return refuse("cancelled");
+      const started = await options.sendAction(name, args, topicId);
+      if (closed || seq !== generation) return;
+      if (!started.state) options.onTaskStarted?.(started.taskId, started.startedTopic);
       send({
         type: "action",
         action: name,
@@ -267,19 +450,17 @@ export function openCanvasSession(options: CanvasSessionOptions) {
       });
       if (started.state) {
         // It ran already: this is what it left.
-        if (started.state.revision !== revision) {
-          revision = started.state.revision;
-          send({ type: "state", state: started.state.state });
-        }
+        if (started.state.revision !== revision) showState(started.state);
       }
     } catch (error) {
-      refuse("failed", (error as Error)?.message || "");
+      if (seq === generation) refuse("failed", (error as Error)?.message || "");
     } finally {
       busy = false;
     }
   }
 
-  return {
+  const session = {
+    changeContext,
     /** The web view is there: `post` sends one message to its page. */
     attach(next: (message: string) => void) {
       post = next;
@@ -291,16 +472,8 @@ export function openCanvasSession(options: CanvasSessionOptions) {
       if (!message) return;
       switch (message.type) {
         case "ready":
-          send({
-            type: "init",
-            actions: canvas.actions.map((action) => action.name),
-            state: canvas.state,
-            ui_state: options.uiState?.read() ?? null,
-            chat: options.chat !== false,
-          });
-          // The plugin's hooks, and its actions' tasks, write the state when they get there: it
-          // is read again for as long as the page is open.
-          poll();
+          if (pending) needsInit = true;
+          else init();
           return;
         case "refresh":
           void refresh(true);
@@ -321,6 +494,22 @@ export function openCanvasSession(options: CanvasSessionOptions) {
           return;
         case "action":
           void act(message.action, message.args);
+          return;
+        case "voice_start":
+          routeVoice((voice) => voice.start());
+          return;
+        case "voice_stop":
+          routeVoice((voice) => voice.stop(message.send));
+          return;
+        case "voice_cancel":
+          routeVoice((voice) => voice.cancel());
+          return;
+        case "voice_speak":
+          routeVoice((voice) => voice.speak(message.text));
+          return;
+        case "voice_shush":
+          routeVoice((voice) => voice.shush());
+          return;
       }
     },
     notifySessions() {
@@ -331,10 +520,18 @@ export function openCanvasSession(options: CanvasSessionOptions) {
       post = null;
       watchedSessions = [];
       unsubscribeSessions?.();
+      unsubscribeVoice?.();
+      unsubscribeVoice = undefined;
+      if (hasVoice && options.voice) {
+        options.voice.cancel();
+        options.voice.shush();
+      }
       if (timer) clearTimeout(timer);
       timer = null;
     },
   };
+  canvasSessionWatcher?.(session);
+  return session;
 }
 
 export type CanvasSession = ReturnType<typeof openCanvasSession>;
@@ -399,14 +596,6 @@ export function pluginReferences(source: string) {
   }
   return out;
 }
-
-/* ---------- from another page to the chat ---------- */
-
-/**
- * What the chat page does when it next shows a conversation of `endpointRef`: opens the canvas of
- * `plugin` (the Plugins page's "Open in chat").
- */
-export const canvasIntent = signal<{ endpointRef: string; plugin: string } | null>(null);
 
 /* ---------- the message of an action's task ---------- */
 

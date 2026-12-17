@@ -3,6 +3,7 @@ package wecom
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/quailyquaily/mistermorph/internal/cron"
@@ -28,7 +29,7 @@ func (r *Runtime) SetJobOptions(options JobOptions) {
 }
 
 func (r *Runtime) SelectJob(ctx context.Context, id, expectedTarget string) error {
-	if r.ConfirmedOwner() || r.jobs.Store == nil || r.proactiveLimit() == 0 || id == "" {
+	if r.ConfirmedOwner() || r.ConfirmedChat() || r.jobs.Store == nil || r.proactiveLimit() == 0 || id == "" {
 		return errScope
 	}
 	var target string
@@ -47,7 +48,7 @@ func (r *Runtime) SelectJob(ctx context.Context, id, expectedTarget string) erro
 }
 
 func (r *Runtime) RunJob(ctx context.Context, due cron.DueTask) error {
-	if r.ConfirmedOwner() || r.jobs.Store == nil || r.jobs.Answer == nil || r.proactiveLimit() == 0 ||
+	if r.ConfirmedOwner() || r.ConfirmedChat() || r.jobs.Store == nil || r.jobs.Answer == nil || r.proactiveLimit() == 0 ||
 		(due.Cause.Kind != cron.CauseSchedule && due.Cause.Kind != "" && due.Cause.Kind != cron.CauseManual) {
 		return errScope
 	}
@@ -177,6 +178,16 @@ func (r *Runtime) retireJob(ctx context.Context, occurrence string) error {
 		if err := r.jobs.Store.ConsumeWeComTrigger(ctx, run.Job, run.Target, run.Revision, run.Trigger); err != nil {
 			return err
 		}
+		// A changed one-shot is left untouched. Retire its obsolete result, too.
+		err := r.jobs.Store.WithWeComTarget(ctx, run.Job, run.Target, run.Revision, func(string, *cron.Task) error { return nil })
+		if errors.Is(err, cron.ErrWeComTarget) {
+			if d, ok := state.Deliveries[run.ID]; ok {
+				d.State, d.Content, d.Wire, d.Parts = "expired", "", "", nil
+				state.Deliveries[run.ID] = d
+			}
+		} else if err != nil {
+			return err
+		}
 		run.Retired = true
 		state.Jobs[occurrence] = run
 		return nil
@@ -214,38 +225,140 @@ func (r *Runtime) recoverJobs(ctx context.Context, now time.Time) {
 
 func (r *Runtime) writeDelivery(ctx context.Context, id, generation string, now time.Time, retry *resend, write func(frame) error) error {
 	var run jobRun
+
 	var isJob bool
+	var permanentInvalid bool
+	var unretiredOnce bool
 	err := r.store.view(ctx, func(state *installationState) error {
-		d := state.Deliveries[id]
+
+		d, ok := state.Deliveries[id]
+		if !ok {
+			return errScope
+		}
 		if d.Purpose == "heartbeat" && !r.config.Heartbeat {
+			permanentInvalid = true
 			return errScope
 		}
 		if key := d.Job; key != "" {
 			isJob = true
 			run = state.Jobs[key]
-			if run.ID != id || run.State != "completed" || (run.Trigger.ID != "" && !run.Retired) || r.jobs.Store == nil {
+			if run.ID != id || run.State != "completed" || r.jobs.Store == nil {
+				permanentInvalid = true
+				return errScope
+			}
+			if run.Trigger.ID != "" && !run.Retired {
+				unretiredOnce = true
 				return errScope
 			}
 		}
 		return nil
 	})
 	if err != nil {
+		if permanentInvalid {
+			r.store.terminateDelivery(ctx, id, false)
+		} else if unretiredOnce && retry == nil {
+			r.store.backoffDelivery(ctx, id, now, time.Second)
+		}
 		return err
 	}
-	if !isJob {
-		return r.store.writeDelivery(ctx, id, generation, now, r.proactiveLimit(), retry, write)
-	}
-	// Avoid spending a manual confirmation against a known stale revision.
-	if retry != nil {
-		if err := r.jobs.Store.WithWeComTarget(ctx, run.Job, run.Target, run.Revision, func(string, *cron.Task) error { return nil }); err != nil {
+	if isJob {
+		// The store rotates the revision on edits, reselection, deletion and ID reuse.
+		// Check it before spending any resend grant and again under the SQLite
+		// write lock at the wire boundary, after the outbox attempt is durable.
+		err := r.jobs.Store.WithWeComTarget(ctx, run.Job, run.Target, run.Revision, func(string, *cron.Task) error { return nil })
+		if errors.Is(err, cron.ErrWeComTarget) {
+			r.store.terminateDelivery(ctx, id, false)
+			return errScope
+		}
+		if err != nil {
+			if retry == nil {
+				r.store.backoffDelivery(ctx, id, now, 2*time.Second)
+			}
+			return errTransientDelivery
+		}
+		wrappedWrite := write
+		write = func(f frame) error {
+			started := false
+			err := r.jobs.Store.WithWeComTarget(ctx, run.Job, run.Target, run.Revision, func(_ string, _ *cron.Task) error {
+				started = true
+				return wrappedWrite(f)
+			})
+			if !started {
+				if errors.Is(err, cron.ErrWeComTarget) {
+					return errJobStale
+				}
+				return errNotWritten
+			}
 			return err
 		}
 	}
-	// Acquire locks in the same order as explicit target selection. The
-	// outbox attempt is already durable when this gate starts the wire write.
-	return r.store.writeDelivery(ctx, id, generation, now, r.proactiveLimit(), retry, func(f frame) error {
-		return r.jobs.Store.WithWeComTarget(ctx, run.Job, run.Target, run.Revision, func(_ string, _ *cron.Task) error {
-			return write(f)
-		})
-	})
+	err = r.store.writeDelivery(ctx, id, generation, now, r.proactiveLimit(), retry, write)
+	if errors.Is(err, errJobStale) {
+		r.store.terminateDelivery(ctx, id, false)
+		return errScope
+	}
+	if err != nil && retry == nil {
+		r.handleDeliveryWriteError(ctx, id, generation, now, err)
+	}
+	return err
+}
+
+var (
+	errJobStale          = fmt.Errorf("WeCom reminder definition changed: %w", errNotWritten)
+	errTransientDelivery = errors.New("WeCom delivery temporarily unavailable")
+)
+
+func (r *Runtime) handleDeliveryWriteError(ctx context.Context, id, generation string, now time.Time, writeErr error) {
+	if errors.Is(writeErr, errNotWritten) || errors.Is(writeErr, errState) {
+		return
+	}
+	if errors.Is(writeErr, errFrame) {
+		r.store.terminateDelivery(ctx, id, true)
+		return
+	}
+	if !errors.Is(writeErr, errScope) {
+		return
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), ackBudget)
+	defer cancel()
+	_ = r.store.update(cleanup, func(state *installationState) error {
+		d, ok := state.Deliveries[id]
+		if !ok || d.State != "pending" {
+			return errNoChange
+		}
+		permanent := !state.authorized(d.Scope) || !now.Before(d.Expires)
+		if !permanent && len(d.Parts) == 0 {
+			if d.Generation != generation || (!d.SendBy.IsZero() && !now.Before(d.SendBy)) {
+				permanent = true
+			} else {
+				for _, other := range state.Deliveries {
+					for _, previous := range other.Attempts {
+						if previous.Generation == generation && previous.Request == d.Request {
+							permanent = true
+							break
+						}
+					}
+					if permanent {
+						break
+					}
+				}
+			}
+		}
+		if permanent {
+			d.State = "expired"
+			d.Content, d.Wire, d.Parts = "", "", nil
+			state.Deliveries[id] = d
+			return nil
+		}
+		if now.Before(d.NextAttempt) {
+			return errNoChange
+		}
+		d.TransientFailures++
+		delays := [...]time.Duration{2 * time.Second, 10 * time.Second, time.Minute}
+		idx := min(d.TransientFailures-1, len(delays)-1)
+		delay := delays[idx]
+		d.NextAttempt = now.Add(delay)
+		state.Deliveries[id] = d
+		return nil
+	}, nil)
 }

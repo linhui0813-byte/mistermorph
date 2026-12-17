@@ -101,7 +101,7 @@ func (r *consoleLocalRuntime) enqueueWeComOwner(origin *weComOrigin, gen *consol
 	}
 	trigger := daemonruntime.TaskTrigger{Source: weComTaskSource, Event: "direct_owner_message", Ref: "wecom/private"}
 	timeout := min(time.Hour, consoleDefaultTimeoutFromReader(gen.reader))
-	job, _, _, err := r.acceptTaskWithOptions(gen, text, "", "", timeout, id, title, "", nil, trigger, consoleAdmissionOptions{beforeCommit: check})
+	job, _, _, err := r.acceptTaskWithOptions(gen, text, "", "", timeout, id, title, "", nil, trigger, acceptTaskOptions{beforeCommit: check})
 	if err != nil {
 		return zero, err
 	}

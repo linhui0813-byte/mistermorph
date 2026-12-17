@@ -313,7 +313,7 @@ func TestHandsFreeMacTimeFence(t *testing.T) {
 			r.tick(ctx, "session", func(frame) error { return nil })
 			if tc == "undated" {
 				state := loadState(t, r.store)
-				if state.Receipts[messageReceipt(state.Key, msg)].Year() != 9999 {
+				if state.DirectReceipts[messageReceipt(state.Key, msg)].IsZero() {
 					t.Fatal("missing durable receipt")
 				}
 				if err := r.initialize(ctx); err != nil {

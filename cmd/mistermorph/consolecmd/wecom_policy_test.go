@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -116,5 +117,268 @@ func TestWeComConsoleRequiresLiveAuthentication(t *testing.T) {
 			t.Fatalf("bridge without %s", k)
 		}
 		v.Set(k, old)
+	}
+}
+
+func TestWeComFileReloadRevokesBeforeOtherRuntimePrepareFails(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		initialConfig  wecom.Config
+		updatedYAML    string
+		wantDisabled   bool
+		wantPending    bool
+		wantKeepActive bool
+	}{
+		{
+			name:          "remove wecom while another runtime fails prepare",
+			initialConfig: wecom.Config{Enabled: true, Bot: "", Secret: "", Heartbeat: true},
+			updatedYAML:   "console:\n  managed_runtimes: [unsupported_channel]\n  password: fixture\nwecom:\n  heartbeat: true\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "rotate secret while another runtime fails prepare",
+			initialConfig: wecom.Config{Enabled: true, Bot: "", Secret: ""},
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nwecom:\n  bot_secret: rotated-secret\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "switch standard to chat-only while another runtime fails prepare",
+			initialConfig: wecom.Config{Enabled: true, Bot: "", Secret: ""},
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nwecom:\n  confirmed_chat: true\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "switch confirmed_owner to chat-only while another runtime fails prepare",
+			initialConfig: wecom.Config{Enabled: true, ConfirmedOwner: true, Bot: "", Secret: ""},
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nwecom:\n  confirmed_owner: true\n  confirmed_chat: true\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "disable heartbeat while another runtime fails prepare",
+			initialConfig: wecom.Config{Enabled: true, Heartbeat: true, Bot: "", Secret: ""},
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nwecom:\n  heartbeat: false\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:           "unchanged wecom when another runtime fails prepare",
+			initialConfig:  wecom.Config{Enabled: true, Bot: "", Secret: ""},
+			updatedYAML:    "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\n",
+			wantDisabled:   false,
+			wantPending:    false,
+			wantKeepActive: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			path := consoleUserYAMLConfig(t, tc.updatedYAML)
+			ch := wecom.NewRuntime(t.TempDir(), tc.initialConfig, nil)
+			if err := ch.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			vBefore, err := ch.View(ctx)
+			if err != nil || vBefore.Connection == "disabled" {
+				t.Fatalf("expected active initial runtime, got status=%s err=%v", vBefore.Connection, err)
+			}
+			srv := &server{
+				cfg:     serveConfig{configPath: path, password: "fixture"},
+				managed: &managedRuntimeSupervisor{wecom: ch},
+			}
+			if err := srv.reloadRuntimeConfig(); err == nil {
+				t.Fatal("expected reloadRuntimeConfig to fail on unsupported_channel")
+			}
+			vAfter, err := ch.View(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (vAfter.Connection == "disabled") != tc.wantDisabled || srv.wecomPolicyPending != tc.wantPending {
+				t.Fatalf("after failed reload: status=%s pending=%v, want disabled=%v pending=%v",
+					vAfter.Connection, srv.wecomPolicyPending, tc.wantDisabled, tc.wantPending)
+			}
+		})
+	}
+}
+
+func TestWeComConfigLoadFailureDisablesAllModes(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		initialConfig      wecom.Config
+		yamlForNonexistent func(missingWorkspace string) string
+		wantOwnerSuspended bool
+	}{
+		{
+			name:          "standard mode with wecom removed and nonexistent workspace",
+			initialConfig: wecom.Config{Enabled: true},
+			yamlForNonexistent: func(missing string) string {
+				return "console:\n  managed_runtimes: []\n  password: fixture\nworkspace_dir: " + missing + "\n"
+			},
+		},
+		{
+			name:          "standard mode with invalid yaml",
+			initialConfig: wecom.Config{Enabled: true},
+			yamlForNonexistent: func(string) string {
+				return "console: [\n"
+			},
+		},
+		{
+			name:          "confirmed_chat mode with nonexistent workspace",
+			initialConfig: wecom.Config{Enabled: true, ConfirmedChat: true},
+			yamlForNonexistent: func(missing string) string {
+				return "console:\n  managed_runtimes: []\n  password: fixture\nworkspace_dir: " + missing + "\n"
+			},
+		},
+		{
+			name:          "confirmed_owner mode with nonexistent workspace",
+			initialConfig: wecom.Config{Enabled: true, ConfirmedOwner: true},
+			yamlForNonexistent: func(missing string) string {
+				return "console:\n  managed_runtimes: []\n  password: fixture\nworkspace_dir: " + missing + "\n"
+			},
+			wantOwnerSuspended: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			missingWorkspace := filepath.Join(t.TempDir(), "does-not-exist")
+			path := consoleUserYAMLConfig(t, tc.yamlForNonexistent(missingWorkspace))
+			ch := wecom.NewRuntime(t.TempDir(), tc.initialConfig, nil)
+			if err := ch.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			vBefore, err := ch.View(ctx)
+			if err != nil || vBefore.Connection == "disabled" {
+				t.Fatalf("expected active initial runtime, got status=%s err=%v", vBefore.Connection, err)
+			}
+			srv := &server{
+				cfg:     serveConfig{configPath: path, password: "fixture"},
+				managed: &managedRuntimeSupervisor{wecom: ch},
+			}
+			if err := srv.reloadRuntimeConfig(); err == nil {
+				t.Fatal("expected reloadRuntimeConfig to fail")
+			}
+			vAfter, err := ch.View(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if vAfter.Connection != "disabled" || !srv.wecomPolicyPending {
+				t.Fatalf("after config load failure: status=%s pending=%v, want disabled and pending=true",
+					vAfter.Connection, srv.wecomPolicyPending)
+			}
+			if ch.OwnerSuspended() != tc.wantOwnerSuspended {
+				t.Fatalf("OwnerSuspended()=%v, want %v", ch.OwnerSuspended(), tc.wantOwnerSuspended)
+			}
+			srv.reloadManagedRuntimesForLogin()
+			if srv.managed.pendingPrepared != nil {
+				t.Fatal("login reload restarted stale config while wecomPolicyPending was set")
+			}
+		})
+	}
+}
+
+func TestWeComFileReloadRevokesWorkspaceAndReadFilePolicyChanges(t *testing.T) {
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+	for _, tc := range []struct {
+		name          string
+		initialConfig wecom.Config
+		initialYAML   string
+		updatedYAML   string
+		wantDisabled  bool
+		wantPending   bool
+	}{
+		{
+			name:          "standard mode default workspace cleared",
+			initialConfig: wecom.Config{Enabled: true},
+			initialYAML:   "console:\n  managed_runtimes: [wecom]\n  password: fixture\nworkspace_dir: " + wsA + "\n",
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "standard mode workspace changed",
+			initialConfig: wecom.Config{Enabled: true},
+			initialYAML:   "console:\n  managed_runtimes: [wecom]\n  password: fixture\nworkspace_dir: " + wsA + "\n",
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nworkspace_dir: " + wsB + "\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "standard mode read_file deny_paths narrowed",
+			initialConfig: wecom.Config{Enabled: true},
+			initialYAML:   "console:\n  managed_runtimes: [wecom]\n  password: fixture\nworkspace_dir: " + wsA + "\n",
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nworkspace_dir: " + wsA + "\ntools:\n  read_file:\n    deny_paths: [config.yaml, .env]\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "standard mode read_file max_bytes narrowed",
+			initialConfig: wecom.Config{Enabled: true},
+			initialYAML:   "console:\n  managed_runtimes: [wecom]\n  password: fixture\nworkspace_dir: " + wsA + "\n",
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nworkspace_dir: " + wsA + "\ntools:\n  read_file:\n    max_bytes: 1024\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "standard mode bash deny_paths narrowed",
+			initialConfig: wecom.Config{Enabled: true},
+			initialYAML:   "console:\n  managed_runtimes: [wecom]\n  password: fixture\nworkspace_dir: " + wsA + "\n",
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nworkspace_dir: " + wsA + "\ntools:\n  bash:\n    deny_paths: [/etc/shadow]\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "confirmed_owner mode read_file deny_paths narrowed",
+			initialConfig: wecom.Config{Enabled: true, ConfirmedOwner: true},
+			initialYAML:   "console:\n  managed_runtimes: [wecom]\n  password: fixture\nwecom:\n  confirmed_owner: true\n",
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nwecom:\n  confirmed_owner: true\ntools:\n  read_file:\n    deny_paths: [config.yaml, secrets]\n",
+			wantDisabled:  true,
+			wantPending:   true,
+		},
+		{
+			name:          "standard mode workspace and read_file unchanged",
+			initialConfig: wecom.Config{Enabled: true},
+			initialYAML:   "console:\n  managed_runtimes: [wecom]\n  password: fixture\nworkspace_dir: " + wsA + "\n",
+			updatedYAML:   "console:\n  managed_runtimes: [wecom, unsupported_channel]\n  password: fixture\nworkspace_dir: " + wsA + "\n",
+			wantDisabled:  false,
+			wantPending:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			path := consoleUserYAMLConfig(t, tc.initialYAML)
+			oldReader, err := loadConsoleRuntimeConfig(path, nil)
+			if err != nil {
+				t.Fatalf("load initial config: %v", err)
+			}
+			ch := wecom.NewRuntime(t.TempDir(), tc.initialConfig, nil)
+			if err := ch.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			vBefore, err := ch.View(ctx)
+			if err != nil || vBefore.Connection == "disabled" {
+				t.Fatalf("expected active initial runtime, got status=%s err=%v", vBefore.Connection, err)
+			}
+			if err := os.WriteFile(path, []byte(tc.updatedYAML), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			srv := &server{
+				cfg:     serveConfig{configPath: path, password: "fixture"},
+				managed: &managedRuntimeSupervisor{wecom: ch, configReader: oldReader},
+			}
+			if err := srv.reloadRuntimeConfig(); err == nil {
+				t.Fatal("expected reloadRuntimeConfig to fail on unsupported_channel")
+			}
+			vAfter, err := ch.View(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (vAfter.Connection == "disabled") != tc.wantDisabled || srv.wecomPolicyPending != tc.wantPending {
+				t.Fatalf("after failed reload: status=%s pending=%v, want disabled=%v pending=%v",
+					vAfter.Connection, srv.wecomPolicyPending, tc.wantDisabled, tc.wantPending)
+			}
+		})
 	}
 }

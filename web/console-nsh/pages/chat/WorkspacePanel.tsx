@@ -8,7 +8,7 @@
 // actions as 32pt squares.
 import { effect, Image, List, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { Sheet } from "nsh/base";
-import { Button, DropdownMenu, holdEscape, Icon, type IconName, Kicker, type MenuEntry, Tip, TipButton, Toggle } from "../../components/ui";
+import { BAR_ICON_SIZE, Button, CIRCLE_BUTTON_ON_FILL, CircleButton, DropdownMenu, holdEscape, Icon, type IconName, Kicker, type MenuEntry, OverlayLayerProvider, Tip, TipButton, Toggle, trackOverlayLayer } from "../../components/ui";
 import { WEB_SAFE_CARD_CORNERS } from "../../components/corners";
 import { PluginCanvasView } from "../../components/plugins/PluginCanvasView";
 import { TOPIC_ACTIVITY_PENDING, TOPIC_ACTIVITY_RUNNING, TOPIC_ACTIVITY_WAITING } from "../../lib/core/topic-activity.js";
@@ -19,8 +19,11 @@ import type { PartLayoutListener } from "../../components/shared/partProbe";
 import { CHROME_BAR_HEIGHT } from "../../components/frame/metrics";
 import { TopicTagsEditor } from "../../components/chat/TopicTagsEditor";
 import { WorkspacePathLine } from "../../components/chat/WorkspacePathLine";
+import { LogoMark } from "../../components/shared/LogoMark";
 import { t } from "../../components/chat/i18n";
+import { coderMeta } from "../../lib/coderTopics";
 import { formatBytes } from "../../lib/core/context.js";
+import { copyText } from "../../lib/platform";
 import { workspaceTreeIcon } from "../../lib/core/workspace-icons.js";
 import { rightSheetPopupStyle } from "../../lib/shell";
 import type { ChatController } from "./chatController";
@@ -114,8 +117,8 @@ function TopicTab(props: { c: ChatController }) {
   const c = props.c;
   return (
     <View class="gap-2 px-4 pb-4 pt-3" testID="chat-topic-panel">
-      <If when={c.topicDeleteError() || c.topicRegenerateError()}>
-        <ErrorNote text={c.topicDeleteError() || c.topicRegenerateError()} />
+      <If when={c.topicDeleteError() || c.topicRegenerateError() || c.topicCoderError?.()}>
+        <ErrorNote text={c.topicDeleteError() || c.topicRegenerateError() || c.topicCoderError?.() || ""} />
       </If>
       <View class="min-h-8 flex-row items-center gap-2">
         <Text class="flex-1 text-(--text-15) font-semibold leading-(--leading-22) text-foreground line-clamp-2" role="header" testID="chat-topic-panel-title">
@@ -189,6 +192,67 @@ function TopicTab(props: { c: ChatController }) {
             </If>
           </PropertyRow>
         </If>
+        <If when={c.selectedTopicCoder?.()}>
+          {(coder) => (
+            <>
+              <PropertyRow label={t("chat_topic_coder_label")} testID="chat-topic-coder">
+                <View class="min-h-5 flex-row items-center gap-1.5">
+                  <LogoMark src={coderMeta(coder().backend)?.logo} shape="circle" size={18} testID="chat-topic-coder-logo" />
+                  <Text class="text-sm text-(--text-sm) leading-(--leading-20) text-foreground" testID="chat-topic-coder-name">
+                    {coderMeta(coder().backend)?.title || coder().backend}
+                  </Text>
+                </View>
+              </PropertyRow>
+              <PropertyRow label={t("chat_topic_coder_session_label")} title={coder().sessionID || undefined} testID="chat-topic-coder-session">
+                <View class="min-h-5 flex-row items-center gap-1">
+                  <If
+                    when={Boolean(coder().sessionID)}
+                    else={
+                      <Text class="text-xs text-(--text-xs) leading-(--leading-20) text-muted-foreground" testID="chat-topic-coder-session-empty">
+                        {t("chat_topic_coder_session_none")}
+                      </Text>
+                    }
+                  >
+                    <Text
+                      class="min-w-0 flex-1 font-mono text-xs text-(--text-xs) leading-(--leading-20) text-foreground line-clamp-1"
+                      testID="chat-topic-coder-session-id"
+                    >
+                      {coder().sessionID}
+                    </Text>
+                    <Button
+                      variant="plain"
+                      size="xxs"
+                      iconOnly
+                      icon="PhCopy"
+                      title={t("action_copy")}
+                      onPress={() => void copyText(coder().sessionID)}
+                      testID="chat-topic-coder-session-copy"
+                    />
+                  </If>
+                  <Button
+                    variant="plain"
+                    size="xxs"
+                    iconOnly
+                    icon="PhArrowClockwise"
+                    title={t("chat_topic_coder_reset_action")}
+                    loading={c.topicCoderSaving()}
+                    disabled={c.topicCoderSaving() || c.composerRunning() || !coder().sessionID}
+                    onPress={() => void c.resetSelectedTopicCoderSession()}
+                    testID="chat-topic-coder-reset"
+                  />
+                </View>
+              </PropertyRow>
+              <PropertyRow label={t("chat_topic_coder_bypass_label")} testID="chat-topic-coder-bypass-row">
+                <Toggle
+                  checked={coder().bypassApprovals}
+                  disabled={c.topicCoderSaving() || c.composerRunning()}
+                  onChange={(next) => void c.setSelectedTopicCoderBypass(next)}
+                  testID="chat-topic-coder-bypass"
+                />
+              </PropertyRow>
+            </>
+          )}
+        </If>
         <ContextMeter c={c} />
         <Each of={c.topicPropertyRows()} key={(row) => row.key}>
           {(row) => (
@@ -227,7 +291,7 @@ function WorkspaceTab(props: { c: ChatController }) {
             <View class="min-h-8 justify-center">
               <Text class="text-(--text-15) font-semibold leading-(--leading-22) text-foreground">{t("chat_workspace_empty_title")}</Text>
             </View>
-            <If when={!c.selectedTopicIsCron()}>
+            <If when={!c.selectedTopicIsCron() && !c.selectedTopicCoder()}>
               <Button
                 variant="outlined"
                 size="xs"
@@ -259,7 +323,7 @@ function WorkspaceTab(props: { c: ChatController }) {
                 <Text class="text-xs text-(--text-xs) leading-(--leading-18) text-muted-foreground">{c.workspaceHintText()}</Text>
               </If>
             </View>
-            <If when={!c.selectedTopicIsCron()}>
+            <If when={!c.selectedTopicIsCron() && !c.selectedTopicCoder()}>
               <View class="-mr-2 flex-row items-center">
                 <Button
                   variant="plain"
@@ -487,8 +551,9 @@ export function WorkspacePanelTabs(props: {
  * the same 448pt, so output and reasoning get the whole screen; the close in its head and Back
  * take it away (there is no scrim beside it on a phone to press).
  */
-export function WorkspaceSheet(props: { open: boolean; onClose: () => void; children?: any }) {
+export function WorkspaceSheet(props: { open: boolean; onClose: () => void; wide?: boolean; children?: any }) {
   holdEscape(() => props.open);
+  const overlayId = trackOverlayLayer(() => props.open);
   return (
     <Sheet
       open={props.open}
@@ -499,10 +564,10 @@ export function WorkspaceSheet(props: { open: boolean; onClose: () => void; chil
         if (!open) props.onClose();
       }}
       backdropClass="bg-scrim"
-      popupClass="h-full w-[88%] max-w-md border-l border-line bg-card"
+      popupClass={props.wide ? "h-full w-full bg-card" : "h-full w-[88%] max-w-md border-l border-line bg-card"}
       popupStyle={rightSheetPopupStyle()}
     >
-      {props.children}
+      <OverlayLayerProvider layerId={overlayId}>{props.children}</OverlayLayerProvider>
     </Sheet>
   );
 }
@@ -583,7 +648,26 @@ export function CanvasPanel(props: { c: ChatController; trailing?: any; phone?: 
         value={c.canvas.plugin()}
         onChange={(id) => c.canvas.choose(id)}
         phone={props.phone}
-        trailing={props.trailing}
+        trailing={
+          <View class="flex-row items-center" style={props.phone ? undefined : { height: HEAD_TAB_SIZE }}>
+            <If when={!props.phone}>
+              <View class="pr-1.5">
+                <CircleButton
+                  size="md"
+                  icon={c.canvasMaximized() ? "PhSidebarSimple" : "PhCornersOut"}
+                  iconSize={BAR_ICON_SIZE}
+                  iconColor={c.canvasMaximized() ? "blue" : "subtle"}
+                  selected={c.canvasMaximized()}
+                  class={`selected:${CIRCLE_BUTTON_ON_FILL}`}
+                  title={t(c.canvasMaximized() ? "chat_canvas_restore" : "chat_canvas_maximize")}
+                  onPress={() => c.toggleCanvasMaximized()}
+                  testID="chat-canvas-maximize"
+                />
+              </View>
+            </If>
+            {untracked(() => props.trailing)}
+          </View>
+        }
         title={c.canvas.title()}
         name="chat-canvas-tab"
         menu={(id) => [{ id: "unload", label: t("chat_canvas_unload"), icon: "PhX", onSelect: () => c.canvas.unload(id) }]}
@@ -593,11 +677,14 @@ export function CanvasPanel(props: { c: ChatController; trailing?: any; phone?: 
         endpointRef={c.submitEndpointRef()}
         plugin={c.canvas.plugin()}
         topicId={c.workspaceTopicID()}
-        onTaskStarted={() => {
-          c.showCanvasTask();
+        inChat
+        onTaskStarted={(_taskId, startedTopic) => {
+          c.showCanvasTask(startedTopic);
           void refreshTopicActivity();
         }}
         sessions={sessions}
+        voice={c.canvasVoice}
+        workspaceRevision={c.workspaceRevision()}
         class={`m-3 flex-1 overflow-hidden ${WEB_SAFE_CARD_CORNERS} border border-line-soft`}
       />
     </View>

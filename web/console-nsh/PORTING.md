@@ -461,9 +461,10 @@ Headless tests prove behaviour, not the look.
 
 ### Android (nsh 0.4.0)
 
-- A pressable view that clips (`overflow-hidden`) and casts an outer shadow never gets its presses:
-  the runtime moves its children into an inner box that takes them. `Button` drops its shadow on
-  Android; do not combine the two on anything pressable.
+- (Up to nsh 0.4.0; fixed in nsh 0.6.0 via `Box.java`'s `contentWrapper` touch short-circuit.) A
+  pressable view that clipped (`overflow-hidden`) and cast an outer shadow used to lose its presses
+  when the runtime moved its children into an inner box. `Button` and solid controls now keep their
+  shadows on Android too.
 - Android gives a touch that no view takes to the views behind it: the dialog's scrim heard presses on
   the panel's padding. The scrim ignores presses inside the panel's frame.
 - Neither the surface nor a dialog shrinks when the software keyboard opens. The app's root adds
@@ -732,10 +733,12 @@ Headless tests prove behaviour, not the look.
   `solidStateStyles` (components/solidLook.ts). Remember that `computed(fn)` evaluates `fn()`
   synchronously when constructed: declare every signal or memo it reads above it to avoid TDZ errors.
   Also note that nsh runs app JS inside `<iframe hidden>` (`display: none`), whose
-  `contentWindow.requestAnimationFrame` never fires (`0 Hz`) in Gecko/Firefox—use leading + trailing
-  `setTimeout` (~32 ms) rather than `requestAnimationFrame` when coalescing live data streams
-  (pages/chat/chatController.ts). See `docs/console/web-performance.md` for opcode profiling and
-  Canvas / streaming guidelines.
+  `contentWindow.requestAnimationFrame` never fires (`0 Hz`) in Gecko/Firefox. `lib/pageFrame.ts`
+  (loaded at startup in `App.tsx`) forwards the hidden frame's `requestAnimationFrame` and
+  `cancelAnimationFrame` to the visible parent page (`pageWindow`), with a 16 ms timer fallback
+  while the tab is hidden; for coalescing live WebSocket data streams, keep using leading + trailing
+  `setTimeout` (~32 ms, `pages/chat/chatController.ts`). See `docs/console/web-performance.md` for
+  opcode profiling and Canvas / streaming guidelines.
 
 ## The QR scanner (the phone app's server address)
 

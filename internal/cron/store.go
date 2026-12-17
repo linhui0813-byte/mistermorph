@@ -164,7 +164,7 @@ type rowsQueryer interface {
 
 func readTasks(ctx context.Context, q rowsQueryer) ([]Task, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id, title, enabled, at, cron, tz, content, chat_id, mention, llm_profile,
-		workspace_dir, bash_env, last_run_at, last_run_status, triggers, uses, join_mode FROM jobs ORDER BY position, id`)
+		coder, workspace_dir, bash_env, last_run_at, last_run_status, triggers, uses, join_mode FROM jobs ORDER BY position, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func readTasks(ctx context.Context, q rowsQueryer) ([]Task, error) {
 		var bashEnv, triggers, uses string
 		var lastRun sql.NullString
 		if err := rows.Scan(&task.ID, &task.Title, &enabled, &task.At, &task.Cron, &task.TZ, &task.Content, &task.ChatID,
-			&task.Mention, &task.LLMProfile, &task.WorkspaceDir, &bashEnv, &lastRun, &task.LastRunStatus,
+			&task.Mention, &task.LLMProfile, &task.Coder, &task.WorkspaceDir, &bashEnv, &lastRun, &task.LastRunStatus,
 			&triggers, &uses, &task.Join); err != nil {
 			return nil, err
 		}
@@ -432,6 +432,7 @@ func (s *Store) AddOnce(task Task) (AddResult, error) {
 // withAddExtras gives out, the task an add keeps, what asked may carry beyond its schedule: its
 // uses and join, and triggers that are put after the schedule's own.
 func withAddExtras(asked, out Task) Task {
+	out.Coder = strings.ToLower(strings.TrimSpace(asked.Coder))
 	out.Uses = normalizeUses(asked.Uses)
 	out.Join = strings.ToLower(strings.TrimSpace(asked.Join))
 	if len(asked.Triggers) > 0 {
@@ -598,9 +599,27 @@ var ErrTaskChanged = errors.New("the matched TODO task changed; nothing was dele
 // sameTaskDefinition reports whether a and b are the same task as clients wrote it. The last run,
 // which the scheduler records on its own, does not count.
 func sameTaskDefinition(a, b Task) bool {
-	a.LastRunAt, a.LastRunStatus = "", ""
-	b.LastRunAt, b.LastRunStatus = "", ""
-	return reflect.DeepEqual(a, b)
+	normalize := func(t Task) Task {
+		t.LastRunAt, t.LastRunStatus = "", ""
+		t.LLMProfile = strings.TrimSpace(t.LLMProfile)
+		t.Coder = strings.ToLower(strings.TrimSpace(t.Coder))
+		enabled := TaskEnabled(t)
+		t.Enabled = &enabled
+		triggers := TriggersForTask(t)
+		if len(triggers) == 0 {
+			t.Triggers = nil
+		} else {
+			t.Triggers = triggers
+		}
+		if len(t.BashEnv) == 0 {
+			t.BashEnv = nil
+		}
+		if len(t.Uses) == 0 {
+			t.Uses = nil
+		}
+		return t
+	}
+	return reflect.DeepEqual(normalize(a), normalize(b))
 }
 
 func (s *Store) DeleteByID(id string) (DeleteResult, error) {
@@ -686,6 +705,63 @@ func (s *Store) consumeOnceTrigger(ctx context.Context, id, triggerID string, ve
 		deleted = false
 	}
 	return deleted, err
+}
+
+// ConsumeOnceTriggerIfMatching retires the one-time ("at") trigger only when the stored job still
+// matches expected (ignoring last_run_at and last_run_status) and still carries the exact
+// expectedTrigger. When the job was deleted, edited, or rescheduled, nothing is changed and
+// matched is false. When the trigger is removed from a job that keeps other triggers or
+// dependents, after holds the updated job definition.
+func (s *Store) ConsumeOnceTriggerIfMatching(ctx context.Context, expected Task, expectedTrigger Trigger) (deleted bool, matched bool, after *Task, err error) {
+	id := strings.TrimSpace(expected.ID)
+	triggerID := strings.TrimSpace(expectedTrigger.ID)
+	if id == "" || triggerID == "" {
+		return false, false, nil, nil
+	}
+	err = s.mutate(ctx, func(ctx context.Context, tx *sql.Tx, tasks []Task) error {
+		idx := -1
+		for i, task := range tasks {
+			if strings.TrimSpace(task.ID) == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil
+		}
+		if !sameTaskDefinition(tasks[idx], expected) {
+			return nil
+		}
+		trigger, ok := FindTrigger(tasks[idx], triggerID)
+		if !ok || trigger != expectedTrigger || trigger.Kind != TriggerSchedule || strings.TrimSpace(trigger.At) == "" {
+			return nil
+		}
+		matched = true
+		if len(tasks[idx].Triggers) == 1 && len(dependentsOf(tasks, id)) == 0 {
+			deleted = true
+			tasks = append(tasks[:idx], tasks[idx+1:]...)
+		} else {
+			kept := make([]Trigger, 0, len(tasks[idx].Triggers))
+			for _, other := range tasks[idx].Triggers {
+				if other.ID != triggerID {
+					kept = append(kept, other)
+				}
+			}
+			tasks[idx].Triggers = kept
+		}
+		if err := writeTasks(ctx, tx, File{Version: Version, Tasks: tasks}); err != nil {
+			return err
+		}
+		if !deleted {
+			updated := tasks[idx]
+			after = &updated
+		}
+		return nil
+	})
+	if err != nil {
+		return false, false, nil, err
+	}
+	return deleted, matched, after, nil
 }
 
 func (s *Store) FindByID(id string) (Task, bool, error) {

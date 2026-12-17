@@ -136,7 +136,7 @@ type Runtime struct {
 	dial         func(context.Context) (socket, error)
 }
 
-func NewRuntime(root string, config Config, answer func(context.Context, Request) (string, error)) *Runtime {
+func effectiveConfig(config Config) Config {
 	// The restrictive mode always wins, even if a legacy pilot flag is set.
 	if config.ConfirmedChat {
 		config.ConfirmedOwner = false
@@ -158,12 +158,48 @@ func NewRuntime(root string, config Config, answer func(context.Context, Request
 	if config.ConfirmedChat || config.ConfirmedOwner {
 		config.FreshnessVerified = false
 	}
+	return config
+}
+
+func NewRuntime(root string, config Config, answer func(context.Context, Request) (string, error)) *Runtime {
+	config = effectiveConfig(config)
 	return &Runtime{store: newStore(root), config: config, status: disabled, active: make(map[string]context.CancelFunc), answer: answer, manual: make(chan resendRequest), reconnect: make(chan struct{}, 1)}
 }
 
+func (r *Runtime) Enabled() bool       { return r.config.Enabled }
 func (r *Runtime) ConfirmedChat() bool { return r.config.ConfirmedChat }
 
-func (r *Runtime) canPair() bool { return r.config.FreshnessVerified || r.liveOnly() }
+// RevocationFor compares this runtime's effective configuration against a
+// candidate reload configuration and reports whether the old runtime must be
+// disabled (and optionally unpaired) or owner-suspended before other runtimes
+// are prepared.
+func (r *Runtime) RevocationFor(next Config) (disable, unpair, suspendOwner bool) {
+	next = effectiveConfig(next)
+	r.mu.Lock()
+	cur := r.config
+	r.mu.Unlock()
+	if cur.Bot != next.Bot || cur.Secret != next.Secret ||
+		cur.ConfirmedChat != next.ConfirmedChat || cur.ConfirmedOwner != next.ConfirmedOwner ||
+		cur.HandsFree != next.HandsFree || cur.HandsFreeMac != next.HandsFreeMac ||
+		cur.HandsFreeShareID != next.HandsFreeShareID || cur.WebShortcuts != next.WebShortcuts {
+		return true, true, false
+	}
+	if cur.Enabled && !next.Enabled {
+		return true, false, false
+	}
+	if cur.Heartbeat && !next.Heartbeat || cur.FreshnessVerified && !next.FreshnessVerified ||
+		cur.ProactiveLimit > next.ProactiveLimit || cur.MemoryAvailable && !next.MemoryAvailable {
+		return true, false, false
+	}
+	if cur.ConfirmedOwner && next.OwnerSuspended {
+		return false, false, true
+	}
+	return false, false, false
+}
+
+func (r *Runtime) canPair() bool {
+	return r.config.Enabled && !r.OwnerSuspended() && (r.config.FreshnessVerified || r.liveOnly())
+}
 
 func (r *Runtime) initialize(ctx context.Context) error {
 	var saved *consoleConsent
@@ -332,15 +368,40 @@ func (r *Runtime) reportConnection(status connectionStatus) {
 		r.consoleNonce = "" // never reuse a browser decision or task across connections
 		r.dialog = dialog{}
 		r.generation, r.pairing, r.chat, r.quickReply = "", nil, nil, nil
-		if r.liveOnly() {
-			for _, cancel := range r.active {
-				cancel()
-			}
+		for _, cancel := range r.active {
+			cancel()
 		}
 		if r.ConfirmedOwner() {
 			r.interruptOwner()
+		} else if !r.ConfirmedChat() {
+			r.interruptDisconnectedTasks()
 		}
 	}
+}
+
+// Called with r.mu held. Revokes execution authority of unfinished tasks from
+// the disconnected connection while leaving completed delayed deliveries intact.
+func (r *Runtime) interruptDisconnectedTasks() {
+	ctx, stop := context.WithTimeout(context.Background(), ackBudget)
+	defer stop()
+	_ = r.store.update(ctx, func(s *installationState) error {
+		changed := false
+		for id, t := range s.Tasks {
+			switch t.State {
+			case "pending", "running", "approval_wait", "approval_ready":
+				delete(s.Approvals, t.Approval)
+				delete(s.Deliveries, id+":approval")
+				delete(s.Deliveries, id+":status")
+				t.State, t.Text = "interrupted", ""
+				s.Tasks[id] = t
+				changed = true
+			}
+		}
+		if !changed {
+			return errNoChange
+		}
+		return nil
+	}, nil)
 }
 
 func (r *Runtime) receive(ctx context.Context, generation string, incoming callback) {
@@ -404,8 +465,17 @@ func (r *Runtime) tick(ctx context.Context, generation string, write func(frame)
 	if err := r.store.view(ctx, func(state *installationState) error {
 		deliveries = pendingDeliveries(state, generation, now, r.proactiveLimit() > 0)
 		return nil
-	}); err == nil && len(deliveries) > 0 {
-		_ = r.writeDelivery(ctx, deliveries[0], generation, now, nil, write)
+	}); err == nil {
+		for _, id := range deliveries {
+			err := r.writeDelivery(ctx, id, generation, now, nil, write)
+			if err == nil || errors.Is(err, errState) {
+				break
+			}
+			if errors.Is(err, errScope) || errors.Is(err, errFrame) || errors.Is(err, errNotWritten) || errors.Is(err, errTransientDelivery) {
+				continue
+			}
+			break
+		}
 	}
 }
 
@@ -425,15 +495,18 @@ func (r *Runtime) work(ctx context.Context) {
 	if err := r.store.maintain(ctx, generation, now, r.proactiveLimit() > 0); err != nil {
 		return
 	}
-	// Chat and shortcut tasks start only on the live callback, never
-	// via the background queue (including during restart or reconnect).
-	if r.ConfirmedChat() || r.HandsFree() {
+	// Chat tasks start only on the live callback, never via the background queue.
+	// Never start or resume tasks while disconnected or blocked.
+	if r.ConfirmedChat() || r.HandsFree() || r.blocked || r.status != connected || generation == "" {
 		return
 	}
 	var pendingTask task
 	var request Request
 	err := r.store.view(ctx, func(state *installationState) error {
 		for _, t := range state.Tasks {
+			if t.Generation != generation {
+				continue
+			}
 			if r.ConfirmedOwner() && !r.canResumeOwner(state, t, now) {
 				continue
 			}
@@ -456,7 +529,7 @@ func (r *Runtime) work(ctx context.Context) {
 	if pendingTask.ID == "" || len(r.active) > 0 {
 		return
 	}
-	_ = r.store.startTask(ctx, pendingTask.ID, now, func(t task) error {
+	_ = r.store.startTaskForGeneration(ctx, pendingTask.ID, generation, now, func(t task) error {
 		r.launch(ctx, request, t.Created.Add(time.Hour))
 		return nil
 	})
@@ -493,9 +566,9 @@ func (r *Runtime) runTask(ctx context.Context, id string, request Request, cance
 	if err == nil && r.ConfirmedChat() {
 		err = r.CheckChat(ctx, request)
 	}
-	if err == nil && r.ConfirmedOwner() {
+	if err == nil && !r.ConfirmedChat() {
 		err = r.checkOwnerRun(ctx, request, nil)
-		if err == nil && r.OwnerSuspended() {
+		if err == nil && r.ConfirmedOwner() && r.OwnerSuspended() {
 			err = errScope
 		}
 	}
@@ -775,26 +848,30 @@ func (r *Runtime) StartAction(ctx context.Context, request Request, start func()
 }
 
 func (r *Runtime) checkOwnerRun(ctx context.Context, request Request, start func() error) error {
-	if r.ConfirmedOwner() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-	} else if !r.config.FreshnessVerified {
+	if !r.ConfirmedOwner() && !r.config.FreshnessVerified {
 		return errScope
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.checkRunning(ctx, request, start)
 }
 
 func (r *Runtime) checkRunning(ctx context.Context, request Request, start func() error) error {
 	return r.store.access(ctx, func(state *installationState) error {
 		t, ok := state.Tasks[request.ID]
-		if r.ConfirmedOwner() && (r.active[request.ID] == nil || r.blocked || r.status != connected || r.generation == "" || t.Generation != r.generation ||
-			!r.ownerRequest(state, t, request)) {
+		if r.blocked || r.status != connected || r.generation == "" || !ok || t.Generation != r.generation {
 			return errScope
 		}
-		if r.ConfirmedChat() && (r.status != connected || r.blocked || r.generation == "" || t.Generation != r.generation || !time.Now().Before(t.Created.Add(ackBudget))) {
+		if r.ConfirmedOwner() && (r.active[request.ID] == nil || !r.ownerRequest(state, t, request)) {
 			return errScope
 		}
-		if !ok || t.State != "running" || !state.authorized(t.Scope) ||
+		if !r.ConfirmedChat() && r.active[request.ID] == nil {
+			return errScope
+		}
+		if r.ConfirmedChat() && !time.Now().Before(t.Created.Add(ackBudget)) {
+			return errScope
+		}
+		if t.State != "running" || !state.authorized(t.Scope) ||
 			state.conversation(t) != request.Conversation || !time.Now().Before(t.Created.Add(time.Hour)) {
 			return errScope
 		}
@@ -827,6 +904,8 @@ func (r *Runtime) Disable(ctx context.Context, unpair bool) error {
 	if err := r.store.setEnabled(ctx, false, unpair); err != nil {
 		if r.ConfirmedOwner() {
 			r.suspendOwnerLocked()
+		} else {
+			r.stopLocked()
 		}
 		return err
 	}

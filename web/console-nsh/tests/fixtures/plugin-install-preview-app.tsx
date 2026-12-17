@@ -14,6 +14,7 @@ const PREVIEW = {
   version: "1.136.1",
   description: "Artideck skills for coding agents, plus the artifacts workbench they design in.",
   source: { url: "https://github.com/Innei/artideck.git", commit: COMMIT },
+  capabilities: ["workspace"],
   skills: [{ name: "adeck:artifacts" }, { name: "adeck:route" }],
   hooks: [
     { event: "SessionStart", matcher: "startup", command: '"${MORPH_PLUGIN_ROOT}/hooks/run-hook.cmd" session-start' },
@@ -23,9 +24,11 @@ const PREVIEW = {
   skipped: ["monitors"],
 };
 
-const CASES: Record<string, { preview: Record<string, unknown> | null; commit?: string }> = {
+const CASES: Record<string, { preview: Record<string, unknown> | null; commit?: string; replace?: boolean }> = {
   ready: { preview: PREVIEW },
+  replace: { preview: { ...PREVIEW, installed: true, installed_source: "https://github.com/Innei/artideck.git", installed_version: "1.135.0" }, replace: true },
   installed: { preview: { ...PREVIEW, installed: true } },
+  builtin: { preview: { ...PREVIEW, installed: true, builtin: true }, replace: true },
   mismatch: { preview: PREVIEW, commit: "0000" },
   expired: { preview: null },
 };
@@ -42,7 +45,13 @@ function item(name: string): HistoryItem {
       approvalRequestID: `ap-${name}`,
       status: "pending",
       toolName: "plugin_install",
-      toolParams: { preview_id: "pp_1", name: "adeck", source: PREVIEW.source.url, commit: raw.commit ?? COMMIT },
+      toolParams: {
+        preview_id: "pp_1",
+        name: "adeck",
+        source: PREVIEW.source.url,
+        commit: raw.commit ?? COMMIT,
+        ...(raw.replace ? { replace: true } : {}),
+      },
       pluginPreview: raw.preview,
     },
   } as HistoryItem;

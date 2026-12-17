@@ -54,6 +54,7 @@ type installationState struct {
 	Credential               string
 	Turns                    []Turn
 	Receipts                 map[string]time.Time
+	DirectReceipts           map[string]time.Time `json:"DirectReceipts,omitempty"`
 	Tasks                    map[string]task
 	Deliveries               map[string]delivery
 	Asks                     map[string]peerAsk
@@ -231,19 +232,60 @@ func (state *installationState) ownerScope(c callback) (authorization, error) {
 
 func messageReceipt(key string, c callback) string { return fingerprint(key, c.Bot+"\x00"+c.MessageID) }
 
-// Keep the original bot-scoped receipt namespace across restarts, re-pairing
-// and policy changes. The caller commits the receipt with the resulting work.
-func (state *installationState) reserveMessage(c callback, now time.Time) error {
+func (state *installationState) pruneReceipts(now time.Time) {
 	for id, expiry := range state.Receipts {
+		if expiry.Year() >= 9999 {
+			if state.DirectReceipts == nil {
+				state.DirectReceipts = make(map[string]time.Time)
+			}
+			state.DirectReceipts[id] = expiry
+			delete(state.Receipts, id)
+			continue
+		}
 		if !now.Before(expiry) {
 			delete(state.Receipts, id)
 		}
 	}
-	receipt := messageReceipt(state.Key, c)
+}
+
+func (state *installationState) hasReceipt(receipt string) bool {
 	if _, exists := state.Receipts[receipt]; exists {
+		return true
+	}
+	if _, exists := state.DirectReceipts[receipt]; exists {
+		return true
+	}
+	return false
+}
+
+// Keep the original bot-scoped receipt namespace across restarts, re-pairing
+// and policy changes. The caller commits the receipt with the resulting work.
+func (state *installationState) reserveMessage(c callback, now time.Time) error {
+	state.pruneReceipts(now)
+	receipt := messageReceipt(state.Key, c)
+	if state.hasReceipt(receipt) {
 		return errNoChange
 	}
 	state.Receipts[receipt] = now.Add(7 * 24 * time.Hour)
+	return nil
+}
+
+// Permanent direct-Console dedup records stay in their own store and quota so
+// they never exhaust confirmed-mode short-lived receipts, and persist across
+// restarts, re-pairing, and policy changes.
+func (state *installationState) reserveDirectMessage(c callback, now time.Time) error {
+	state.pruneReceipts(now)
+	receipt := messageReceipt(state.Key, c)
+	if state.hasReceipt(receipt) {
+		return errNoChange
+	}
+	if state.DirectReceipts == nil {
+		state.DirectReceipts = make(map[string]time.Time)
+	}
+	if len(state.DirectReceipts) >= maxDirectReceipts {
+		return errScope
+	}
+	state.DirectReceipts[receipt] = now.UTC()
 	return nil
 }
 
@@ -322,10 +364,15 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 // startTask records the action boundary before handing off to an executor.
 // An interrupted running task can never return to pending.
 func (s *store) startTask(ctx context.Context, id string, now time.Time, start func(task) error) error {
+	return s.startTaskForGeneration(ctx, id, "", now, start)
+}
+
+func (s *store) startTaskForGeneration(ctx context.Context, id, generation string, now time.Time, start func(task) error) error {
 	var claimed task
 	return s.update(ctx, func(state *installationState) error {
 		t, ok := state.Tasks[id]
-		if !ok || (t.State != "pending" && t.State != "approval_ready") || !state.authorized(t.Scope) || !now.Before(t.Created.Add(time.Hour)) {
+		if !ok || (t.State != "pending" && t.State != "approval_ready") || !state.authorized(t.Scope) ||
+			(generation != "" && t.Generation != generation) || !now.Before(t.Created.Add(time.Hour)) {
 			return errScope
 		}
 		claimed = t

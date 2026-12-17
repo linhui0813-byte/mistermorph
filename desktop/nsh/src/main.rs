@@ -4,6 +4,7 @@
 
 mod attention;
 mod backend;
+mod canvas_window;
 mod config;
 mod desktop_log;
 mod files;
@@ -152,6 +153,7 @@ fn main() -> ExitCode {
     gpui_platform::application().run(move |cx| {
         let quitting = desktop.clone();
         cx.on_app_quit(move |_| {
+            quitting.canvas.close_all();
             quitting.voice.shutdown();
             quitting.speaker.shutdown();
             quitting.supervisor.stop();
@@ -218,6 +220,7 @@ fn main() -> ExitCode {
         cx.activate(true);
     });
     // Quitting stopped them already; this covers a run that ended another way.
+    stopper.canvas.close_all();
     stopper.voice.shutdown();
     stopper.speaker.shutdown();
     stopper.supervisor.stop();

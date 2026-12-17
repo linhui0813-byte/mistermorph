@@ -81,7 +81,7 @@ func (r *consoleLocalRuntime) replaceTaskWithGeneration(ctx context.Context, gen
 		Event:  "chat_edit",
 		Ref:    "web/console",
 	})
-	job, resp, removed, err := r.acceptTaskWithOptions(
+	job, resp, removed, err := r.acceptTaskReplacing(
 		generation,
 		task,
 		strings.TrimSpace(req.Model),
@@ -92,7 +92,7 @@ func (r *consoleLocalRuntime) replaceTaskWithGeneration(ctx context.Context, gen
 		"",
 		target.FileReferences,
 		trigger,
-		consoleAdmissionOptions{replaceTaskID: targetID},
+		targetID,
 	)
 	if err != nil {
 		return daemonruntime.ReplaceTaskResponse{}, err
@@ -100,6 +100,15 @@ func (r *consoleLocalRuntime) replaceTaskWithGeneration(ctx context.Context, gen
 	// The coder sessions remember the dropped turns; the replacement starts them afresh.
 	if bundle := generation.bundle; bundle != nil && bundle.taskRuntime != nil {
 		bundle.taskRuntime.CoderSessions.Reset(job.ConversationKey)
+	}
+	if coder := r.topicCoderOf(topicID); coder != nil {
+		r.coderSessions.Reset(directCoderTopicScope(topicID))
+		if coder.SessionID != "" {
+			_, _ = r.store.UpdateTopicCoder(topicID, func(c *daemonruntime.TopicCoder) error {
+				c.SessionID = ""
+				return nil
+			})
+		}
 	}
 	resp, ownershipTransferred, err := r.publishAcceptedTask(ctx, job, resp)
 	if ownershipTransferred {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -492,5 +493,199 @@ func TestConsolePolicyPause(t *testing.T) {
 				t.Fatal("revoked grant came back")
 			}
 		})
+	}
+}
+
+func TestConsoleDirectReceiptsSeparatedFromConfirmedQuota(t *testing.T) {
+	ctx := context.Background()
+	r := consoleFixture(t)
+	directRuns := 0
+	r.config.Console.Run = func(ctx context.Context, ch *Runtime, q Request) (string, error) {
+		if err := ch.StartConsole(ctx, q, func(string) error { return nil }); err != nil {
+			return "", err
+		}
+		if err := ch.CheckConsole(ctx, q, false); err != nil {
+			return "", err
+		}
+		directRuns++
+		return "ok", nil
+	}
+
+	// Admit one real direct message so we can verify replay protection later.
+	firstDirect := chatMessage(t, "direct-first", "first direct question")
+	r.receive(ctx, "session", firstDirect)
+	r.workers.Wait()
+	if directRuns != 1 {
+		t.Fatalf("expected first direct message to run, got %d", directRuns)
+	}
+
+	r.tick(ctx, "session", func(frame) error { return nil })
+
+	// Cross the confirmed-mode cap (maxChatReceipts = 8192) with permanent direct receipts
+	// (including one legacy year-9999 entry in state.Receipts to verify migration).
+	if err := r.store.update(ctx, func(s *installationState) error {
+		if s.DirectReceipts == nil {
+			s.DirectReceipts = make(map[string]time.Time, maxChatReceipts+10)
+		}
+		now := time.Now().UTC()
+		for i := 0; i < maxChatReceipts; i++ {
+			s.DirectReceipts["direct-"+strconv.Itoa(i)] = now
+		}
+		s.Receipts[messageReceipt(s.Key, chatMessage(t, "legacy-9999", "old"))] = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) After crossing 8192 direct receipts, direct mode still accepts new messages and
+	// still rejects replays of both new-style and migrated legacy receipts.
+	r.receive(ctx, "session", firstDirect)
+	r.receive(ctx, "session", chatMessage(t, "legacy-9999", "old"))
+	r.workers.Wait()
+	if directRuns != 1 {
+		t.Fatalf("replayed direct receipt ran: directRuns=%d", directRuns)
+	}
+	r.receive(ctx, "session", chatMessage(t, "direct-after-8192", "after confirmed cap"))
+	r.workers.Wait()
+	if directRuns != 2 {
+		t.Fatalf("direct message after crossing 8192 cap was rejected: directRuns=%d", directRuns)
+	}
+	state := loadState(t, r.store)
+	if len(state.Receipts) != 0 || len(state.DirectReceipts) <= maxChatReceipts {
+		t.Fatalf("direct receipts were not separated from short-lived quota: receipts=%d direct=%d", len(state.Receipts), len(state.DirectReceipts))
+	}
+
+	r.tick(ctx, "session", func(frame) error { return nil })
+
+	// 2) Fill DirectReceipts all the way to maxDirectReceipts.
+	if err := r.store.update(ctx, func(s *installationState) error {
+		now := time.Now().UTC()
+		for len(s.DirectReceipts) < maxDirectReceipts {
+			s.DirectReceipts["fill-"+strconv.Itoa(len(s.DirectReceipts))] = now
+		}
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Direct mode fails closed at its own cap rather than evicting receipts.
+	r.receive(ctx, "session", chatMessage(t, "direct-over-cap", "over direct cap"))
+	r.workers.Wait()
+	if directRuns != 2 {
+		t.Fatalf("direct mode evicted or bypassed its own cap: directRuns=%d", directRuns)
+	}
+
+	// Confirmed mode uses a short-lived quota. Verify its admission on the
+	// same persisted store, not via an implicit switch to hands-free mode.
+	if err := r.store.update(ctx, func(s *installationState) error {
+		if err := s.reserveMessage(firstDirect, time.Now()); !errors.Is(err, errNoChange) {
+			t.Fatalf("accepted direct replay: %v", err)
+		}
+		return s.reserveMessage(chatMessage(t, "confirmed-new", "fresh confirmed question"), time.Now())
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4) Unpairing clears re-pair-scoped state (Binding, Epoch) while keeping
+	// permanent DirectReceipts intact for replay protection.
+	epochBefore := loadState(t, r.store).Epoch
+	if err := r.Control(ctx, "unpair", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterUnpair := loadState(t, r.store)
+	if afterUnpair.Binding != nil || afterUnpair.Epoch == epochBefore {
+		t.Fatal("unpair did not clear pairing-scoped state")
+	}
+	if len(afterUnpair.DirectReceipts) != maxDirectReceipts {
+		t.Fatalf("unpair unexpectedly cleared DirectReceipts: got %d want %d", len(afterUnpair.DirectReceipts), maxDirectReceipts)
+	}
+}
+
+func TestConsoleDirectReplayBlockedAcrossUnpairAndRePair(t *testing.T) {
+	ctx := context.Background()
+	r := consoleFixture(t)
+	directRuns := 0
+	r.config.Console.Run = func(ctx context.Context, ch *Runtime, q Request) (string, error) {
+		if err := ch.StartConsole(ctx, q, func(string) error { return nil }); err != nil {
+			return "", err
+		}
+		if err := ch.CheckConsole(ctx, q, false); err != nil {
+			return "", err
+		}
+		directRuns++
+		return "ok", nil
+	}
+
+	// Process an undated direct message.
+	msg := chatMessage(t, "direct-replay-repair", "run owner task")
+	r.receive(ctx, "session", msg)
+	r.workers.Wait()
+	if directRuns != 1 {
+		t.Fatalf("expected initial direct message to run, got %d", directRuns)
+	}
+	before := loadState(t, r.store)
+	receipt := messageReceipt(before.Key, msg)
+	if before.DirectReceipts[receipt].IsZero() {
+		t.Fatal("expected direct receipt to be persisted")
+	}
+
+	// Unpair clears Binding and rotates Epoch, but preserves DirectReceipts.
+	if err := r.Control(ctx, "unpair", ""); err != nil {
+		t.Fatal(err)
+	}
+	unpaired := loadState(t, r.store)
+	if unpaired.Binding != nil || unpaired.Epoch == before.Epoch {
+		t.Fatal("unpair did not clear Binding and rotate Epoch")
+	}
+	if unpaired.DirectReceipts[receipt].IsZero() {
+		t.Fatal("unpair cleared permanent direct receipt")
+	}
+
+	// Re-pair the same owner and re-enable Direct Console.
+	code, err := r.BeginPairing(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.receive(ctx, "session", chatMessage(t, "pair-again", "/pair "+code))
+	v, err := r.View(ctx)
+	if err != nil || v.Candidate == nil {
+		t.Fatalf("missing re-pair candidate: err=%v view=%+v", err, v)
+	}
+	if err := r.ConfirmAccess(ctx, *v.Candidate, true, true); err != nil {
+		t.Fatal(err)
+	}
+	enableMemory(t, r)
+	if err := r.SetConsole(ctx, consoleAccessForTest(t, r, false), true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Replaying the same undated message must NOT launch the task a second time.
+	r.receive(ctx, "session", msg)
+	r.workers.Wait()
+	if directRuns != 1 {
+		t.Fatalf("replayed direct message executed again after re-pair: directRuns=%d", directRuns)
+	}
+
+	// A new undated direct message still runs normally after re-pairing.
+	r.receive(ctx, "session", chatMessage(t, "direct-fresh-after-repair", "fresh task"))
+	r.workers.Wait()
+	if directRuns != 2 {
+		t.Fatalf("fresh direct message did not run after re-pair: directRuns=%d", directRuns)
+	}
+
+	// Disabling with unpair=true and rotating credentials also retain DirectReceipts.
+	if err := r.Disable(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if loadState(t, r.store).DirectReceipts[receipt].IsZero() {
+		t.Fatal("Disable(unpair=true) cleared permanent direct receipt")
+	}
+	rotated := NewRuntime(filepath.Dir(r.store.path), Config{
+		Enabled: true, ConfirmedOwner: true, Bot: "fixture-bot", Secret: "rotated-secret",
+	}, nil)
+	if err := rotated.initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if loadState(t, rotated.store).DirectReceipts[receipt].IsZero() {
+		t.Fatal("credential change cleared permanent direct receipt")
 	}
 }

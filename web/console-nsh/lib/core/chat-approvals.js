@@ -217,11 +217,19 @@ function pluginInstallApproval(approval) {
     String(params.source ?? "").trim() !== String(source.url ?? "").trim() ||
     String(params.commit ?? "").trim() !== commit;
   const installed = preview.installed === true;
+  const builtin = preview.builtin === true;
+  const replace = params.replace === true;
+  const installedSource = String(preview.installed_source || "").trim();
+  const installedVersion = String(preview.installed_version || "").trim();
   return {
     expired: false,
     mismatch,
     installed,
-    canApprove: !mismatch && !installed,
+    builtin,
+    replace,
+    installedSource,
+    installedVersion,
+    canApprove: !mismatch && !builtin && (!installed || replace),
     name: String(preview.name || "").trim(),
     version: String(preview.version || "").trim(),
     description: String(preview.description || "").trim(),
@@ -239,9 +247,17 @@ function pluginInstallApproval(approval) {
       command: String(hook.command || "").trim(),
     })),
     env: Object.entries(isPlainObject(preview.env) ? preview.env : {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
+    capabilities: textList(preview.capabilities),
     skipped: textList(preview.skipped),
     // The page the plugin brings to the Console, by its path in the plugin.
     canvas: isPlainObject(preview.canvas) ? String(preview.canvas.entry || "").trim() : "",
+    canvasCapabilities: isPlainObject(preview.canvas) ? textList(preview.canvas.capabilities) : [],
+    configFields: (Array.isArray(preview.config) ? preview.config : []).filter(isPlainObject).map((field) => ({
+      key: String(field.key || "").trim(),
+      type: String(field.type || "").trim(),
+      required: field.required === true,
+      env: String(field.env || "").trim(),
+    })),
     // The shell commands its page's actions run, as the hooks' are listed.
     canvasCommands: (isPlainObject(preview.canvas) && Array.isArray(preview.canvas.actions) ? preview.canvas.actions : [])
       .filter((action) => isPlainObject(action) && String(action.command || "").trim())

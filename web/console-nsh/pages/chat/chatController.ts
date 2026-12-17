@@ -6,6 +6,8 @@
 //
 // It runs in the ChatPage component's body: its effects, timers and sockets go with the page.
 import { avatarDisplayName, avatarProfileImageStyle, topicAvatar } from "../../lib/core/avatar-identity.js";
+import { CODERS, normalizeCoderQuota } from "../../components/observe/coder-quota";
+import { coderBackendOfProfileValue, coderMeta, coderMetaByTitleOrBackend, coderProfileValue, topicCoder } from "../../lib/coderTopics";
 import { showIncognitoBar } from "../../components/frame/IncognitoBar";
 import { showVoiceMode } from "../../components/frame/VoiceMode";
 import type { VoiceModeWords } from "../../components/frame/VoiceWords";
@@ -176,6 +178,7 @@ import {
 import { t } from "../../components/chat/i18n";
 import { createVoiceInput, voiceErrorKey } from "../../components/chat/voice";
 import { createVoiceConversation, followReply, NOTHING_REPLIED, type ConversationReply } from "../../components/chat/voiceConversation";
+import { createCanvasVoiceController } from "../../lib/canvasVoice";
 import { createTodoJobControl } from "../../components/chat/todoJob";
 import { attentionWorks, isPinnedTopic, SOLO_THREAD_GROUPS, topicAttention } from "../../lib/core/solo-overview.js";
 import { acknowledgeExplicitTopicView, acknowledgeViewedTopic, refreshTopicActivity, topicActivity, useTopicActivity } from "../../lib/topicActivity";
@@ -528,6 +531,11 @@ export function createChatController() {
   // loadTopics drops it if the agent has no such topic.
   const selectedTopicID = signal(untracked(routeTopicID));
   const creatingTopic = signal(false);
+  const startedFromSoloDraft = signal(false);
+  const availableCoders = signal<Record<string, boolean>>({});
+  let availableCodersLoadSeq = 0;
+  const topicCoderSaves = signal<Set<string>>(new Set());
+  const topicCoderError = signal("");
   const showSystemTopics = signal(false);
   const topicDeleteDialogOpen = signal(false);
   const topicDeleteTarget = signal<any>(null);
@@ -557,6 +565,7 @@ export function createChatController() {
   // endpoint that reported it: a path shows `~` for it on that endpoint only.
   const workspaceHome = signal<{ endpointRef: string; dir: string } | null>(null);
   const workspaceSource = signal("none");
+  const workspaceRevision = signal(0);
   const workspaceLoading = signal(false);
   const workspaceSaving = signal(false);
   const workspaceOpening = signal(false);
@@ -896,14 +905,44 @@ export function createChatController() {
   };
   // The new-topic page: no topic is open (the landing), whether New Topic was pressed or not.
   const newTopicPage = () => creatingTopic() || !hasSelectedTopic();
+  const selectedTopicCoder = computed(() => (creatingTopic() ? null : topicCoder(selectedTopic())));
   /** The conversation on screen is an incognito one, or a new topic that will be. */
   const incognitoShown = computed(() => consoleTopicsEnabled() && (newTopicPage() ? incognitoDraft() : selectedTopicIncognito()));
+  const draftCoderBackend = computed(() => (newTopicPage() && !incognitoShown() ? coderBackendOfProfileValue(composerLLMProfile()) : ""));
+  const directCoderActive = computed(() => Boolean(selectedTopicCoder() || draftCoderBackend()));
+  const composerProfileBadge = computed(() => {
+    const coder = selectedTopicCoder();
+    const meta = coder ? coderMeta(coder.backend) : null;
+    return meta ? { title: meta.title, image: meta.logo, label: t("chat_topic_coder_label") } : null;
+  });
+  const topicCoderMeta = (topic: any) => {
+    const coder = topicCoder(topic);
+    if (coder) return coderMeta(coder.backend);
+    const jobID = topicJobID(topic);
+    if (jobID) {
+      const entry = cronModels()?.get(jobID);
+      if (entry?.coder) return coderMeta(entry.coder);
+      if (!topic?.llm_provider && topic?.llm_model) return coderMetaByTitleOrBackend(topic.llm_model);
+    }
+    return null;
+  };
+  const composerVisibleCommands = computed(() => {
+    const items = composerCommands();
+    if (!directCoderActive()) return items;
+    return items.filter((item: any) => {
+      const cmd = String(item?.value || item?.insertText || item?.title || "")
+        .trim()
+        .split(/\s+/)[0]
+        .toLowerCase();
+      return cmd === "/clear" || cmd === "/stop" || cmd === "/think";
+    });
+  });
   const composerLLMProfileItems = computed((): ComposerProfileItem[] => {
     // An incognito conversation without a picked profile runs on the `privacy` route's model.
     const privacy = incognitoShown() ? composerPrivacyLLMProfile() : null;
     const defaults = privacy || composerDefaultLLMProfile() || {};
     const vendor = modelVendorMeta(defaults.modelName);
-    return [
+    const items: ComposerProfileItem[] = [
       {
         id: "chat-llm-profile-default-route",
         title: privacy ? t("chat_llm_profile_privacy") : t("chat_llm_profile_default"),
@@ -924,13 +963,35 @@ export function createChatController() {
         };
       }),
     ];
+    if (consoleTopicsEnabled() && newTopicPage() && !incognitoShown()) {
+      const installed = availableCoders();
+      for (const coder of CODERS) {
+        if (installed[coder.backend] !== true) continue;
+        const meta = coderMeta(coder.backend);
+        if (!meta) continue;
+        items.push({
+          id: `chat-coder-${coder.backend}`,
+          title: meta.title,
+          value: coderProfileValue(coder.backend),
+          image: meta.logo,
+        });
+      }
+    }
+    return items;
   });
   /** The button stands on the new-topic page, where it turns the mode on, and in an incognito topic, where it leaves it. */
-  const incognitoButtonShown = () => consoleTopicsEnabled() && !chatReadonly() && showChatPane() && (newTopicPage() || selectedTopicIncognito());
+  const incognitoButtonShown = () =>
+    consoleTopicsEnabled() && !chatReadonly() && showChatPane() && !startedFromSoloDraft() && !draftCoderBackend() && (newTopicPage() || selectedTopicIncognito());
   const incognitoButtonLabel = () => (newTopicPage() ? t("chat_incognito") : t("chat_incognito_leave"));
   function toggleIncognito() {
     if (untracked(newTopicPage)) {
-      incognitoDraft.set(!untracked(incognitoDraft));
+      const next = !untracked(incognitoDraft);
+      batch(() => {
+        incognitoDraft.set(next);
+        if (next && coderBackendOfProfileValue(untracked(composerLLMProfile))) {
+          composerLLMProfile.set("");
+        }
+      });
       focusComposerOnDesktop();
       return;
     }
@@ -959,6 +1020,18 @@ export function createChatController() {
     const time = working ? "" : lastActiveLabel(topic);
     const note = working ? t("chat_bar_avatar_working", { name }) : time ? t("chat_bar_avatar_last_active", { name, time }) : name;
     return { name, profileImageStyle: avatarProfileImageStyle(avatar), note };
+  });
+  const mobileBarCoder = computed(() => {
+    if (mobileBarAvatar()) return null;
+    const topic = creatingTopic() ? null : selectedTopic();
+    const id = normalizeTopicID(topic?.id);
+    const coder = topic && id && !isSoloTopicID(id) ? topicCoder(topic) : null;
+    const meta = coder ? coderMeta(coder.backend) : null;
+    if (!meta) return null;
+    const working = composerRunning() || attentionWorks(topicAttention(topicActivity().get(id)));
+    const time = working ? "" : lastActiveLabel(topic);
+    const note = working ? t("chat_bar_avatar_working", { name: meta.title }) : time ? t("chat_bar_avatar_last_active", { name: meta.title, time }) : meta.title;
+    return { title: meta.title, logo: meta.logo, note };
   });
   const showChatPlaceholder = () => consoleTopicsEnabled() && !hasSelectedTopic() && chatHistoryItems().length === 0;
   const autoPreviewHistoryID = computed(() => {
@@ -989,10 +1062,11 @@ export function createChatController() {
   }
 
   const mobileBarTitle = () => {
+    const newTitle = () => (startedFromSoloDraft() ? t("solo_thread_new") : t("chat_topic_new"));
     if (!mobileTopicSplitEnabled()) return t("chat_title");
-    if (!hasSidebarTopics()) return creatingTopic() ? t("chat_topic_new") : t("chat_title");
+    if (!hasSidebarTopics()) return creatingTopic() ? newTitle() : t("chat_title");
     if (mobileTopicView() === "topics" && !soloMode()) return t("chat_topics_title");
-    if (creatingTopic()) return t("chat_topic_new");
+    if (creatingTopic()) return newTitle();
     return selectedTopic() ? topicTitle(selectedTopic()) : t("chat_title");
   };
   // In Solo mode a phone shows a conversation always: Solo's, which is the page itself (no way
@@ -1021,6 +1095,12 @@ export function createChatController() {
     return !id || id === AWARENESS_TOPIC_ID ? "" : id;
   });
   const workspaceSidebarAvailable = () => Boolean(workspaceTopicID());
+  const draftCanvasAvailable = () =>
+    consoleTopicsEnabled() &&
+    !workspaceTopicID() &&
+    !directCoderActive() &&
+    normalizeTopicID(selectedTopicID()) !== AWARENESS_TOPIC_ID;
+  const canvasSidebarAvailable = () => (workspaceSidebarAvailable() && !selectedTopicCoder()) || draftCanvasAvailable();
   const desktopWorkspaceSidebarVisible = () => workspaceSidebarAvailable() && !mobileMode() && showChatPane() && workspaceSidebarOpen();
   const mobileWorkspaceSidebarVisible = () => workspaceSidebarAvailable() && mobileMode() && showChatPane() && workspaceSidebarOpen();
   /** Whether the details show (in the frame's workbench, on every screen). */
@@ -1295,7 +1375,12 @@ export function createChatController() {
     return rows;
   });
 
-  const deskTitle = () => (creatingTopic() || !hasSelectedTopic() || !selectedTopic() ? t("chat_topic_new") : topicTitle(selectedTopic()));
+  const deskTitle = () =>
+    creatingTopic() || !hasSelectedTopic() || !selectedTopic()
+      ? startedFromSoloDraft()
+        ? t("solo_thread_new")
+        : t("chat_topic_new")
+      : topicTitle(selectedTopic());
   const selectedTopicIsAgent = () => isAgentLinkTopicID(normalizeTopicID(selectedTopicID()));
   const selectedTopicIsCron = () => isCronTopicID(normalizeTopicID(selectedTopicID()));
   const selectedTopicIsReserved = () => {
@@ -1338,7 +1423,10 @@ export function createChatController() {
   }
   effect(() => {
     void workspaceTopicID();
-    untracked(() => topicTagsError.set(""));
+    untracked(() => {
+      topicTagsError.set("");
+      topicCoderError.set("");
+    });
   });
   const topicNameRequestKey = () => JSON.stringify([submitEndpointRef(), selectedTopicID()]);
   const topicRegenerating = () => topicNameRequests().has(topicNameRequestKey());
@@ -1365,7 +1453,7 @@ export function createChatController() {
   });
   const topicRenameDisabled = () => !topicRenameAvailable() || topicDeleting() || topicRename.open();
   const topicRenameRegenerateDisabled = () =>
-    !topicRename.open() || topicRename.suggesting() || topicRename.saving() || !selectedTopicHasConversation();
+    selectedTopicCoder() !== null || !topicRename.open() || topicRename.suggesting() || topicRename.saving() || !selectedTopicHasConversation();
   // The dialog belongs to the topic and runtime it was opened for: it goes when either changes.
   effect(() => {
     const current = topicRename.session();
@@ -1385,6 +1473,7 @@ export function createChatController() {
     ];
   };
   const topicContextProgress = computed(() => {
+    if (selectedTopicCoder() !== null) return null;
     const context = topicContext() && typeof topicContext() === "object" ? topicContext() : null;
     if (!context?.available) return null;
     const ratio = topicContextUsageRatio(context);
@@ -1454,7 +1543,14 @@ export function createChatController() {
   // The conversation's canvas (topicCanvas.ts): the page of a plugin it used, in a tab of the panel.
   const canvas = createTopicCanvas({
     endpointRef: () => submitEndpointRef(),
-    topicID: () => workspaceTopicID(),
+    topicID: () => (selectedTopicCoder() ? "" : workspaceTopicID()),
+    draftAllowed: () => draftCanvasAvailable(),
+    onOpenDraft: () => {
+      if (!untracked(workspaceTopicID) && !untracked(creatingTopic)) {
+        creatingTopic.set(true);
+        syncMobileTopicView({ preferChat: true });
+      }
+    },
     items: () => chatHistoryItems(),
     stored: () => (Array.isArray((selectedTopic() as any)?.plugins) ? (selectedTopic() as any).plugins : null),
     save: (topicID, names, asked) => void saveTopicPlugins(topicID, names, asked),
@@ -1478,14 +1574,49 @@ export function createChatController() {
       const saved = Array.isArray(updated?.plugins) ? updated.plugins.map((name: unknown) => String(name || "").trim()).filter(Boolean) : names;
       topics.update((list) => list.map((item) => (normalizeTopicID(item?.id) === topicID ? { ...item, plugins: saved } : item)));
     } catch (error) {
+      if (isSoloTopicID(topicID) && (error as { status?: number })?.status === 404) return;
       if (asked && untracked(submitEndpointRef) === endpointRef) pushNotice({ type: "error", text: errorMessage(error, t("chat_topic_plugins_failed")) });
     }
   }
   /** The composer's Plugins entry: the dialog that loads the agent's plugins in the conversation. */
   const topicPluginsOpen = signal(false);
-  const topicPluginsAvailable = () => workspaceSidebarAvailable() && canvas.catalog().length > 0;
+  const topicPluginsAvailable = () => canvasSidebarAvailable() && canvas.catalog().length > 0;
+  const topicCoderSaving = () => topicCoderSaves().has(normalizeTopicID(workspaceTopicID()));
+
+  async function updateSelectedTopicCoder(body: { bypass_approvals?: boolean; reset_session?: boolean }) {
+    const topicID = normalizeTopicID(untracked(workspaceTopicID));
+    const endpointRef = untracked(submitEndpointRef);
+    const topic = findTopic(topicID);
+    if (!topicID || !endpointRef || !topic || !topicCoder(topic) || untracked(topicCoderSaves).has(topicID)) return false;
+    topicCoderSaves.update((saves) => new Set([...saves, topicID]));
+    topicCoderError.set("");
+    try {
+      const updated = await runtimeApiFetchForEndpoint(endpointRef, `/topics/${encodeURIComponent(topicID)}/coder`, {
+        method: "PUT",
+        body,
+      });
+      if (untracked(submitEndpointRef) === endpointRef && updated && typeof updated === "object") {
+        topics.update((list) => list.map((item) => (normalizeTopicID(item?.id) === topicID ? { ...item, ...updated } : item)));
+      }
+      return true;
+    } catch (error) {
+      if (untracked(submitEndpointRef) === endpointRef) {
+        topicCoderError.set(errorMessage(error, t("chat_topic_coder_update_failed")));
+      }
+      return false;
+    } finally {
+      topicCoderSaves.update((saves) => {
+        const next = new Set(saves);
+        next.delete(topicID);
+        return next;
+      });
+    }
+  }
+
+  const setSelectedTopicCoderBypass = (bypass: boolean) => updateSelectedTopicCoder({ bypass_approvals: bypass });
+  const resetSelectedTopicCoderSession = () => updateSelectedTopicCoder({ reset_session: true });
   function openTopicPlugins() {
-    if (!untracked(workspaceSidebarAvailable)) return;
+    if (!untracked(canvasSidebarAvailable)) return;
     canvas.refresh();
     topicPluginsOpen.set(true);
   }
@@ -1496,11 +1627,23 @@ export function createChatController() {
   }
   /** The canvas sidebar is there: asked for, beside a conversation that has a canvas. */
   function canvasSidebarOpen() {
-    return canvasSidebarWanted() && workspaceSidebarAvailable() && canvas.available();
+    return canvasSidebarWanted() && canvasSidebarAvailable() && canvas.available();
   }
+  const canvasMaximized = signal(false);
+  const desktopCanvasMaximized = () => desktopCanvasSidebarVisible() && canvasMaximized();
+  function toggleCanvasMaximized() {
+    if (!untracked(desktopCanvasSidebarVisible)) return;
+    easeRightColumns();
+    canvasMaximized.update((on) => !on);
+  }
+  effect(() => {
+    if (!desktopCanvasSidebarVisible() && untracked(canvasMaximized)) {
+      untracked(() => canvasMaximized.set(false));
+    }
+  });
   const canvasToggleLabel = () => t(canvasSidebarOpen() ? "chat_canvas_close" : "chat_canvas_open", { name: canvas.title() });
   function showCanvasSidebar() {
-    if (!untracked(workspaceSidebarAvailable)) return;
+    if (!untracked(canvasSidebarAvailable)) return;
     batch(() => {
       if (!untracked(canvasSidebarWanted)) setRightPanel(RIGHT_PANEL_CANVAS);
       // Opened over Solo's dashboard, it takes its place, as the workspace panel does.
@@ -1514,7 +1657,19 @@ export function createChatController() {
    * A canvas action started a task in this conversation, from the agent's side: the history is
    * read again, which brings the action's message and follows its reply as it is written.
    */
-  function showCanvasTask() {
+  function showCanvasTask(startedTopicID = "") {
+    const promoted = normalizeTopicID(startedTopicID);
+    if (!untracked(workspaceTopicID) && promoted && untracked(consoleTopicsEnabled)) {
+      const endpointRef = untracked(submitEndpointRef);
+      batch(() => {
+        canvas.adoptDraft(promoted);
+        creatingTopic.set(false);
+        selectedTopicID.set(promoted);
+      });
+      rememberTopicSelection(endpointRef, promoted);
+      void loadTopics({ preferredTopicID: promoted, preserveSelection: true });
+      void syncChatRoute(promoted, { replace: true });
+    }
     void refreshHistory().then(() => {
       if (viewActive) scrollHistoryToBottom({ smooth: true });
     });
@@ -1679,7 +1834,8 @@ export function createChatController() {
   /** Solo takes the open topic's place in the history, as the topic list does when Back goes there. */
   function goToSolo() {
     const topicID = normalizeTopicID(untracked(selectedTopicID));
-    selectTopic(SOLO_TOPIC_ID, { replace: true, ...(topicID && !isSoloTopicID(topicID) && !untracked(creatingTopic) ? { turn: "pop" as const } : {}) });
+    const fromThread = (Boolean(topicID) && !isSoloTopicID(topicID) && !untracked(creatingTopic)) || untracked(startedFromSoloDraft);
+    selectTopic(SOLO_TOPIC_ID, { replace: true, ...(fromThread ? { turn: "pop" as const } : {}) });
   }
 
   /** Solo's row of its dashboard: to Solo's own conversation, wherever the open topic was opened from. */
@@ -1740,6 +1896,7 @@ export function createChatController() {
   /* ---------- the composer's data ---------- */
 
   async function ensureComposerSkillsLoaded() {
+    if (untracked(directCoderActive)) return;
     if (untracked(composerSkills).length > 0 || untracked(composerSkillsLoading)) return;
     const seq = ++composerSkillsLoadSeq;
     batch(() => {
@@ -1789,7 +1946,59 @@ export function createChatController() {
   }
 
   function syncComposerLLMProfile() {
+    if (untracked(newTopicPage) && !untracked(incognitoShown)) {
+      const draftCoder = coderBackendOfProfileValue(untracked(composerLLMProfile));
+      if (draftCoder && untracked(availableCoders)[draftCoder] === true) {
+        composerLLMProfile.set(coderProfileValue(draftCoder));
+        return;
+      }
+    }
     composerLLMProfile.set(resolveAvailableChatLLMProfile(untracked(composerTopicLLMProfile), untracked(composerLLMProfiles)));
+  }
+
+  function setLLMProfile(raw: string) {
+    const value = String(raw || "").trim();
+    const coder = coderBackendOfProfileValue(value);
+    if (coder) {
+      batch(() => {
+        incognitoDraft.set(false);
+        composerLLMProfile.set(coderProfileValue(coder));
+      });
+      return;
+    }
+    composerLLMProfile.set(value);
+  }
+
+  async function loadAvailableCoders() {
+    const seq = ++availableCodersLoadSeq;
+    const endpointRef = String(untracked(submitEndpointRef) || endpointState.selectedRef || "").trim();
+    if (!endpointRef) {
+      availableCoders.set({});
+      return;
+    }
+    const key = resourceKey("chat", "coder-available", endpointRef);
+    const apply = (data: any) => {
+      batch(() => {
+        availableCoders.set(normalizeCoderQuota(data).available);
+        syncComposerLLMProfile();
+      });
+    };
+    const cached = peekResource(key) ?? (await readResource(key));
+    if (seq !== availableCodersLoadSeq) return;
+    if (cached !== undefined) apply(cached);
+    try {
+      const data = await runtimeApiFetchForEndpoint(endpointRef, "/stats/coder/quota");
+      writeResource(key, data, { eager: true });
+      if (seq !== availableCodersLoadSeq) return;
+      apply(data);
+    } catch (error) {
+      if (cached !== undefined && transientRequestError(error)) return;
+      if (seq === availableCodersLoadSeq) {
+        availableCoders.set({});
+        syncComposerLLMProfile();
+      }
+      console.warn("chat: coder quota", errorMessage(error, ""));
+    }
   }
 
   function applyComposerTopicLLMProfile(raw: string) {
@@ -2377,7 +2586,7 @@ export function createChatController() {
    * own answer: its `home_dir` (the host's home, absent from runtimes that do not report it) is
    * kept for it. Without one (a payload made here) the home known for the endpoint stays.
    */
-  function applyWorkspacePayload(data: any, endpointRef = "") {
+  function applyWorkspacePayload(data: any, endpointRef = "", reattached = false) {
     const dir = String(data?.workspace_dir || "").trim();
     const raw = String(data?.source || "").trim().toLowerCase();
     const source = ["attachment", "default", "none", "todo"].includes(raw) ? raw : dir ? "attachment" : "none";
@@ -2388,6 +2597,9 @@ export function createChatController() {
         const known = untracked(workspaceHome);
         if (home) workspaceHome.set({ endpointRef: ref, dir: home });
         else if (known?.endpointRef === ref) workspaceHome.set(null);
+      }
+      if (reattached || dir !== untracked(workspaceDir) || source !== untracked(workspaceSource)) {
+        workspaceRevision.update((n) => n + 1);
       }
       workspaceDir.set(dir);
       workspaceSource.set(source);
@@ -2446,8 +2658,8 @@ export function createChatController() {
     const visible = (panel: RightPanel) =>
       !untracked(mobileMode) &&
       untracked(showChatPane) &&
-      untracked(workspaceSidebarAvailable) &&
-      (panel.kind === "workspace" || (panel.kind === "canvas" && untracked(() => canvas.available())));
+      ((panel.kind === "workspace" && untracked(workspaceSidebarAvailable)) ||
+        (panel.kind === "canvas" && untracked(canvasSidebarAvailable) && untracked(() => canvas.available())));
     if (visible(untracked(rightPanel)) !== visible(next)) easeRightColumns();
     rightPanel.set(next);
   }
@@ -2682,8 +2894,9 @@ export function createChatController() {
       workspaceChanges += 1;
       composerPaste.recheck();
       const data = await runtimeApiFetchForEndpoint(endpointRef, "/workspace", { method: "PUT", body: { topic_id: topicID, workspace_dir: next } });
+      if (endpointRef !== untracked(submitEndpointRef) || topicID !== untracked(workspaceTopicID)) return;
       rememberRecentWorkspaceDir(String(data?.workspace_dir || next || "").trim());
-      applyWorkspacePayload(data, endpointRef);
+      applyWorkspacePayload(data, endpointRef, true);
       workspaceBrowserOpen.set(false);
       if (untracked(workspaceSidebarOpen)) await loadWorkspaceTree("", { force: true });
     } catch (error) {
@@ -2704,7 +2917,9 @@ export function createChatController() {
     try {
       workspaceChanges += 1;
       composerPaste.recheck();
-      applyWorkspacePayload(await runtimeApiFetchForEndpoint(endpointRef, `/workspace?topic_id=${encodeURIComponent(topicID)}`, { method: "DELETE" }), endpointRef);
+      const data = await runtimeApiFetchForEndpoint(endpointRef, `/workspace?topic_id=${encodeURIComponent(topicID)}`, { method: "DELETE" });
+      if (endpointRef !== untracked(submitEndpointRef) || topicID !== untracked(workspaceTopicID)) return;
+      applyWorkspacePayload(data, endpointRef, true);
     } catch (error) {
       pushNotice({ type: "error", text: errorMessage(error, t("msg_save_failed")) });
     } finally {
@@ -3429,6 +3644,7 @@ export function createChatController() {
       selectedTopicID.set("");
       applyComposerTopicLLMProfile("");
       creatingTopic.set(false);
+      startedFromSoloDraft.set(false);
       showSystemTopics.set(false);
       topicDeleteDialogOpen.set(false);
       topicDeleteTarget.set(null);
@@ -3472,7 +3688,9 @@ export function createChatController() {
           });
         }
       }
+      const shareWithSolo = beginTopicsPage(endpointRef);
       const data = await runtimeApiFetchForEndpoint(endpointRef, `/topics?limit=${encodeURIComponent(TOPIC_PAGE_LIMIT)}`);
+      shareWithSolo(data);
       if (draftKey !== composerFileDraftKey(untracked(composerDraftScope))) return false;
       const items = Array.isArray(data?.items) ? [...data.items] : [];
       const targetTopicID = preferredTopicID || currentID;
@@ -3538,7 +3756,7 @@ export function createChatController() {
         syncMobileTopicView({ preferChat: true });
         return true;
       }
-      if (currentID === AWARENESS_TOPIC_ID && untracked(showSystemTopics)) {
+      if ((currentID === AWARENESS_TOPIC_ID && untracked(showSystemTopics)) || (isSoloTopicID(currentID) && untracked(soloMode))) {
         creatingTopic.set(false);
         syncMobileTopicView({ preferChat: true });
         return true;
@@ -3923,6 +4141,7 @@ export function createChatController() {
       if (!options.force && !normalizeTopicID(untracked(selectedTopicID)) && !untracked(creatingTopic)) return;
       batch(() => {
         creatingTopic.set(false);
+        startedFromSoloDraft.set(false);
         selectedTopicID.set("");
         applyComposerTopicLLMProfile("");
       });
@@ -3934,6 +4153,7 @@ export function createChatController() {
       batch(() => {
         showSystemTopics.set(true);
         creatingTopic.set(false);
+        startedFromSoloDraft.set(false);
         selectedTopicID.set(topicID);
         applyComposerTopicLLMProfile("");
       });
@@ -3944,6 +4164,7 @@ export function createChatController() {
     if (!options.force && normalizeTopicID(untracked(selectedTopicID)) === topicID && !untracked(creatingTopic)) return;
     batch(() => {
       creatingTopic.set(false);
+      startedFromSoloDraft.set(false);
       selectedTopicID.set("");
       applyComposerTopicLLMProfile("");
     });
@@ -4263,6 +4484,7 @@ export function createChatController() {
       topicDeleteTarget.set(null);
       incognitoDraft.set(false);
       creatingTopic.set(false);
+      startedFromSoloDraft.set(false);
       pendingWorkspaceDir.set("");
       workspaceBrowserPendingMode.set(false);
       selectedTopicID.set(id);
@@ -4281,8 +4503,10 @@ export function createChatController() {
 
   function startNewTopic() {
     batch(() => {
+      canvas.clearDraft();
       soloReturn.set(null);
       incognitoDraft.set(false);
+      startedFromSoloDraft.set(false);
       creatingTopic.set(true);
       selectedTopicID.set("");
       applyComposerTopicLLMProfile("");
@@ -4297,6 +4521,34 @@ export function createChatController() {
     syncMobileTopicView({ preferChat: true });
     void loadHistory();
     focusComposerOnEntry();
+    lastRouteTopic = "";
+    void syncChatRoute("", { replace: true });
+  }
+
+  function startNewSoloThread() {
+    const fromSoloMobile =
+      untracked(mobileTopicSplitEnabled) && !untracked(creatingTopic) && isSoloTopicID(normalizeTopicID(untracked(selectedTopicID)));
+    batch(() => {
+      canvas.clearDraft();
+      soloReturn.set(null);
+      incognitoDraft.set(false);
+      startedFromSoloDraft.set(true);
+      creatingTopic.set(true);
+      selectedTopicID.set("");
+      applyComposerTopicLLMProfile("");
+      err.set("");
+      topicDeleteError.set("");
+      pendingWorkspaceDir.set("");
+      workspaceBrowserPendingMode.set(false);
+      topicDeleteDialogOpen.set(false);
+      topicDeleteTarget.set(null);
+      if (fromSoloMobile) turnConversation("push");
+    });
+    resetHeartbeatReveal();
+    syncMobileTopicView({ preferChat: true });
+    void loadHistory();
+    focusComposerOnEntry();
+    lastRouteTopic = "";
     void syncChatRoute("", { replace: true });
   }
 
@@ -4355,17 +4607,27 @@ export function createChatController() {
     }
     const llmProfile = String(untracked(composerLLMProfile) || "").trim();
     const pendingWorkspace = String(untracked(pendingWorkspaceDir) || "").trim();
+    const targetTopicID = usesTopics && !untracked(creatingTopic) ? normalizeTopicID(untracked(selectedTopicID)) : "";
+    const selectedCoder = !direct && !targetTopicID ? coderBackendOfProfileValue(llmProfile) : "";
+    const existingTopicCoder = targetTopicID ? untracked(selectedTopicCoder) : null;
+    const startsFromSolo = usesTopics && !direct && !targetTopicID && untracked(startedFromSoloDraft);
     const { requestBody, submittedFiles, fileReferences } = buildComposerSubmission({
       task,
-      llmProfile,
+      llmProfile: selectedCoder || existingTopicCoder ? "" : llmProfile,
       files: direct ? [] : untracked(composerFiles),
-      topicID: usesTopics && !untracked(creatingTopic) ? normalizeTopicID(untracked(selectedTopicID)) : "",
+      topicID: targetTopicID,
       workspaceDir: usesTopics ? pendingWorkspace : "",
     }) as { requestBody: Record<string, any>; submittedFiles: any[]; fileReferences: any[] };
     // Marks a task the chat watches, so the agent may ask its questions here.
     requestBody.trigger = CONSOLE_CHAT_TRIGGER;
+    if (selectedCoder) {
+      requestBody.coder = selectedCoder;
+    }
+    if (startsFromSolo) {
+      requestBody.started_from = SOLO_TOPIC_ID;
+    }
     // The first message of a new topic with the incognito button on starts an incognito topic.
-    const startsIncognito = usesTopics && !direct && !String(requestBody.topic_id || "").trim() && untracked(incognitoDraft);
+    const startsIncognito = usesTopics && !direct && !selectedCoder && !startsFromSolo && !String(requestBody.topic_id || "").trim() && untracked(incognitoDraft);
     if (startsIncognito) requestBody.incognito = true;
 
     // The draft goes with this send: a drop still being read was made on it, not on the next one.
@@ -4432,7 +4694,9 @@ export function createChatController() {
       if (composerFileDraftKey(submittedScope) !== composerFileDraftKey(untracked(composerDraftScope))) return true;
       release();
       if (!options.keyboardDismissed && !direct) focusComposerOnDesktop();
-      if (!steerTargetTaskID) applyComposerTopicLLMProfile(llmProfile);
+      if (!steerTargetTaskID) {
+        applyComposerTopicLLMProfile(selectedCoder || existingTopicCoder ? "" : llmProfile);
+      }
       patchHistoryItem(userHistoryID, { taskId: taskID, files: normalizeHistoryFileReferences(fileReferences), endpointRef, topicID: submittedTopicID });
       let targetHistoryID = "";
       let targetNeedsTracking = false;
@@ -4449,16 +4713,26 @@ export function createChatController() {
       }
       if (usesTopics) {
         const topicID = submittedTopicID;
+        const soloCreatedFirstTime =
+          isSoloTopicID(topicID) && !untracked(topics).some((item) => normalizeTopicID(item?.id) === topicID);
         batch(() => {
+          if (!targetTopicID) canvas.adoptDraft(topicID);
           if (startsIncognito) {
             incognitoStarted.set(new Set([...untracked(incognitoStarted), topicID]));
             incognitoDraft.set(false);
+          }
+          if (startsFromSolo) {
+            startedFromSoloDraft.set(false);
           }
           creatingTopic.set(false);
           selectedTopicID.set(topicID);
           // The thread on screen is this topic's: its first exchange.
           historyItemsScope.set(historyScope());
         });
+        if (soloCreatedFirstTime) {
+          const soloPlugins = untracked(() => canvas.plugins()).map((item) => item.name);
+          if (soloPlugins.length > 0) void saveTopicPlugins(topicID, soloPlugins, false);
+        }
         if (String(requestBody.workspace_dir || "").trim()) {
           pendingWorkspaceDir.set("");
           applyWorkspacePayload({ topic_id: topicID, workspace_dir: requestBody.workspace_dir, source: "attachment" });
@@ -4898,6 +5172,63 @@ export function createChatController() {
     if (talk.state() !== "off") untracked(() => voice.cancel());
   });
 
+  // Host-proxied voice turns for a plugin canvas declaring `"capabilities": ["voice"]`.
+  const canvasVoice = createCanvasVoiceController({
+    endpointRef: () => submitEndpointRef(),
+    canTranscribe: async (endpointRef) => (await runtimeApiFetchForEndpoint(endpointRef, "/voice/transcribe"))?.available === true,
+    canSpeak: async (endpointRef) => (await runtimeApiFetchForEndpoint(endpointRef, "/voice/speech"))?.available === true,
+    transcribe: (endpointRef, file) => transcribeRecording(endpointRef, file),
+    release: (file) => releaseFile(file),
+    speak: async (endpointRef, text) => {
+      const clip = await runtimeApiFetchForEndpoint(endpointRef, "/voice/speech", { method: "POST", body: { text } });
+      return { data: String(clip?.audio || ""), type: String(clip?.mime_type || "audio/wav") };
+    },
+    async send(text) {
+      const before = new Set(untracked(chatHistoryItems).map((item) => item.id));
+      if (!(await submitTask({ text, keyboardDismissed: true }))) return "";
+      const row = untracked(chatHistoryItems).findLast((item) => String(item?.role || "") === "agent" && !before.has(item.id));
+      return String(row?.taskId || "").trim();
+    },
+    reply(taskID) {
+      if (!taskID) return null;
+      const row = untracked(chatHistoryItems).findLast((item) => String(item?.role || "") === "agent" && String(item?.taskId || "").trim() === taskID);
+      if (!row) return null;
+      const status = String(row.status || "");
+      const failed = status === "failed" || status === "canceled";
+      const done = failed || status === "done" || status === "pending";
+      return { text: row.awaiting ? "" : String(row.text || ""), done, failed };
+    },
+    onBeforeRecord: () => {
+      voice.cancel();
+      if (talk.state() !== "off") talk.stop();
+    },
+  });
+  effect(() => {
+    chatHistoryItems();
+    untracked(() => canvasVoice.notifyReply());
+  });
+  effect(() => {
+    if (talk.state() !== "off" || voice.state() !== "idle") {
+      untracked(() => canvasVoice.cancel());
+    }
+  });
+  let lastCanvasVoiceTopic = "";
+  let lastCanvasVoiceRest = "";
+  effect(() => {
+    const topic = workspaceTopicID();
+    const rest = `${submitEndpointRef()}\n${canvas.plugin()}\n${canvasSidebarOpen() ? "1" : "0"}`;
+    untracked(() => {
+      const promotedFromDraft = lastCanvasVoiceTopic === "" && Boolean(topic) && rest === lastCanvasVoiceRest;
+      if (topic === lastCanvasVoiceTopic && rest === lastCanvasVoiceRest) return;
+      lastCanvasVoiceTopic = topic;
+      lastCanvasVoiceRest = rest;
+      if (promotedFromDraft) return;
+      canvasVoice.cancel();
+      canvasVoice.shush();
+    });
+  });
+  cleanup(() => canvasVoice.dispose());
+
   /* ---------- the rows' shared state ---------- */
 
   const previews = createArtifactPreviews();
@@ -5022,11 +5353,13 @@ export function createChatController() {
         composerCommandsLoadSeq += 1;
         composerLLMProfilesLoadSeq += 1;
         composerSkillsLoadSeq += 1;
+        availableCodersLoadSeq += 1;
         batch(() => {
           composerCommands.set([]);
           composerCommandsLoading.set(false);
           composerDefaultLLMProfile.set(null);
           composerLLMProfiles.set([]);
+          availableCoders.set({});
           applyComposerTopicLLMProfile("");
           composerSkills.set([]);
           composerSkillsLoading.set(false);
@@ -5037,6 +5370,7 @@ export function createChatController() {
       const topicID = routeTopicID();
       void refreshChatData({ preferredTopicID: topicID, preserveSelection: Boolean(topicID) }).finally(focusComposerOnDesktop);
       void loadComposerLLMProfiles();
+      void loadAvailableCoders();
     });
   });
 
@@ -5048,7 +5382,7 @@ export function createChatController() {
   effect(() => {
     const entered = soloEntry() !== "";
     untracked(() => {
-      if (entered && mobileMode()) shutWorkspaceSidebar();
+      if (entered && mobileMode() && workspaceSidebarOpen()) shutWorkspaceSidebar();
     });
   });
 
@@ -5218,6 +5552,7 @@ export function createChatController() {
     sending,
     err,
     workspaceDir,
+    workspaceRevision,
     workspaceSource,
     workspaceLoading,
     workspaceSaving,
@@ -5242,8 +5577,17 @@ export function createChatController() {
     pendingWorkspaceDir,
     composerFiles,
     messageEdit,
-    composerCommands,
+    composerCommands: composerVisibleCommands,
     composerLLMProfile,
+    composerProfileBadge,
+    directCoderActive,
+    selectedTopicCoder,
+    topicCoderMeta,
+    topicCoderSaving,
+    topicCoderError,
+    setSelectedTopicCoderBypass,
+    resetSelectedTopicCoderSession,
+    startedFromSoloDraft,
     composerSkills,
     composerSkillsLoading,
     composerSkillsError,
@@ -5280,6 +5624,7 @@ export function createChatController() {
     mobileTopicSplitEnabled,
     mobileBarTitle,
     mobileBarAvatar,
+    mobileBarCoder,
     mobileShowBack,
     soloMode,
     soloTopic,
@@ -5334,13 +5679,18 @@ export function createChatController() {
     workspaceSidebarToggleLabel,
     workspacePanelTabs,
     canvas,
+    canvasVoice,
     topicPluginsOpen,
     topicPluginsAvailable,
     openTopicPlugins,
     closeTopicPlugins: () => topicPluginsOpen.set(false),
     setTopicPlugin,
+    canvasSidebarAvailable,
     canvasSidebarOpen,
     desktopCanvasSidebarVisible,
+    canvasMaximized,
+    desktopCanvasMaximized,
+    toggleCanvasMaximized,
     mobileCanvasSidebarVisible,
     canvasToggleLabel,
     toggleCanvas,
@@ -5409,7 +5759,7 @@ export function createChatController() {
     },
     jumpToLatest,
     stickToBottom,
-    setLLMProfile: (value: string) => composerLLMProfile.set(value),
+    setLLMProfile,
     ensureComposerCommandsLoaded,
     ensureComposerSkillsLoaded,
     submitTask,
@@ -5420,6 +5770,7 @@ export function createChatController() {
     cancelMessageEdit,
     selectTopic,
     startNewTopic,
+    startNewSoloThread,
     focusComposer,
     showTopicsView,
     mobileBack,

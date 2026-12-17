@@ -9,11 +9,11 @@ The store name stays `Morph - AI Agent`, as on the App Store. Google Play has no
 | Field | Limit | Text |
 | --- | --- | --- |
 | App name | 30 characters | Morph - AI Agent |
-| Short description | 80 characters | Your self-hosted AI agent: chat, run tasks and plan, on a server you control. |
+| Short description | 80 characters | Your self-hosted AI agent: chat, talk, code and plan on a server you control. |
 
 ## Full description
 
-Paste the text below as it stands. It is about 1,500 of the 4,000 characters allowed. It says up front that the app needs a server, so reviewers know to use the demo server from **App access**.
+Paste the text below as it stands. It is about 2,000 of the 4,000 characters allowed. It says up front that the app needs a server, so reviewers know to use the demo server from **App access**.
 
 ```text
 Morph is the Android app for Mister Morph, an open-source AI agent you run on your own computer or server. The app connects to your agent and lets you work with it from anywhere.
@@ -22,42 +22,76 @@ Morph needs a Mister Morph server. Install Mister Morph on a Mac, Linux or Windo
 
 What you can do
 
-• Chat with your agent in topics, each with its own history and workspace
-• Use Solo: one conversation where the agent answers, recalls what you discussed, or starts work in its own topic
-• Follow runs as they happen: the tools the agent calls, the files it writes, and what it is waiting on
-• Send photos, and save the files the agent makes to your phone
-• Speak instead of typing, when your server has a transcription model
+• Chat with your agent in topics, each with its own history and workspace, or run direct sessions with coding-agent CLIs installed on your server
+• Use Solo: one conversation where the agent answers, recalls what you discussed, or starts autonomous work and coding threads
+• Connect and switch between multiple Mister Morph agents from the Overview map
+• Follow runs as they happen: tool calls, live streaming output, files written, and approvals waiting on you
+• Talk hands-free in live voice conversations—or dictate with the mic—when transcription and speech models are configured on your server
+• Open interactive plugin canvases beside a chat, and manage skills and plugins
+• Send photos, and save the files, artifacts and logs the agent makes to your phone
 • Get a notification when a task in one of your topics finishes or fails
-• Plan with todos and scheduled jobs, and see when each one ran
-• Review memories, skills, contacts, logs and usage
-• Change settings, models and integrations without a terminal
+• Plan with todos and scheduled jobs, and inspect when and how each one ran
+• Configure model routes, compare model pricing and context windows, and review memories, contacts, logs and usage without a terminal
 
 Your server, your data
 
-The app talks only to the server you sign in to. Your messages, files and keys stay on that server and go to the model providers you configure there. Morph has no account system of its own, no ads and no analytics.
+The app talks only to the servers you sign in to. Your messages, voice recordings, files and keys stay on your server and go only to the model providers you configure there. Morph has no account system of its own, no ads and no analytics.
 
 Open source
 
-Mister Morph is open source on GitHub (quailyquaily/mistermorph). The same agent also runs as a desktop app, a command-line tool, and on Telegram, Slack, LINE and Lark.
+Mister Morph is open source on GitHub (quailyquaily/mistermorph). The same agent also runs as a desktop app, a command-line tool, and on Telegram, Discord, Slack, LINE, Lark, WeChat, WeCom, WhatsApp, Bluesky and X.
 ```
 
 The App Store text says "Send photos and files"; the Android app attaches only images so far ([App](app.md)), so this one says photos.
 
-Add a Japanese translation of the name, the short description and the full description under **Main store listing** → **Manage translations**, since the company is Japanese and Japan is likely the first market.
+Add a Japanese translation of the name, the short description and the full description under **Main store listing** → **Manage translations**, since the company is Japanese and Japan is likely the first market:
+
+| Field (`ja-JP`) | Limit | Text |
+| --- | --- | --- |
+| App name | 30 characters | Morph - AI エージェント |
+| Short description | 80 characters | 自分のサーバーで動かすセルフホスト型 AI エージェント。チャット、音声対話、コーディング、タスク管理をどこからでも。 |
+
+```text
+Morph は、自分の PC やサーバー上で動かせるオープンソースの AI エージェント「Mister Morph」の Android クライアントアプリです。外出先からでも自分のエージェントに接続して作業を進められます。
+
+ご利用には Mister Morph サーバーが必要です。Mac・Linux・Windows マシンに Mister Morph をインストール（mistermorph.com/downloads）して Console を起動し、アプリからサーバーのアドレスを入力するか QR コードを読み取ってサインインしてください。
+
+主な機能
+
+• トピックごとの履歴とワークスペースでエージェントとチャット、またはサーバー上のコーディング CLI と直接セッションを実行
+• Solo モード：1 つの会話から質問への回答、過去の記憶の参照、専用トピックやコーディングスレッドでの自律作業を開始
+• Overview マップから複数の Mister Morph エージェントを切り替えて管理
+• 実行中のツール呼び出し、ストリーミング出力、生成されたファイル、承認待ちの状態をリアルタイムに確認
+• ハンズフリーのリアルタイム音声対話および音声入力に対応（サーバー側に音声認識・音声合成モデルが設定されている場合）
+• チャット横でインタラクティブなプラグイン Canvas を開き、スキルやプラグインを管理
+• 写真を送信し、エージェントが作成したファイルやログをスマートフォンに保存
+• トピック内のタスクが完了・失敗した際に通知でお知らせ
+• TODO と定期スケジュールジョブ（Cron）の管理・実行履歴の確認
+• ターミナルを開かずにモデルルート設定、モデル価格・コンテキスト比較、メモリ、連絡先、ログ、トークン・コスト使用量を確認
+
+あなたのサーバー、あなたのデータ
+
+アプリはサインインしたサーバーとのみ直接通信します。メッセージ、音声、ファイル、API キーはすべてあなた自身のサーバーに留まり、設定したモデルプロバイダーへ直接送信されます。独自のクラウドアカウント基盤や広告、アクセス解析トラッカーは一切ありません。
+
+オープンソース
+
+Mister Morph は GitHub（quailyquaily/mistermorph）で公開されているオープンソースソフトウェアです。デスクトップアプリ、CLI、Telegram・Discord・Slack・LINE・Lark・WeChat・WeCom・WhatsApp・Bluesky・X でも利用できます。
+```
 
 ## Graphics
 
-| Asset | Required | Size | Source |
+| Asset | Required | Size | Ready file |
 | --- | --- | --- | --- |
-| App icon | Yes | 512 × 512 PNG, up to 1 MB | `web/console-nsh/ios/AppIcon-1024.png` scaled down (below). It is a full square without rounded corners, which is what Play wants: Play rounds the corners itself. |
-| Feature graphic | Yes | 1024 × 500 JPEG or 24-bit PNG, no transparency | None yet |
-| Phone screenshots | 2 to 8 | JPEG or 24-bit PNG, each side 320 to 3,840 pixels, the long side at most twice the short one | None yet. Take them on a phone running the internal testing build (**Power** + **Volume down**). Portrait 1080 × 1920 or larger lets Play show them in more places. |
+| App icon | Yes | 512 × 512 PNG, up to 1 MB | `design/store/google-play/play-icon-512.png` (24-bit RGB full-bleed square; Play rounds the corners itself) |
+| Feature graphic | Yes | 1024 × 500 JPEG or 24-bit PNG, no transparency | `design/store/google-play/feature-graphic-1024x500.png` (Aojashin optical-camouflage banner) |
+| Phone screenshots | 2 to 8 | JPEG or 24-bit PNG, each side 320 to 3,840 pixels, the long side at most twice the short one | `design/store/google-play/screenshots/01-overview-agents.png` .. `05-models-matrix.png` (1170 × 2340, 24-bit RGB, rendered with synthetic mock data) |
 | Tablet screenshots | No | The same rules | Only if you want the app shown to tablets |
 
-The icon, from the repository's root:
+Regenerate the icon, feature graphic and mock screenshots anytime with:
 
 ```bash
-python3 -c "from PIL import Image; Image.open('web/console-nsh/ios/AppIcon-1024.png').convert('RGB').resize((512, 512), Image.LANCZOS).save('play-icon-512.png')"
+python3 design/store/google-play/generate.py
+node design/store/google-play/capture_screenshots.mjs
 ```
 
 ## Store settings
@@ -69,7 +103,7 @@ python3 -c "from PIL import Image; Image.open('web/console-nsh/ios/AppIcon-1024.
 | Email address | A support address. Play shows it on the store page |
 | Website | https://mistermorph.com |
 | Phone number (optional) | Leave it empty unless you want calls |
-| Privacy policy | None yet ([Android Release](android_release.md), Part 1, item 4) |
+| Privacy policy | https://mistermorph.com/privacy/ (`../mistermorph-website/content/privacy.{en,ja,zh}.md`) |
 
 ## App access
 
@@ -86,7 +120,7 @@ Keep the demo server running while a review is pending, as for App Review ([iOS 
 
 ## Content rating
 
-Fill in the questionnaire with a contact email. Morph is an AI chat client: the agent writes text, and users can send it text, photos and voice. It has no violence, sexual content, gambling or purchases of its own, shares no location, and lets users talk only to their own agent, not to other people. Answer the questions about user interaction and AI-generated content accordingly; the rating comes from the answers.
+Fill in the questionnaire with a contact email. Morph is an AI chat client: the agent writes text (and can read replies aloud when a speech model is configured on the server), and users can send it text, photos and voice. It has no violence, sexual content, gambling or purchases of its own, shares no location, and lets users talk only to their own agent, not to other people. Answer the questions about user interaction and AI-generated content accordingly; the rating comes from the answers.
 
 ## Target audience and content
 
@@ -110,18 +144,19 @@ The data types to declare, each **collected**, **not shared**, **required** for 
 | --- | --- | --- |
 | Messages | Other in-app messages | What the user writes to the agent |
 | Photos and videos | Photos | Photos the user attaches |
-| Audio | Voice or sound recordings | Voice input, sent to the server to be transcribed |
+| Audio | Voice or sound recordings | Voice dictation and live voice turns, sent to the user's server to be transcribed |
 | App activity | Other user-generated content | Todos, scheduled jobs and settings the user changes |
 
-Not collected: location, contacts, device IDs, crash logs, diagnostics. The QR scanner's camera frames stay on the phone; the server address it reads is kept on the phone.
+Not collected: location, contacts, device IDs, crash logs, diagnostics. Silence/cut-in level checks during voice playback are discarded on the phone without being sent, and the QR scanner's camera frames stay on the phone (the server address it reads is kept locally).
 
 ## Release notes
 
 Each release's **Release notes** box takes up to 500 characters per language. Use one line and a link to the release's notes on GitHub, `https://github.com/quailyquaily/mistermorph/releases/tag/<tag>`.
 
-Still missing:
+Ready in the repository (push `../mistermorph-website` so `mistermorph.com/privacy/` goes live):
 
-- [ ] **Privacy policy URL**, for the store settings and the Data safety form
-- [ ] **Feature graphic**, 1024 × 500
-- [ ] **Phone screenshots**, from the internal testing build
-- [ ] **Japanese translation** of the store text
+- [x] **Privacy policy URL**: `https://mistermorph.com/privacy/` (`../mistermorph-website/content/privacy.{en,ja,zh}.md`)
+- [x] **App icon (512 × 512)**: `design/store/google-play/play-icon-512.png`
+- [x] **Feature graphic (1024 × 500)**: `design/store/google-play/feature-graphic-1024x500.png`
+- [x] **Phone screenshots (1170 × 2340, mock data)**: `design/store/google-play/screenshots/01-overview-agents.png` .. `05-models-matrix.png`
+- [x] **Japanese translation (`ja-JP`)** of the store text (above)

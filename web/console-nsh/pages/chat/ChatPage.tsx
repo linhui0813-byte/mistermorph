@@ -23,6 +23,7 @@ import { ChatLoadError } from "../../components/chat/ChatLoadError";
 import { TodoJobBar } from "../../components/chat/TodoJobBar";
 import { t } from "../../components/chat/i18n";
 import { RawJsonDialog } from "../../components/shared/RawJsonDialog";
+import { LogoMark } from "../../components/shared/LogoMark";
 import { WorkspaceDirPickerDialog } from "../../components/shared/WorkspaceDirPickerDialog";
 import { onSystemBack, SystemBackScope } from "../../lib/systemBack";
 import { dropHiddenFocus } from "../../lib/platform";
@@ -127,9 +128,9 @@ function Composer(props: { conversation: Conversation; landing?: boolean; onFoot
       sendLabel={c.composerActionLabel()}
       inputHistory={c.composerInputHistory()}
       commands={c.composerCommands()}
-      skills={c.composerSkills()}
-      skillsLoading={c.composerSkillsLoading()}
-      skillsError={c.composerSkillsError()}
+      skills={c.directCoderActive() ? [] : c.composerSkills()}
+      skillsLoading={!c.directCoderActive() && c.composerSkillsLoading()}
+      skillsError={c.directCoderActive() ? "" : c.composerSkillsError()}
       suggestionLabels={{
         commands: t("chat_composer_suggestions_commands"),
         skills: t("chat_composer_suggestions_skills"),
@@ -140,6 +141,7 @@ function Composer(props: { conversation: Conversation; landing?: boolean; onFoot
       llmProfileValue={c.composerLLMProfile()}
       llmProfileLabel={t("chat_llm_profile_label")}
       onLLMProfileChange={(value) => c.setLLMProfile(value)}
+      profileBadge={c.composerProfileBadge()}
       editQuote={c.messageEdit()?.text}
       editLabels={{
         title: t("chat_message_edit_title"),
@@ -157,7 +159,7 @@ function Composer(props: { conversation: Conversation; landing?: boolean; onFoot
             ? t("chat_composer_voice_stop")
             : t("chat_composer_voice")
       }
-      talkAvailable={c.talk.available()}
+      talkAvailable={c.directCoderActive() ? false : c.talk.available()}
       talkState={c.talk.state()}
       talkLevel={c.talk.level()}
       talkLabels={{
@@ -183,7 +185,7 @@ function Composer(props: { conversation: Conversation; landing?: boolean; onFoot
         previewOff: t("chat_composer_voice_preview_off"),
       }}
       onSubmit={(options) => void c.submitTask(options)}
-      onAttach={() => c.openWorkspaceBrowser({ pending: true })}
+      onAttach={c.selectedTopicCoder() ? undefined : () => c.openWorkspaceBrowser({ pending: true })}
       onUpload={() => void c.openComposerFilePicker()}
       onUploadFrom={(source) => void c.openComposerFilePicker(source)}
       uploadSourceLabels={{
@@ -651,13 +653,19 @@ export function ChatPage() {
   });
   const soloWide = () => c.soloMode() && !c.mobileTopicSplitEnabled();
   const soloAtLeft = () => soloWide() && !c.soloThreadsAtRight();
-  // The panel toggle shows on a wide window beside an open conversation, and while the panel is open.
+  // The panel toggle shows on a wide window beside an open conversation, and while the workspace panel is open.
   const workspaceToggleShown = () =>
     !c.mobileMode() &&
+    c.workspaceSidebarAvailable() &&
     (c.desktopRightPanelVisible() ||
-      (c.consoleTopicsEnabled() && c.workspaceSidebarAvailable() && c.showChatPane() && !(c.showChatPlaceholder() && !c.chatLoadErrorFull())));
-  // The canvas toggle stands beside the panel toggle once the conversation has a canvas.
-  const canvasToggleShown = () => workspaceToggleShown() && c.canvas.available();
+      (c.consoleTopicsEnabled() && c.showChatPane() && !(c.showChatPlaceholder() && !c.chatLoadErrorFull())));
+  // The canvas toggle stands beside the panel toggle once the conversation (or draft) has a canvas.
+  const canvasToggleShown = () =>
+    !c.mobileMode() &&
+    c.canvasSidebarAvailable() &&
+    c.canvas.available() &&
+    (c.desktopRightPanelVisible() ||
+      (c.consoleTopicsEnabled() && c.showChatPane() && !(c.showChatPlaceholder() && !c.chatLoadErrorFull())));
   // The incognito button: on the new-topic page it turns the mode on for the topic to come; in an
   // incognito topic it is on, and a press leaves the topic (which erases it). On a phone it is in the bar.
   const incognitoToggleShown = () => !c.mobileMode() && c.incognitoButtonShown();
@@ -694,7 +702,9 @@ export function ChatPage() {
     backTitle: panes.held(slot, () => view.mobileBackTitle()),
     title: panes.held(slot, () => (view.mobileTopicSplitEnabled() ? view.mobileBarTitle() : t("chat_title"))),
     workspace: panes.held(slot, () => view.mobileTopicSplitEnabled() && view.showChatPane() && view.workspaceSidebarAvailable()),
+    canvas: panes.held(slot, () => view.mobileTopicSplitEnabled() && view.showChatPane() && view.canvasSidebarAvailable() && view.canvas.available()),
     avatar: panes.held(slot, () => view.mobileBarAvatar()),
+    coder: panes.held(slot, () => view.mobileBarCoder()),
   });
   // The phone's floating bar (components/frame/phoneBar.tsx): the back circle, the middle, the pill.
   // Solo's own conversation has its name in an island that is the mode menu's trigger; a topic an
@@ -724,13 +734,20 @@ export function ChatPage() {
         image={<WorkerProfileImage profileImageStyle={bar.avatar()?.profileImageStyle ?? ""} size={ISLAND_IMAGE} testID={`chat-bar-avatar.${bar.avatar()?.profileImageStyle ?? ""}`} />}
         testID="chat-bar-island"
       />
+    ) : bar.coder() ? (
+      <PhoneBarIsland
+        title={bar.title()}
+        note={bar.coder()?.note}
+        image={<LogoMark src={bar.coder()?.logo} shape="circle" size={ISLAND_IMAGE} testID="chat-bar-coder" />}
+        testID="chat-bar-island"
+      />
     ) : undefined;
   const mobileBack = (view: ChatController, bar: ReturnType<typeof barOf>) =>
     bar.back() ? <BackButton title={bar.backTitle()} onPress={() => view.mobileBack()} testID="chat-back" /> : undefined;
   // The bar ends in the toolbar pill, as the wide window's top right corner does: in Solo mode
   // Solo's dashboard (a sheet here) and the workspace panel, else the workspace panel alone.
   const mobileActions = (view: ChatController, bar: ReturnType<typeof barOf>) =>
-    (view.soloMode() && hasThreadsButton(view)) || bar.workspace() || view.incognitoButtonShown() ? (
+    (view.soloMode() && hasThreadsButton(view)) || bar.workspace() || bar.canvas() || view.incognitoButtonShown() ? (
       <ToolbarPill glass testID={view.soloMode() ? "chat-toolbar" : "chat-bar-pill"}>
         <If when={view.incognitoButtonShown()}>
           <ToolbarPillToggle
@@ -744,6 +761,14 @@ export function ChatPage() {
         </If>
         <If when={view.soloMode() && hasThreadsButton(view)}>
           <ToolbarPillToggle
+            icon="PhPlus"
+            plain
+            label={t("solo_thread_new")}
+            selected={false}
+            onPress={() => view.startNewSoloThread()}
+            testID="solo-threads-new-mobile"
+          />
+          <ToolbarPillToggle
             icon="PhSquaresFour"
             plain
             label={t("solo_dashboard_title")}
@@ -752,7 +777,7 @@ export function ChatPage() {
             testID="chat-solo-threads-button"
           />
         </If>
-        <If when={bar.workspace() && view.canvas.available()}>
+        <If when={bar.canvas()}>
           <ToolbarPillToggle
             icon="PhAppWindow"
             plain
@@ -818,7 +843,7 @@ export function ChatPage() {
             list does not show through it as it slides in or out (a new topic is mostly empty).
             The test id says so (`chat-conversation-pane.paper`). */}
         <View
-          class={`flex-1 ${panes.paper(slot)}`}
+          class={`${c.desktopCanvasMaximized() ? "hidden" : "flex-1"} ${panes.paper(slot)}`}
           style={
             soloWide()
               ? { transform: [{ translateX: mainX }], opacity: mainInk }
@@ -885,7 +910,7 @@ export function ChatPage() {
               Solo's own, and before it (at its left) beside a topic: the row is then laid out from
               its end, which moves the dashboard without making it anew. */}
           <View
-            class={`min-w-0 flex-1 ${soloAtLeft() ? "flex-row-reverse" : "flex-row"}`}
+            class={`min-w-0 ${c.desktopCanvasMaximized() ? "" : "flex-1"} ${soloAtLeft() ? "flex-row-reverse" : "flex-row"}`}
             focusable={false}
             onLayout={({ bounds }) => rowWidth.set(bounds.size.width)}
             testID="chat-columns"
@@ -903,6 +928,7 @@ export function ChatPage() {
                 onOpenChange={(open) => c.chooseSoloGroups(open)}
                 onOpenTopic={(id, topic) => c.openTopicFromSolo(id, topic)}
                 onSeeAll={(page) => c.openSoloOverview(page)}
+                onNewThread={() => c.startNewSoloThread()}
                 selected={c.soloOpenTopicID()}
                 home={{ selected: c.soloConversationShown(), onPress: () => c.backToSolo() }}
                 top={
@@ -923,8 +949,8 @@ export function ChatPage() {
             {/* A canvas is a page of its own: the panel is wider while it shows one, and as wide
                 as its edge was dragged to, up to the conversation's own width. */}
             <View
-              class="relative pl-1"
-              style={{ width: c.desktopCanvasSidebarVisible() ? canvasPaneWidth(canvasRoom()) : SIDE_WIDTH }}
+              class={`relative pl-1 ${c.desktopCanvasMaximized() ? "flex-1" : ""}`}
+              style={c.desktopCanvasMaximized() ? undefined : { width: c.desktopCanvasSidebarVisible() ? canvasPaneWidth(canvasRoom()) : SIDE_WIDTH }}
               testID="chat-right-panel"
             >
               {/* The toolbar pill lies over the tab row's end: its room is kept there. */}
@@ -934,7 +960,7 @@ export function ChatPage() {
               >
                 <CanvasPanel c={c} class="flex-1" trailing={<View style={{ width: chatToolbarWidth(toolbarCount()) }} />} />
               </If>
-              <If when={c.desktopCanvasSidebarVisible()}>
+              <If when={c.desktopCanvasSidebarVisible() && !c.desktopCanvasMaximized()}>
                 <CanvasPaneResizer room={canvasRoom} offset={4} />
               </If>
             </View>
@@ -993,7 +1019,7 @@ export function ChatPage() {
         <WorkspaceSheet open={c.mobileWorkspaceSidebarVisible()} onClose={() => c.closeMobileWorkspaceSidebar()}>
           <WorkspacePanel c={c} class="flex-1" phone />
         </WorkspaceSheet>
-        <WorkspaceSheet open={c.mobileCanvasSidebarVisible()} onClose={() => c.shutCanvasSidebar()}>
+        <WorkspaceSheet open={c.mobileCanvasSidebarVisible()} onClose={() => c.shutCanvasSidebar()} wide>
           <CanvasPanel c={c} class="flex-1" phone />
         </WorkspaceSheet>
         <WorkspaceDirPickerDialog
