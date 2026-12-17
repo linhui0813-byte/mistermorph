@@ -31,17 +31,19 @@ type authorization struct {
 }
 
 type Turn struct {
+	Side           bool `json:",omitempty"` // Keep isolation even if the task record is removed.
 	ID, Role, Text string
 	At             time.Time
 }
 
 type task struct {
-	Scope                         authorization
-	ID, Request, Generation, Text string
-	State                         string
-	Created                       time.Time
-	Delayed                       bool
-	Approval                      string
+	Scope                            authorization
+	ID, Request, Generation, Text    string
+	State                            string
+	Created                          time.Time
+	Delayed, Side, Queued, Streaming bool
+	Monitor, AllowDelayed            bool
+	Approval                         string
 }
 
 type installationState struct {
@@ -207,7 +209,7 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 		if c.From.Organization != nil {
 			organization = *c.From.Organization
 		}
-		if !state.Enabled || b == nil || b.Bot != c.Bot || b.User != c.From.User || b.Organization != organization ||
+		if c.ChatType != "single" || c.ChatID != "" || !identifier(c.RequestID) || !identifier(c.MessageID) || !state.Enabled || b == nil || b.Bot != c.Bot || b.User != c.From.User || b.Organization != organization ||
 			generation == "" || !verifiedCreated.After(b.Activated) || verifiedCreated.After(now) ||
 			now.Sub(verifiedCreated) > 5*time.Minute {
 			return errScope
@@ -222,6 +224,11 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 			return errNoChange
 		}
 		state.Receipts[receipt] = now.Add(7 * 24 * time.Hour)
+		callbackKey := fingerprint(state.Key, "callback\x00"+generation+"\x00"+c.RequestID)
+		if _, used := state.Receipts[callbackKey]; used {
+			return nil
+		}
+		state.Receipts[callbackKey] = now.Add(7 * 24 * time.Hour)
 		scope := authorization{Binding: b.Handle, Epoch: state.Epoch}
 		if c.Type != "text" {
 			state.Deliveries[randomToken()] = delivery{
@@ -231,7 +238,7 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 			}
 			return nil
 		}
-		if c.Text == nil || len(c.Quote) != 0 {
+		if c.Text == nil || strings.TrimSpace(c.Text.Content) == "" || len(c.Quote) != 0 {
 			return nil
 		}
 		if c.Text.Content == "/clear" {
@@ -259,12 +266,52 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 			ID:    "wcom-" + randomToken(), Request: c.RequestID, Generation: generation,
 			Text: c.Text.Content, State: "pending", Created: now,
 		}
-		if len(state.Tasks) >= 1024 {
-			return errState
+		var primary task
+		waiting, sides := 0, 0
+		for _, prior := range state.Tasks {
+			if prior.Scope != scope {
+				continue
+			}
+			switch prior.State {
+			case "pending", "running", "approval_ready", "approval_wait", "peer_wait":
+				if prior.Side {
+					sides++
+					continue
+				}
+				waiting++
+				if primary.ID == "" || prior.Created.Before(primary.Created) {
+					primary = prior
+				}
+			}
+		}
+		notice := func(content string) error {
+			d := statusDelivery(result, now)
+			d.Content = content
+			state.Deliveries[result.ID] = d
+			result = task{}
+			return nil
+		}
+		if statusQuestion(result.Text) {
+			if primary.ID == "" {
+				return notice("No active task.")
+			}
+			return notice(taskLabel(primary.ID) + primary.State)
+		}
+		result.Monitor = monitorRequest(result.Text)
+		result.Side = waiting > 0 && chatQuestion(result.Text) && !result.Monitor
+		result.Queued = waiting > 0 && !result.Side
+		delayed := len(approvalEnabled) > 0 && approvalEnabled[0]
+		if len(state.Tasks) >= 1024 || (result.Side && sides >= 2) || (result.Queued && (!delayed || waiting >= 8)) {
+			return notice("Busy. This request was not started or queued.")
+		}
+		result.AllowDelayed = delayed
+		if delayed && (result.Queued || result.Monitor) {
+			result.Delayed = true
+			state.Deliveries[result.ID+":status"] = statusDelivery(result, now)
 		}
 		b.Eligible = true
 		state.Tasks[result.ID] = result
-		state.addTurn(Turn{ID: result.ID, Role: "user", Text: result.Text, At: now})
+		state.addTurn(Turn{ID: result.ID, Side: result.Side, Role: "user", Text: result.Text, At: now})
 
 		return nil
 	}, nil)
@@ -318,17 +365,24 @@ func (s *store) maintain(ctx context.Context, generation string, now time.Time, 
 				delete(state.Approvals, t.Approval)
 				delete(state.Deliveries, id)
 				changed = true
-			case t.State == "pending" && !now.Before(t.Created.Add(time.Hour)):
+			case (t.State == "pending" || t.State == "running") && !now.Before(t.Created.Add(time.Hour)):
 				t.State, t.Text = "expired", ""
+				if delayed {
+					state.terminalNotice(t, "Task timed out.", now)
+				}
 				state.Tasks[id], changed = t, true
 			case (t.State == "approval_wait" || t.State == "approval_ready") && !now.Before(state.Approvals[t.Approval].Record.ExpiresAt):
 				t.State = "expired"
+				if delayed {
+					t.Delayed = true
+					state.terminalNotice(t, "Approval timed out.", now)
+				}
 				state.Tasks[t.ID] = t
 				delete(state.Approvals, t.Approval)
 				delete(state.Deliveries, t.ID+":approval")
 				changed = true
 			case delayed && !t.Delayed && (t.State == "pending" || t.State == "running") &&
-				(t.Generation != generation || !now.Before(t.Created.Add(2*time.Second))):
+				(t.Generation != generation || !now.Before(t.Created.Add(400*time.Millisecond))):
 				t.Delayed = true
 				state.Tasks[id], changed = t, true
 				if t.Generation == generation {

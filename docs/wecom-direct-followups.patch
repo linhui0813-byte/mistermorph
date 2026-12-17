@@ -1,0 +1,1166 @@
+diff --git a/internal/wecom/confirmed_chat.go b/internal/wecom/confirmed_chat.go
+--- a/internal/wecom/confirmed_chat.go
++++ b/internal/wecom/confirmed_chat.go
+@@ -90,6 +90,7 @@
+ 	var next *chatChallenge
+ 	var request Request
+ 	var grant *ownerGrant
++	var side *directReply
+ 	deadline := received.Add(ackBudget)
+ 	// Decide from local syntax only, before taking the store lock. Keep the
+ 	// five-second admission checks below even for a longer text response.
+@@ -163,15 +164,33 @@
+ 			return nil
+ 		}
+ 		if full {
+-			// Consume even a busy delivery. It must not become an action if
+-			// retried later, or reuse another task’s passive callback.
+-			if len(r.active) != 0 || r.quickReply != nil || r.ownerBusy(state) {
++			// Reserve the callback separately, including refusals without a task.
++			key := fingerprint(state.Key, "direct-callback\x00"+c.RequestID)
++			if _, used := state.Receipts[key]; used {
+ 				return nil
+ 			}
++			if len(state.Receipts) >= maxChatReceipts {
++				return errScope
++			}
++			state.Receipts[key] = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+ 			for _, prior := range state.Tasks {
+ 				if prior.Generation == generation && prior.Request == c.RequestID {
+ 					return nil
+ 				}
++			}
++			if len(r.active) != 0 || r.quickReply != nil || r.ownerBusy(state) || statusQuestion(text) || len(state.Tasks) >= 1024 {
++				side = &directReply{consent: r.console, scope: scope, generation: generation, request: c.RequestID, stream: randomToken(), created: received}
++				if statusQuestion(text) {
++					side.content = "No active task."
++					if r.ownerBusy(state) && r.owner.console == r.console {
++						status := state.Tasks[r.owner.id].State
++						if r.owner.waiting {
++							status = "Waiting for approval in Console."
++						}
++						side.content = taskLabel(r.owner.id) + status
++					}
++				}
++				return nil
+ 			}
+ 		}
+ 		if confirm || (direct && !chrome) {
+@@ -209,6 +228,7 @@
+ 				grant = &ownerGrant{id: t.ID, scope: scope, generation: generation, digest: fingerprint(state.Key, text), deadline: deadline, shortcutSent: shortcutSent, chromeIssued: chromeIssued, priorRelease: request.PreviousRelease}
+ 				if full {
+ 					grant.console = r.console
++					grant.monitor = monitorRequest(text)
+ 					grant.consoleStart = consoleStart
+ 					grant.memory = state.Binding.memoryConsent
+ 				}
+@@ -240,6 +260,9 @@
+ 	}, func() error {
+ 		// store.access invokes start only after persistence, never for a
+ 		// duplicate receipt, a failed write or a canceled context.
++		if side != nil && !r.OwnerSuspended() && time.Now().Before(received.Add(ackBudget)) {
++			r.startReply(ctx, side, text)
++		}
+ 		if request.ID != "" {
+ 			// The durable write can itself overlap suspension.
+ 			if r.OwnerSuspended() || !time.Now().Before(received.Add(ackBudget)) {
+@@ -255,7 +278,7 @@
+ 		}
+ 		return nil
+ 	})
+-	if full && request.ID == "" {
++	if full && request.ID == "" && side == nil {
+ 		slog.Info("wecom_direct_not_admitted", "rejected", err != nil)
+ 	}
+ 	if err != nil && request.ID != "" {
+diff --git a/internal/wecom/confirmed_owner.go b/internal/wecom/confirmed_owner.go
+--- a/internal/wecom/confirmed_owner.go
++++ b/internal/wecom/confirmed_owner.go
+@@ -14,6 +14,8 @@
+ // (including its change/start callbacks), or under store.mu. In particular an
+ // Agent Link dispatch may already hold the node lock and must not take r.mu.
+ type ownerGrant struct {
++	monitor, acknowledged, waiting, reported bool
++
+ 	console                *consoleConsent
+ 	consoleStart           time.Time
+ 	consoleRunning         bool
+diff --git a/internal/wecom/console.go b/internal/wecom/console.go
+--- a/internal/wecom/console.go
++++ b/internal/wecom/console.go
+@@ -10,6 +10,7 @@
+ // ConsoleBridge is installed only by the authenticated local Console. Validation
+ // is local, not inference. The bridge receives only the paired owner’s text.
+ type ConsoleBridge struct {
++	Chat  func(context.Context, string) (string, error)
+ 	Valid func(string) bool
+ 	Run   func(context.Context, *Runtime, Request) (string, error)
+ }
+@@ -93,6 +94,7 @@
+ 		slog.Warn("wecom_direct_access_change_denied", "enable", enable)
+ 		return err
+ 	}
++	r.dropReplies()
+ 	r.chat, r.dialog, r.console, r.consoleNonce = nil, dialog{}, next, ""
+ 	if !enable && r.owner != nil && r.owner.console != nil {
+ 		if stop := r.active[r.owner.id]; stop != nil {
+diff --git a/internal/wecom/continuity.go b/internal/wecom/continuity.go
+--- a/internal/wecom/continuity.go
++++ b/internal/wecom/continuity.go
+@@ -129,6 +129,7 @@
+ 	if r.console != nil {
+ 		r.chat = nil
+ 	}
++	r.dropReplies()
+ 	r.console, r.consoleNonce = nil, ""
+ 	if !enabled && r.owner != nil && r.owner.memory != "" {
+ 		if stop := r.active[r.owner.id]; stop != nil {
+diff --git a/internal/wecom/runtime.go b/internal/wecom/runtime.go
+--- a/internal/wecom/runtime.go
++++ b/internal/wecom/runtime.go
+@@ -129,6 +129,7 @@
+ 	pairing      *challenge
+ 	chat         *chatChallenge
+ 	quickReply   *privateReply
++	replies      map[string]*directReply
+ 	owner        *ownerGrant // volatile; guarded by store.mu
+ 	active       map[string]context.CancelFunc
+ 	workers      sync.WaitGroup
+@@ -289,7 +290,7 @@
+ 		r.peer.Node.SetWeComRoutes(agentlink.WeComRoutes{Receive: r.receivePeer, Dispatch: r.dispatchPeer, Failed: r.failPeer})
+ 		defer r.peer.Node.SetWeComRoutes(agentlink.WeComRoutes{})
+ 	}
+-	c := connection{bot: r.config.Bot, secret: r.config.Secret, dial: r.dial, tick: r.tick, reconnect: r.reconnect}
++	c := connection{bot: r.config.Bot, secret: r.config.Secret, dial: r.dial, tick: r.streamTick, reconnect: r.reconnect}
+ 	c.acknowledge = func(ctx context.Context, generation string, ack frame) {
+ 		_ = r.store.settle(ctx, generation, ack, time.Now())
+ 	}
+@@ -328,6 +329,7 @@
+ 	if status == connected {
+ 		r.connectedAt = time.Now()
+ 	} else {
++		r.dropReplies()
+ 		r.connectedAt = time.Time{}
+ 		r.consoleNonce = "" // never reuse a browser decision or task across connections
+ 		r.dialog = dialog{}
+@@ -371,9 +373,13 @@
+ }
+ 
+ func (r *Runtime) tick(ctx context.Context, generation string, write func(frame) error) {
+-	r.mu.Lock()
+-	defer r.mu.Unlock()
+-	if r.blocked || r.OwnerSuspended() {
++	r.streamTick(ctx, generation, write, nil)
++}
++
++func (r *Runtime) streamTick(ctx context.Context, generation string, write func(frame) error, ready streamReady) {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if r.blocked || r.OwnerSuspended() || (r.console != nil && (r.status != connected || generation == "" || (r.generation != "" && generation != r.generation))) {
+ 		return
+ 	}
+ 	r.generation = generation
+@@ -382,7 +388,8 @@
+ 		if r.WebShortcuts() && r.chat != nil {
+ 			r.writeChallenge(ctx, generation, write)
+ 		}
+-		r.writePrivateReply(ctx, generation, write)
++		r.writePrivateReply(ctx, generation, write, ready)
++		r.writeDirect(ctx, generation, write, ready)
+ 		return
+ 	}
+ 	if r.chat != nil {
+@@ -501,7 +508,20 @@
+ 	}
+ 	if err == nil {
+ 		if request.console {
+-			answer, err = r.config.Console.Run(ctx, r, request)
++			// Reserve wire time within the original grant, including when
++			// the Console worker reaches its deadline.
++			deadline, _ := ctx.Deadline()
++			work, stop := context.WithDeadline(ctx, deadline.Add(-PrivateReplyGrace))
++			answer, err = r.config.Console.Run(work, r, request)
++			if work.Err() == context.DeadlineExceeded {
++				err = work.Err()
++			}
++			stop()
++			if errors.Is(err, context.DeadlineExceeded) {
++				answer, err = "Task timed out.", nil
++			} else if err != nil || strings.TrimSpace(answer) == "" {
++				answer, err = "Task failed. Check Console.", nil
++			}
+ 		} else {
+ 			answer, err = r.answer(ctx, request)
+ 		}
+@@ -712,6 +732,7 @@
+ 			slog.Info("wecom_direct_control", "action", action)
+ 		}
+ 		if !r.blocked {
++			r.dropReplies()
+ 			r.console = retained
+ 		}
+ 		r.consoleNonce = ""
+@@ -863,6 +884,7 @@
+ }
+ 
+ func (r *Runtime) stopLocked() {
++	r.dropReplies()
+ 	r.blocked = true
+ 	r.console, r.consoleNonce = nil, ""
+ 	r.dialog = dialog{}
+diff --git a/internal/wecom/hands_free.go b/internal/wecom/hands_free.go
+--- a/internal/wecom/hands_free.go
++++ b/internal/wecom/hands_free.go
+@@ -6,9 +6,8 @@
+ 	"time"
+ )
+ 
+-// WeCom long connections allow a normal reply within 24h of the callback.
+-// We send one finished frame on the original connection, not an open stream.
+ // The extra time is for a bounded public read, output checks and the wire write.
++// Only direct Console streams can precede the final with progress updates.
+ const (
+ 	MaxPrivateInference = 900 * time.Second
+ 	PrivateReplyGrace   = 5 * time.Second
+@@ -81,7 +80,15 @@
+ 		if g := r.owner; g.console != nil && (g.console != r.console || !g.consoleRunning) {
+ 			return errScope
+ 		}
+-		f, err := finishedReply(t.Request, randomToken(), answer)
++		stream := randomToken()
++		if req.console {
++			stream = t.ID
++			if len(answer)+len(taskLabel(t.ID)) > passiveLimit {
++				answer = "Open Console to see the full reply."
++			}
++			answer = taskLabel(t.ID) + answer
++		}
++		f, err := finishedReply(t.Request, stream, answer)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -98,8 +105,11 @@
+ 
+ // Called by the session owner with r.mu held. Never send a second time,
+ // even if the socket write may have failed. Never use a different callback.
+-func (r *Runtime) writePrivateReply(ctx context.Context, generation string, write func(frame) error) {
++func (r *Runtime) writePrivateReply(ctx context.Context, generation string, write func(frame) error, ready streamReady) {
+ 	p := r.quickReply
++	if p != nil && ready != nil && !ready(p.body.Headers.RequestID, true) {
++		return // Keep the reply for a later tick and revalidate the grant then.
++	}
+ 	r.quickReply = nil
+ 	if p == nil || r.blocked || r.status != connected || generation == "" || r.generation != generation {
+ 		return
+@@ -111,7 +121,12 @@
+ 			return errScope
+ 		}
+ 		return nil
+-	}, func() error { return write(p.body) }, false)
++	}, func() error {
++		if r.OwnerSuspended() {
++			return errScope
++		}
++		return write(p.body)
++	}, false)
+ 	if err == nil {
+ 		state = "sent_unverified"
+ 	}
+diff --git a/internal/wecom/protocol.go b/internal/wecom/protocol.go
+--- a/internal/wecom/protocol.go
++++ b/internal/wecom/protocol.go
+@@ -25,8 +25,9 @@
+ var errFrame = errors.New("invalid WeCom frame")
+ 
+ type frame struct {
+-	Command string `json:"cmd,omitempty"`
+-	Headers struct {
++	approvalUpdate bool   // local permission for one intermediate decision notice
++	Command        string `json:"cmd,omitempty"`
++	Headers        struct {
+ 		RequestID string `json:"req_id"`
+ 	} `json:"headers"`
+ 	Body json.RawMessage `json:"body,omitempty"`
+@@ -163,12 +164,16 @@
+ }
+ 
+ func finishedReply(request, stream, content string) (frame, error) {
++	return streamReply(request, stream, content, true)
++}
++
++func streamReply(request, stream, content string, finish bool) (frame, error) {
+ 	if !identifier(request) || !identifier(stream) || content == "" || !utf8.ValidString(content) || len(content) > passiveLimit {
+ 		return frame{}, errFrame
+ 	}
+ 	return command(respond, request, map[string]any{
+ 		"msgtype": "stream",
+-		"stream":  map[string]any{"id": stream, "finish": true, "content": content},
++		"stream":  map[string]any{"id": stream, "finish": finish, "content": content},
+ 	}), nil
+ }
+ 
+diff --git a/internal/wecom/followup.go b/internal/wecom/followup.go
+new file mode 100644
+--- /dev/null
++++ b/internal/wecom/followup.go
+@@ -0,0 +1,40 @@
++package wecom
++
++import "strings"
++
++// Syntax selects a less privileged route only. It never grants an action.
++func statusQuestion(text string) bool {
++	s := strings.Trim(strings.ToLower(strings.TrimSpace(text)), " ?？!！。")
++	switch s {
++	case "how is it coming along", "how is that going", "how’s that going", "are you still working", "any progress",
++		"how is the monitor doing", "how’s it going", "is it still running", "what is the status", "any news",
++		"how is the task going", "what’s the status", "monitor status", "task status", "进展如何",
++		"进度怎么样了", "现在进度如何", "监控怎么样了", "有结果了吗", "还在跑吗",
++		"处理得怎么样了", "status", "progress", "any update", "any updates",
++		"what's the status", "how is it going", "how's it going", "still running", "is it done",
++		"进度", "状态", "怎么样了", "好了没", "好了吗",
++		"现在怎么样了", "有进展吗", "还在监控吗", "进度如何", "现在什么情况":
++		return true
++	}
++	return false
++}
++
++func chatQuestion(text string) bool {
++	s := strings.ToLower(strings.TrimSpace(text))
++	for _, prefix := range []string{"what ", "who ", "why ", "how ", "when ", "where ", "explain ", "tell me ", "translate ", "hello", "你好", "请问", "什么是", "解释", "翻译", "讲个", "写一首"} {
++		if strings.HasPrefix(s, prefix) {
++			return true
++		}
++	}
++	return s == "hi" || strings.HasSuffix(s, "?") || strings.HasSuffix(s, "？") || strings.HasSuffix(s, "吗")
++}
++
++func monitorRequest(text string) bool {
++	s := strings.ToLower(text)
++	for _, word := range []string{"monitor", "watch ", "wait for", "keep checking", "监控", "盯着", "持续检查"} {
++		if strings.Contains(s, word) {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/internal/wecom/direct_followup.go b/internal/wecom/direct_followup.go
+new file mode 100644
+--- /dev/null
++++ b/internal/wecom/direct_followup.go
+@@ -0,0 +1,171 @@
++package wecom
++
++import (
++	"context"
++	"strings"
++	"time"
++)
++
++// Only the socket owner writes. Side requests never carry an owner grant,
++// a Console topic, a transcript or a tool registry. Protected by Runtime.mu.
++type directReply struct {
++	consent                              *consoleConsent
++	scope                                authorization
++	generation, request, stream, content string
++	created                              time.Time
++	cancel                               context.CancelFunc
++	acknowledged                         bool
++}
++
++func (r *Runtime) dropReplies() {
++	for _, p := range r.replies {
++		if p.cancel != nil {
++			p.cancel()
++		}
++	}
++	r.replies = nil
++}
++
++func (r *Runtime) directCurrent(s *installationState, p *directReply) bool {
++	return !r.blocked && !r.OwnerSuspended() && r.status == connected && r.generation == p.generation &&
++		r.console == p.consent && p.consent.matches(s) && s.authorized(p.scope) && time.Since(p.created) < MaxPrivateInference+PrivateReplyGrace && time.Now().UTC().Before(p.created.UTC().Add(MaxPrivateInference+PrivateReplyGrace))
++}
++
++func (r *Runtime) startReply(ctx context.Context, p *directReply, text string) {
++	if r.replies == nil {
++		r.replies = make(map[string]*directReply)
++	}
++	r.replies[p.request] = p
++	if p.content != "" {
++		return
++	}
++	n := 0
++	for _, other := range r.replies {
++		if other.cancel != nil {
++			n++
++		}
++	}
++	if n >= 2 || r.config.Console.Chat == nil || !chatQuestion(text) || monitorRequest(text) {
++		p.content = "Busy. This request was not started or queued."
++		return
++	}
++	child, cancel := context.WithDeadline(ctx, p.created.Add(MaxPrivateInference))
++	p.cancel = cancel
++	r.workers.Add(1)
++	go func() {
++		defer r.workers.Done()
++		defer cancel()
++		r.mu.Lock()
++		err := r.store.view(child, func(s *installationState) error {
++			if r.replies[p.request] != p || !r.directCurrent(s, p) {
++				return errScope
++			}
++			return nil
++		})
++		r.mu.Unlock()
++		var answer string
++		if err == nil {
++			answer, err = r.config.Console.Chat(child, text)
++		}
++		r.mu.Lock()
++		defer r.mu.Unlock()
++		if r.replies[p.request] != p {
++			return
++		}
++		if child.Err() == context.DeadlineExceeded {
++			answer = "Question timed out."
++		} else if err != nil || strings.TrimSpace(answer) == "" || len(answer) > passiveLimit {
++			answer = "Could not answer that question."
++		}
++		p.content = answer
++	}()
++}
++
++// Called only for the exact task observed by the Console bridge.
++func (r *Runtime) ConsoleDecision(ctx context.Context, q Request, waiting bool) {
++	_ = r.checkOwnerRun(ctx, q, func() error {
++		if q.console && r.owner.consoleRunning && r.owner.console == r.console {
++			r.owner.waiting = waiting
++		}
++		return nil
++	})
++}
++
++func (r *Runtime) writeDirect(ctx context.Context, generation string, write func(frame) error, ready streamReady) {
++	if r.console == nil || generation == "" || r.status != connected {
++		return
++	}
++	// Prefer completed side answers. Each tick rechecks the original consent
++	// and scope, even when an earlier tick was waiting for a progress ACK.
++	for _, done := range []bool{true, false} {
++		for key, p := range r.replies {
++			if (p.content != "") != done || (!done && (ready == nil || p.acknowledged || time.Since(p.created) < 400*time.Millisecond)) {
++				continue
++			}
++			if ready != nil && !ready(p.request, done) {
++				continue
++			}
++			content := p.content
++			if done {
++				delete(r.replies, key)
++			} else {
++				p.acknowledged = true
++				content = "Working on it."
++			}
++			body, err := streamReply(p.request, p.stream, content, done)
++			if err != nil {
++				continue
++			}
++			_ = r.store.access(ctx, func(s *installationState) error {
++				if generation != p.generation || !r.directCurrent(s, p) {
++					return errScope
++				}
++				return nil
++			}, func() error {
++				if r.OwnerSuspended() {
++					return errScope
++				}
++				return write(body)
++			}, false)
++			break
++		}
++	}
++	if ready == nil {
++		return
++	}
++	var f frame
++	_ = r.store.access(ctx, func(s *installationState) error {
++		g := r.owner
++		if g == nil || g.console != r.console || !g.console.matches(s) || g.generation != generation || g.memory != s.Binding.memoryConsent {
++			return errScope
++		}
++		t := s.Tasks[g.id]
++		if t.State != "running" || !r.ownerLive(t) || !s.authorized(t.Scope) || !ready(t.Request, false) {
++			return errScope
++		}
++		approval := g.waiting && !g.reported
++		var content string
++		switch {
++		case approval:
++			content = "Approval required. Review in Console."
++		case !g.acknowledged && (g.monitor || time.Since(t.Created) >= 400*time.Millisecond):
++			content = "Working on it."
++		default:
++			return errNoChange
++		}
++		var err error
++		f, err = streamReply(t.Request, t.ID, taskLabel(t.ID)+content, false)
++		if err != nil {
++			return err
++		}
++		f.approvalUpdate = approval
++		g.reported = g.reported || approval
++		g.acknowledged = true
++		return nil
++	}, func() error {
++		if r.OwnerSuspended() {
++			return errScope
++		}
++		return write(f)
++	}, false)
++}
+diff --git a/internal/wecom/direct_followup_test.go b/internal/wecom/direct_followup_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/wecom/direct_followup_test.go
+@@ -0,0 +1,221 @@
++package wecom
++
++import (
++	"context"
++	"errors"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestDirectFollow(t *testing.T) {
++	for _, mode := range []string{"one-shot", "success", "timeout", "failure", "revoke", "disconnect"} {
++		t.Run(mode, func(t *testing.T) {
++			r := consoleFixture(t)
++			ctx := t.Context()
++			release := make(chan struct{})
++			started := make(chan Request, 2)
++			r.config.Console.Run = func(ctx context.Context, r *Runtime, q Request) (string, error) {
++				if err := r.StartConsole(ctx, q, func(topic string) error { return nil }); err != nil {
++					return "", err
++				}
++				if err := r.CheckConsole(ctx, q, false); err != nil {
++					return "", err
++				}
++				started <- q
++				select {
++				case <-ctx.Done():
++					return "", ctx.Err()
++				case <-release:
++				}
++				switch mode {
++				case "timeout":
++					return "", context.DeadlineExceeded
++				case "failure":
++					return "", errors.New("sensitive detail")
++				}
++				return "monitor finished", nil
++			}
++			sideRelease := make(chan struct{})
++			r.config.Console.Chat = func(ctx context.Context, text string) (string, error) {
++				if text != "What is 2+2?" {
++					t.Error("wrong side text")
++				}
++				select {
++				case <-sideRelease:
++					return "four", nil
++				case <-ctx.Done():
++					return "", ctx.Err()
++				}
++			}
++			plain := mode == "one-shot"
++			single := oneShotWire(t, r, "session")
++			gate := make(requestGate)
++			wire := func(request string, parts ...string) {
++				t.Helper()
++				if plain {
++					if request != "" {
++						request = "req-" + request
++					}
++					single(request, parts...)
++					return
++				}
++				count := 0
++				put := func(f frame) error {
++					count++
++					if f.Command != respond || f.Headers.RequestID != "req-"+request {
++						t.Errorf("wrong destination %q", f.Headers.RequestID)
++					}
++					for _, part := range parts {
++						if !strings.Contains(string(f.Body), part) {
++							t.Errorf("missing %q in %s", part, f.Body)
++						}
++					}
++					return nil
++				}
++				r.streamTick(ctx, "session", func(f frame) error { return gate.write(f, put) }, gate.ready)
++				if request == "" && count != 0 || request != "" && count != 1 {
++					t.Fatalf("unexpected writes %d for %q", count, request)
++				}
++			}
++			main := chatMessage(t, "main", "monitor build")
++			r.receive(ctx, "session", main)
++			eventually(t, func() bool { return len(started) > 0 })
++			q := <-started
++			if plain {
++				wire("")
++			} else {
++				wire("main", q.ID, `"finish":false`, "Working")
++			}
++			r.receive(ctx, "session", main)
++			r.receive(ctx, "session", chatMessage(t, "status", "any updates?"))
++			wire("status", "running", q.ID)
++			side := chatMessage(t, "math", "What is 2+2?")
++			r.receive(ctx, "session", side)
++			r.mu.Lock()
++			r.replies[side.RequestID].created = time.Now().Add(-time.Second)
++			r.mu.Unlock()
++			if plain {
++				wire("")
++			} else {
++				wire("math", "Working", `"finish":false`)
++			}
++			close(sideRelease)
++			eventually(t, func() bool {
++				r.mu.Lock()
++				defer r.mu.Unlock()
++				p := r.replies[side.RequestID]
++				return p != nil && p.content != ""
++			})
++			if !plain {
++				wire("") // A deferred side final must remain available.
++				gate.consumeAck(streamAck(side.RequestID, 0))
++			}
++			wire("math", "four", `"finish":true`)
++			side.MessageID += "changed"
++			r.receive(ctx, "session", side)
++			wire("")
++			r.receive(ctx, "session", chatMessage(t, "conflict", "run another job"))
++			wire("conflict", "not started")
++			r.ConsoleDecision(ctx, q, true)
++			wire("") // Still waiting for the receipt ACK.
++			r.receive(ctx, "session", chatMessage(t, "decision", "status"))
++			wire("decision", q.ID, "Waiting for approval")
++			if !plain {
++				gate.consumeAck(streamAck(main.RequestID, 0))
++				wire("main", q.ID, "Approval required", `"finish":false`)
++			}
++			r.ConsoleDecision(ctx, q, true)
++			wire("")
++			if mode == "disconnect" {
++				r.reportConnection(displaced)
++			}
++			close(release)
++			r.workers.Wait()
++			if !plain && mode != "disconnect" {
++				wire("")
++				if r.quickReply == nil {
++					t.Fatal("lost final while waiting for approval notice ACK")
++				}
++			}
++			if mode == "revoke" {
++				if err := r.SetConsole(ctx, consoleAccessForTest(t, r, true), false); err != nil {
++					t.Fatal(err)
++				}
++			}
++			gate.consumeAck(streamAck(main.RequestID, 0))
++			switch mode {
++			case "one-shot", "success":
++				wire("main", q.ID, "monitor finished", `"finish":true`)
++			case "timeout":
++				wire("main", q.ID, "timed out")
++			case "failure":
++				wire("main", q.ID, "failed")
++			case "disconnect":
++				r.reportConnection(connected)
++				r.receive(ctx, "new", main)
++				r.workers.Wait()
++			}
++			wire("")
++			if len(started) != 0 || len(loadState(t, r.store).Tasks) != 1 {
++				t.Fatal("replay or side action")
++			}
++		})
++	}
++}
++
++func TestDirectFollowSocket(t *testing.T) {
++	r := consoleFixture(t)
++	started := make(chan Request, 1)
++	release := make(chan struct{})
++	r.config.Console.Run = func(ctx context.Context, r *Runtime, q Request) (string, error) {
++		if err := r.StartConsole(ctx, q, func(string) error { return nil }); err != nil {
++			return "", err
++		}
++		if err := r.CheckConsole(ctx, q, false); err != nil {
++			return "", err
++		}
++		started <- q
++		select {
++		case <-release:
++			return "finished", nil
++		case <-ctx.Done():
++			return "", ctx.Err()
++		}
++	}
++	r.config.Console.Chat = func(context.Context, string) (string, error) { return "four", nil }
++	ctx, ws := streamSocket(t, r)
++	pushFrame(t, ws, undated("main", "monitor build"))
++	receipt := expectStream(t, ctx, ws, "req-main", "Working", `"finish":false`)
++	var q Request
++	select {
++	case q = <-started:
++	case <-ctx.Done():
++		t.Fatal("missing owner run")
++	}
++	stream := `"id":"` + q.ID + `"`
++	if !strings.Contains(string(receipt.Body), stream) {
++		t.Fatal("wrong receipt stream")
++	}
++	r.ConsoleDecision(ctx, q, true)
++	pushFrame(t, ws, undated("status", "status"))
++	expectStream(t, ctx, ws, "req-status", q.ID, "Waiting for approval", `"finish":true`)
++	pushFrame(t, ws, undated("side", "What is 2+2?"))
++	expectStream(t, ctx, ws, "req-side", "four", `"finish":true`)
++	ackFrame(t, ws, receipt)
++	notice := expectStream(t, ctx, ws, "req-main", stream, "Approval required", `"finish":false`)
++	r.ConsoleDecision(ctx, q, false)
++	close(release)
++	r.workers.Wait()
++	pushFrame(t, ws, undated("other", "status"))
++	expectStream(t, ctx, ws, "req-other", q.ID, "reply_pending")
++	ackFrame(t, ws, notice)
++	final := expectStream(t, ctx, ws, "req-main", stream, "finished", `"finish":true`)
++	ackFrame(t, ws, receipt)
++	ackFrame(t, ws, final)
++	pushFrame(t, ws, undated("after", "status"))
++	expectStream(t, ctx, ws, "req-after", "No active task")
++	if s := loadState(t, r.store); s.Tasks[q.ID].State != "sent_unverified" || len(s.Deliveries) != 0 || len(s.Turns) != 0 {
++		t.Fatal("unexpected direct delivery or history")
++	}
++}
+diff --git a/internal/wecom/session.go b/internal/wecom/session.go
+--- a/internal/wecom/session.go
++++ b/internal/wecom/session.go
+@@ -11,7 +11,10 @@
+ 	"github.com/gorilla/websocket"
+ )
+ 
+-const ackBudget = 5 * time.Second
++const (
++	ackBudget  = 5 * time.Second
++	socketTick = 200 * time.Millisecond
++)
+ 
+ var runningError = errors.New("WeCom connection already running")
+ 
+@@ -38,7 +41,7 @@
+ 	bot, secret string
+ 	dial        func(context.Context) (socket, error)
+ 	running     atomic.Bool
+-	tick        func(context.Context, string, func(frame) error)
++	tick        func(context.Context, string, func(frame) error, streamReady)
+ 	acknowledge func(context.Context, string, frame)
+ }
+ 
+@@ -148,10 +151,15 @@
+ 	generation := randomToken()
+ 	request := randomToken()
+ 	expected := subscribe
+-	write := func(f frame) bool {
+-		return ctx.Err() == nil && ws.SetWriteDeadline(time.Now().Add(ackBudget)) == nil && ws.WriteJSON(f) == nil
+-	}
+-	if !write(command(subscribe, request, map[string]string{"bot_id": c.bot, "secret": c.secret})) {
++	gate := make(requestGate)
++	put := func(f frame) error {
++		if ctx.Err() != nil || ws.SetWriteDeadline(time.Now().Add(ackBudget)) != nil {
++			return errNotWritten
++		}
++		return ws.WriteJSON(f)
++	}
++	write := func(f frame) error { return gate.write(f, put) }
++	if write(command(subscribe, request, map[string]string{"bot_id": c.bot, "secret": c.secret})) != nil {
+ 		return reconnecting, false
+ 	}
+ 	timer := time.NewTimer(ackBudget)
+@@ -159,8 +167,7 @@
+ 	heartbeat := time.NewTicker(30 * time.Second)
+ 	defer heartbeat.Stop()
+ 	healthy := false
+-	usedRequests := map[string]bool{request: true}
+-	work := time.NewTicker(200 * time.Millisecond)
++	work := time.NewTicker(socketTick)
+ 	defer work.Stop()
+ 	for {
+ 		select {
+@@ -172,22 +179,12 @@
+ 			return reconnecting, healthy
+ 		case <-work.C:
+ 			if healthy && c.tick != nil {
+-				c.tick(ctx, generation, func(f frame) error {
+-					if usedRequests[f.Headers.RequestID] {
+-						return errFrame
+-					}
+-					usedRequests[f.Headers.RequestID] = true
+-					if ctx.Err() != nil || ws.SetWriteDeadline(time.Now().Add(ackBudget)) != nil {
+-						return errNotWritten
+-					}
+-					return ws.WriteJSON(f)
+-				})
++				c.tick(ctx, generation, write, gate.ready)
+ 			}
+ 		case <-heartbeat.C:
+ 			if healthy && request == "" {
+ 				request, expected = randomToken(), ping
+-				usedRequests[request] = true
+-				if !write(command(ping, request, nil)) {
++				if write(command(ping, request, nil)) != nil {
+ 					return reconnecting, true
+ 				}
+ 				timer.Reset(ackBudget)
+@@ -215,8 +212,10 @@
+ 			if !healthy {
+ 				continue
+ 			}
+-			if f.Code != nil && c.acknowledge != nil {
+-				c.acknowledge(ctx, generation, f)
++			if f.Code != nil {
++				if !gate.consumeAck(f) && c.acknowledge != nil {
++					c.acknowledge(ctx, generation, f)
++				}
+ 				continue
+ 			}
+ 			if f.Command == eventCallback && f.Code == nil {
+diff --git a/internal/wecom/stream.go b/internal/wecom/stream.go
+new file mode 100644
+--- /dev/null
++++ b/internal/wecom/stream.go
+@@ -0,0 +1,89 @@
++package wecom
++
++import (
++	"encoding/json"
++	"time"
++)
++
++// Only the socket owner has this capability. A nil predicate means a single
++// finished response per callback. Waiting never holds a lock across ticks.
++type streamReady func(request string, final bool) bool
++
++// Leave room for a final inside the five-second passive window even if an
++// update ACK is lost. Only a final may proceed after this wait expires.
++const progressAckWait = time.Second
++
++// One map per connection, including subscription, heartbeat and send IDs.
++// Only an unfinished passive reply can open an ID for another write.
++type requestGate map[string]requestUse
++
++type requestUse struct {
++	stream    string
++	waitUntil time.Time
++	approval  bool
++	closed    bool
++}
++
++func (g requestGate) ready(id string, final bool) bool {
++	u := g[id]
++	if u.closed {
++		// Let a pending final record the permanent non-write and retire.
++		return final
++	}
++	return u.waitUntil.IsZero() || (final && !time.Now().Before(u.waitUntil))
++}
++
++func (g requestGate) write(f frame, put func(frame) error) error {
++	id := f.Headers.RequestID
++	u, used := g[id]
++	if !identifier(id) || u.closed || (used && f.Command != respond) {
++		return errNotWritten
++	}
++	var body struct {
++		MsgType string
++		Stream  struct {
++			ID     string
++			Finish *bool
++		}
++	}
++	if f.Command == respond {
++		if f.Code != nil || json.Unmarshal(f.Body, &body) != nil || body.MsgType != "stream" ||
++			!identifier(body.Stream.ID) || body.Stream.Finish == nil {
++			return errNotWritten
++		}
++		final := *body.Stream.Finish
++		if used && (u.stream != body.Stream.ID || !g.ready(id, final) || (!final && (!f.approvalUpdate || u.approval))) {
++			return errNotWritten
++		}
++		if !final {
++			u.stream, u.approval = body.Stream.ID, f.approvalUpdate
++		}
++	}
++	// Seal on any failed or uncertain write. A successful unfinished update
++	// is the only transition that can re-open the request.
++	g[id] = requestUse{stream: u.stream, closed: true}
++	if err := put(f); err != nil {
++		return err
++	}
++	if f.Command == respond && !*body.Stream.Finish {
++		u.waitUntil = time.Now().Add(progressAckWait)
++		g[id] = u
++	}
++	return nil
++}
++
++// ACKs carry no sequence number. Once a callback has streamed, even a late
++// or duplicate ACK must never settle a durable final.
++func (g requestGate) consumeAck(f frame) bool {
++	id := f.Headers.RequestID
++	u := g[id]
++	if u.stream == "" {
++		return false
++	}
++	if !u.closed && !u.waitUntil.IsZero() && f.Code != nil && (f.Command == "" || f.Command == respond) {
++		u.closed = *f.Code != 0
++		u.waitUntil = time.Time{}
++		g[id] = u
++	}
++	return true
++}
+diff --git a/internal/wecom/stream_test.go b/internal/wecom/stream_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/wecom/stream_test.go
+@@ -0,0 +1,170 @@
++package wecom
++
++import (
++	"context"
++	"errors"
++	"strings"
++	"testing"
++	"time"
++)
++
++// A writer without explicit stream support has exactly one opportunity to
++// answer a callback. Count rejected attempts too, even if tick ignores errors.
++func oneShotWire(t *testing.T, r *Runtime, generation string) func(string, ...string) {
++	t.Helper()
++	used := make(map[string]bool)
++	return func(want string, parts ...string) {
++		t.Helper()
++		count := 0
++		r.tick(t.Context(), generation, func(f frame) error {
++			count++
++			id := f.Headers.RequestID
++			if used[id] {
++				t.Errorf("repeated callback %q", id)
++				return errFrame
++			}
++			used[id] = true
++			if id != want || f.Command != respond || !strings.Contains(string(f.Body), `"finish":true`) {
++				t.Errorf("unexpected frame %s %s %s", f.Command, id, f.Body)
++			}
++			for _, part := range parts {
++				if !strings.Contains(string(f.Body), part) {
++					t.Errorf("missing %q in %s", part, f.Body)
++				}
++			}
++			return nil
++		})
++		if (want == "" && count != 0) || (want != "" && count != 1) {
++			t.Fatalf("got %d writes for %q", count, want)
++		}
++	}
++}
++
++func streamAck(request string, code int) frame {
++	f := command("", request, nil)
++	f.Code = &code
++	return f
++}
++
++func TestRequestGate(t *testing.T) {
++	g := make(requestGate)
++	first, _ := streamReply("callback", "stream", "one", false)
++	approval, _ := streamReply("callback", "stream", "decision", false)
++	approval.approvalUpdate = true
++	final, _ := finishedReply("callback", "stream", "done")
++	wrong, _ := finishedReply("callback", "different", "done")
++	check := func(f frame, want bool) {
++		t.Helper()
++		written := false
++		err := g.write(f, func(frame) error { written = true; return nil })
++		if written != want || (err == nil) != want {
++			t.Fatalf("write %q %s = %v, want %v", f.Command, f.Body, err, want)
++		}
++	}
++	for _, cmd := range []string{subscribe, ping, send} {
++		check(command(cmd, cmd, nil), true)
++		check(command(cmd, cmd, nil), false)
++		collision, _ := streamReply(cmd, "stream", "one", false)
++		check(collision, false)
++	}
++	check(first, true)
++	check(final, false)
++	check(approval, false)
++	ack := streamAck("callback", 0)
++	ack.Command = send
++	g.consumeAck(ack)
++	check(final, false)
++	g.consumeAck(streamAck("other", 0))
++	check(final, false)
++	ack.Command = respond
++	g.consumeAck(ack)
++	g.consumeAck(ack)
++	check(wrong, false)
++	check(command(send, "callback", nil), false)
++	check(command(respond, "callback", map[string]string{"msgtype": "text"}), false)
++	check(first, false)
++	check(approval, true)
++	check(final, false)
++	g.consumeAck(streamAck("callback", 0))
++	check(approval, false)
++	check(final, true)
++	if !g.consumeAck(ack) {
++		t.Fatal("stream ACK reached final settlement")
++	}
++	check(final, false)
++	check(first, false)
++
++	g = make(requestGate)
++	check(final, true)
++	if g.consumeAck(ack) {
++		t.Fatal("one-shot ACK did not reach final settlement")
++	}
++	check(first, false)
++	check(final, false)
++
++	g = make(requestGate)
++	check(first, true)
++	g.consumeAck(streamAck("callback", 1))
++	g.consumeAck(ack)
++	check(final, false)
++	g = make(requestGate)
++	if err := g.write(first, func(frame) error { return errors.New("uncertain write") }); err == nil {
++		t.Fatal("ignored socket failure")
++	}
++	g.consumeAck(ack)
++	check(first, false)
++	check(final, false)
++
++	g = make(requestGate)
++	check(first, true)
++	u := g["callback"]
++	if u.waitUntil.IsZero() || time.Until(u.waitUntil) >= ackBudget {
++		t.Fatal("progress wait does not reserve time for the final")
++	}
++	u.waitUntil = time.Now().Add(-time.Second)
++	g["callback"] = u
++	check(approval, false)
++	check(final, true)
++	g.consumeAck(ack)
++	check(final, false)
++}
++
++// Exercise the production connection loop, including ACK routing and the
++// per-connection request guard. No network or live credentials are used.
++func streamSocket(t *testing.T, r *Runtime) (context.Context, *fakeSocket) {
++	t.Helper()
++	ctx, stop := context.WithTimeout(t.Context(), 8*time.Second)
++	ws := &fakeSocket{in: make(chan []byte, 16), out: make(chan frame, 16), done: make(chan struct{})}
++	r.generation = ""
++	c := connection{bot: r.config.Bot, tick: r.streamTick, acknowledge: func(ctx context.Context, generation string, ack frame) {
++		_ = r.store.settle(ctx, generation, ack, time.Now())
++	}}
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		c.serve(ctx, ws, func(connectionStatus) {}, func(generation string, cb callback) {
++			r.receive(ctx, generation, cb)
++		})
++	}()
++	t.Cleanup(func() {
++		stop()
++		<-done
++		r.workers.Wait()
++	})
++	ackFrame(t, ws, takeFrame(t, ctx, ws))
++	return ctx, ws
++}
++
++func expectStream(t *testing.T, ctx context.Context, ws *fakeSocket, request string, parts ...string) frame {
++	t.Helper()
++	f := takeFrame(t, ctx, ws)
++	if f.Command != respond || f.Headers.RequestID != request {
++		t.Fatalf("got %s %q, want reply to %q", f.Command, f.Headers.RequestID, request)
++	}
++	for _, part := range parts {
++		if !strings.Contains(string(f.Body), part) {
++			t.Fatalf("missing %q in %s", part, f.Body)
++		}
++	}
++	return f
++}
+diff --git a/cmd/mistermorph/consolecmd/wecom_console.go b/cmd/mistermorph/consolecmd/wecom_console.go
+--- a/cmd/mistermorph/consolecmd/wecom_console.go
++++ b/cmd/mistermorph/consolecmd/wecom_console.go
+@@ -44,7 +44,30 @@
+ 		}
+ 		defer g.release()
+ 		return consoleBridgeAllowed(g.reader) && usableContext(approvalGuardForGeneration(g), s)
+-	}, Run: r.runWeComConsole}
++	}, Run: r.runWeComConsole, Chat: func(ctx context.Context, text string) (string, error) {
++		g, err := r.captureGeneration()
++		if err != nil {
++			return "", err
++		}
++		defer g.release()
++		policy := approvalGuardForGeneration(g)
++		if !consoleBridgeAllowed(g.reader) || !usableContext(policy, text) || ctx.Err() != nil {
++			return "", errWeComSession
++		}
++		client, route, err := newWeComClient(g.reader, "")
++		if err != nil {
++			return "", err
++		}
++		defer closeWeComClient(client)
++		if r.currentGeneration() != g || ctx.Err() != nil {
++			return "", errWeComSession
++		}
++		answer, err := replyConfirmedChat(ctx, client, route.ClientConfig.Model, policy, wecom.Request{Text: text})
++		if err != nil || r.currentGeneration() != g || !usableContext(policy, answer) || savedRecord.MatchString(answer) || strings.Contains(answer, "```canvas") || strings.Contains(answer, "```artifact") {
++			return "", errWeComSession
++		}
++		return answer, nil
++	}}
+ }
+ 
+ func (r *consoleLocalRuntime) runWeComConsole(ctx context.Context, ch *wecom.Runtime, q wecom.Request) (string, error) {
+@@ -149,6 +172,7 @@
+ func (r *consoleLocalRuntime) awaitWeComFinal(ctx context.Context, job consoleLocalTaskJob, g *guard.Guard) (string, error) {
+ 	tick := time.NewTicker(350 * time.Millisecond)
+ 	defer tick.Stop()
++	waiting := false
+ 	for {
+ 		select {
+ 		case <-ctx.Done():
+@@ -163,7 +187,12 @@
+ 				return weComConsoleOutput(ctx, g, t.Result)
+ 			case daemonruntime.TaskFailed, daemonruntime.TaskCanceled:
+ 				return checkWeComOutput(ctx, g, "I couldn’t finish that task. Check the WeCom conversation in Morph before trying again.")
+-			case daemonruntime.TaskQueued, daemonruntime.TaskRunning, daemonruntime.TaskPending: // Guard decisions stay on the signed-in Console.
++			case daemonruntime.TaskQueued, daemonruntime.TaskRunning, daemonruntime.TaskPending:
++				pending := t.Status == daemonruntime.TaskPending && strings.TrimSpace(t.ApprovalRequestID) != ""
++				if o := job.weCom; o != nil && o.channel != nil && pending != waiting {
++					waiting = pending
++					o.channel.ConsoleDecision(ctx, o.request, waiting)
++				}
+ 			default:
+ 				return "", errWeComSession
+ 			}

@@ -29,7 +29,7 @@ func (a approvalStore) Create(ctx context.Context, rec guard.ApprovalRecord) (st
 	id := "wcom_" + randomToken()
 	err := a.store.update(ctx, func(state *installationState) error {
 		t, ok := state.Tasks[a.task]
-		if !ok || t.State != "running" || !state.authorized(t.Scope) || rec.ActionHash == "" ||
+		if !ok || t.Side || t.State != "running" || !state.authorized(t.Scope) || rec.ActionHash == "" ||
 			a.conversation != state.conversation(t) || len(rec.ResumeState) > 2<<20 {
 			return errScope
 		}
@@ -43,11 +43,18 @@ func (a approvalStore) Create(ctx context.Context, rec guard.ApprovalRecord) (st
 		t.Approval = id
 		t.State = "approval_wait"
 		state.Tasks[t.ID] = t
-		if !t.Delayed {
+		if t.Delayed {
+			content := taskLabel(t.ID) + "Approval required. See Console."
+			state.Deliveries[t.ID+":approval"] = delivery{Scope: t.Scope, Final: randomToken(), Content: content, Parts: []string{content}, State: "pending", Expires: rec.ExpiresAt, Notice: true}
+		} else {
+			stream, purpose := randomToken(), ""
+			if t.Streaming {
+				stream, purpose = t.ID, "stream-final"
+			}
 			state.Deliveries[t.ID+":approval"] = delivery{
-				Scope: t.Scope, Final: randomToken(), Content: "Approval required for " + rec.ToolName + ". Review the action in Console.\n\n/approve " + id + "\n/deny " + id,
+				Scope: t.Scope, Final: stream, Purpose: purpose, Content: taskLabel(t.ID) + "Approval required for " + rec.ToolName + ". Review the action in Console.\n\n/approve " + id + "\n/deny " + id,
 				State: "pending", Request: t.Request, Generation: t.Generation,
-				Expires: time.Now().Add(ackBudget), Notice: true,
+				Expires: t.Created.Add(ackBudget), Notice: true,
 			}
 		}
 		return nil
@@ -105,7 +112,7 @@ func (a approvalStore) ConsumeApproved(ctx context.Context, id string) (guard.Ap
 	err := a.store.update(ctx, func(state *installationState) error {
 		p, t, ok := state.matchApproval(id)
 		now := time.Now()
-		if !ok || t.State != "running" || p.Task != a.task || p.Conversation != a.conversation ||
+		if !ok || t.Side || t.State != "running" || p.Task != a.task || p.Conversation != a.conversation ||
 			p.Record.Status != guard.ApprovalApproved || p.Record.ConsumedAt != nil || !now.Before(p.Record.ExpiresAt) {
 			return errScope
 		}
@@ -135,6 +142,10 @@ func (state *installationState) decideApproval(id string, decision guard.Approva
 		t.Delayed = true
 	case guard.ApprovalDenied, guard.ApprovalExpired:
 		t.State = string(decision)
+		if t.Delayed || t.AllowDelayed {
+			t.Delayed = true
+			state.terminalNotice(t, "Approval "+string(decision)+".", now)
+		}
 		p.Record.ResumeState, p.Record.FinishedState = nil, nil
 		p.Prompt = ""
 	default:

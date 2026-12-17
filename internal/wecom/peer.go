@@ -68,7 +68,7 @@ func (r *Runtime) Consult(ctx context.Context, request Request, name, question, 
 	now, askID := time.Now(), agentlink.WeComAskPrefix+randomToken()
 	err = r.store.update(ctx, func(state *installationState) error {
 		t, ok := state.Tasks[request.ID]
-		if !ok || t.State != "running" || !state.authorized(t.Scope) || !state.Binding.Eligible {
+		if !ok || t.Side || t.State != "running" || !state.authorized(t.Scope) || !state.Binding.Eligible {
 			return errScope
 		}
 		deadline := t.Created.Add(45 * time.Minute)
