@@ -43,3 +43,13 @@ Built round 1, moved to review. Fork host: `04b354e05a339c26169c769fef71575bf75b
 **Console suite not green.** All 13 fork Chrome checks passed. After retries, 9 of 250 headless files failed; unchanged fork base had 8 failures. Failed on both by file: dialog-sheet, font-size, mobile-nav-morph, mobile-popup, plugin-canvas, settings-plugins. Failed on the candidate but not on that baseline run: chat-detail-panel, chat-markdown-tables, chat-topic-touch-drag. Check these separately before approval; not all failures have been isolated. Example: `chat-detail-panel.test.tsx: the workbench's edge resizes it by drag, within its room, and the height is kept for next time` timed out. The only failures in plugin-canvas and settings-plugins were the existing drag checks.
 
 **Upstream patch checks.** Vet and tests passed for plugins, daemonruntime and consolecmd in isolated test homes. Global vet reports `internal/secref/os_store_darwin.go:198:52: possible misuse of unsafe.Pointer` on unchanged master too. Preview checks passed; the canvas and settings pane drag failures also reproduced on unchanged upstream. Full upstream suite not claimed. Test runner sandbox blocked sockets and a compiler download; the successful checks above used the manager's isolated runs. No user settings changed. Keep the installed FT272 and local Factory customizations in place pending separate approval.
+
+## factory · review · 2026-12-17 23:38
+head: 04b354e05a339c26169c769fef71575bf75b96f1
+verdict: pass
+notes:
+- No P0 or P1 findings. Host matching is generic: root `capabilities` wins, an absent root field is the only legacy fallback, and the page cannot supply the topic or directory.
+- Checked `gofmt`, `go vet ./...`, and `go test ./...` on the fork. Changed plugin, daemonruntime, and canvas-workspace tests passed. The full suite's first-run failures were path, journal-order, or schema flakes; the same tests passed on rerun and the image-path failure also failed on `origin/release/hui-v0.3.182`.
+- `nsh check` passed. `tests/plugin-canvas.test.tsx` had 22 of 23 passing; the canvas-edge drag timeout also failed on base. The install-preview test passed.
+- The companion patch applied cleanly to `lyricat/agent-skills` `71409b31ed0f89c06c6c0c73d54beee5e070d07d`, and all 8 `node --test factory/tests/workspace.test.cjs` tests passed. It was not published.
+- Cleanup of `~/.factory/linhui0813-byte/mistermorph/build` skipped — busy: its lock was fresh and FT276 was running. Review scratch and the temporary base worktree were removed. The FT275 build worktree was left untouched.
