@@ -1,0 +1,13 @@
+# Keep busy private WeCom chats responsive without duplicate replies or tasks
+
+## factory · 2026-12-17 22:40
+
+Owner-requested follow-up to [FT271](../done/FT271-wecom-responsive-follow-ups.md) (reviewed `8675f468`, merged `a4e24666`, `v0.3.178`). Current request, verbatim: “So send them back to the build queue. You may give them a different number.” This is a fresh build and independent review, not a reopening of the old pass or permission to deploy.
+
+**Problem.** The separate `docs/wecom-direct-followups.patch` was tested against `5de10b8c`. It applied to the newer v0.3.197 custom integration, but synthetic replay tests failed in three runs: the same callback with a different message ID could trigger a second reply. After a simulated restart, reusing a status callback could start a task. These are test findings, not reports of live incidents. A private candidate fix with regression tests exists in the FT271 review packet; it still needs independent review. Keep that packet and private source out of the public repo.
+
+**Scope.** Inspect the shipped implementation and direct-chat receipt storage and migration. Make message and callback deduplication durable and consistent, including status replies and refusals without a task record. Replays in either direction must not reply twice, start work, or leave a newly seen message replayable. Check quota accounting, including the cost of two receipts and the one-slot-left boundary. Fail atomically without eviction, partial admission or weakening protection. Preserve pairing, sender verification, permissions, Guard, approvals, audit, revocation and time limits.
+
+**Acceptance.** With a fake monitor held open, verify prompt acknowledgment, contextual status and an unrelated answer before completion, safe handling of conflicting work, and one correctly attributed final answer. No extra authority or tools for side questions. Test reconnect, restart, receipt migration, duplicate IDs in both directions, capacity limits, approval waits, revocation, re-pairing, timeout and delayed or missing acknowledgments. Show failing-before and passing-after evidence on the affected integration, repeat focused tests, run WeCom race tests and required repository checks.
+
+**Deliverable.** Use the configured Factory base and a fresh branch. Provide a separately applicable FT271-only integration and reproducible tests against the verified custom baseline, not the old release. Record exact baseline, diff and remaining device checks. If matching sources are unavailable, report the gap rather than infer compatibility. Exclude FT273 and all proactive messaging from the standalone change. No live access, sends, settings changes, shipping or deployment.
