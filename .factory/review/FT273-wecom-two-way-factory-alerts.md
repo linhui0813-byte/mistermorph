@@ -1,6 +1,6 @@
 ---
 branch: factory/FT273-wecom-two-way-factory-alerts
-round: 1
+round: 2
 ---
 # Two-way WeCom: let Harry start a private chat with Factory updates
 
@@ -52,3 +52,17 @@ notes:
 ## factory · 2026-12-17 01:26
 
 Returned to New for fix round 2 of 3 on the existing branch after the round 1 P1 above. Isolate the agent settings test from the real home and database, and rerun the required Go checks with a temporary HOME. Compare the reported Console failures with the unchanged release base under the same conditions; record matching failures separately and fix only regressions attributable to FT273. Return to independent review with the results.
+
+## factory · plan · 2026-12-17 17:31
+
+Round 2: keep writable settings reads and writes in the test's state directory, including reloads. Reproduce the home dependency with synthetic state and compare the seven reported Console files against unmodified release snapshots. Only fix regressions attributable to FT273.
+
+## factory · 2026-12-17 17:31
+
+Round 2 of 3, `b95734872388aad0c24e50ffabb154c2835d3945`. The writable-owner fixture now saves `/Users/linhuimacmini/github/linhui0813-byte/morph/.morph-runtime/harry` beside its temporary configuration. No production, schema, permission or Console changes, and no assertions removed. With an inaccessible default state path in a throwaway home, the old test returned HTTP 500 on PUT; the fixed test passed PUT and GET under the same condition. No real home database used. Clean merge check against `release/hui-v0.3.182` at `b9341d90` (original base `d22f2e04`). No new installs.
+
+Go 1.25.5: gofmt, `go vet ./...` and `go test ./...` passed in an isolated home (179 packages with tests). Focused race checks passed for Factory delivery, Console policy and the writable-owner route. `nsh check` passed on all three trees. Both WeCom Factory settings tests passed.
+
+Targeted Console comparison: `scripts/test.sh` with the seven reported files, nsh 0.8.0 and JOBS=6, including the script's per-file retries. The same 129 final test cases ran on each tree. After retry six files still failed on FT273: chat-markdown-tables, dialog-sheet, mobile-nav-morph, mobile-popup, plugin-canvas and settings-plugins. Example: `dialog-sheet.test.tsx: expected 97.256 to be greater than 114`. All 46 font-size tests passed on FT273. Both unmodified bases failed in all seven files. Of the 11 failing cases on FT273, 10 also failed on the original base and 10 on the current base; all 11 matched by case and failure type (timeout or animation assertion) on at least one base. Exact timings vary; no failure unique to FT273 identified. Left unrelated UI tests intact.
+
+Only the targeted Console files were rerun this round, not the full Console, browser or newer-release integration suites. No manual device check, live messages, activation, deployment or shipping. Private transport support and byte limit still need verification before opt-in. Returning for independent review.
