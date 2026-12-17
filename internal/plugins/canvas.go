@@ -175,10 +175,11 @@ type CanvasView struct {
 	Entry  string `json:"entry"`
 	Source string `json:"source"`
 	// HTML is the page with the canvas policy written in as its first element.
-	HTML     string         `json:"html"`
-	CSP      string         `json:"csp"`
-	Revision string         `json:"revision"`
-	Actions  []CanvasAction `json:"actions"`
+	HTML        string         `json:"html"`
+	CSP         string         `json:"csp"`
+	Revision    string         `json:"revision"`
+	Actions     []CanvasAction `json:"actions"`
+	InitialRepo string         `json:"initial_repo,omitempty"`
 	CanvasState
 }
 

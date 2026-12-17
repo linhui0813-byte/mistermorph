@@ -71,6 +71,8 @@ export interface Canvas extends CanvasState {
   entry: string;
   html: string;
   actions: CanvasAction[];
+  /** Factory's board for this opening, in the spelling used by its dropdown. */
+  initialRepo?: string;
 }
 
 export type CanvasMessage =
@@ -104,6 +106,7 @@ export function normalizeCanvas(data: any): Canvas {
     entry: text(data?.entry),
     html: typeof data?.html === "string" ? data.html : "",
     actions,
+    initialRepo: typeof data?.initial_repo === "string" ? data.initial_repo : "",
     ...normalizeCanvasState(data),
   };
 }
@@ -164,18 +167,32 @@ export function openCanvasSession(options: CanvasSessionOptions) {
   let closed = false;
   let busy = false;
   let revision = canvas.revision;
+  let state = canvas.state;
+  const factory = canvas.id === "factory" && options.chat !== false;
+  let repo = factory ? canvas.initialRepo : "";
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const send = (message: Record<string, unknown>) => {
     if (!closed) post?.(JSON.stringify(message));
   };
 
+  function showState(next: CanvasState) {
+    revision = next.revision;
+    if (factory) state = next.state;
+    send({ type: "state", state: next.state });
+  }
+
+  function initUIState() {
+    const saved = options.uiState?.read() ?? null;
+    if (!repo || !isObject(state) || !Array.isArray(state.repos) || !state.repos.some((item) => item?.repo === repo)) return saved;
+    return { ...(isObject(saved) ? saved : {}), repo };
+  }
+
   async function refresh(always: boolean) {
     try {
       const next = await options.readState();
       if (closed || (!always && next.revision === revision)) return;
-      revision = next.revision;
-      send({ type: "state", state: next.state });
+      showState(next);
     } catch {
       // The state shown stays; the next read may reach the agent.
     }
@@ -204,10 +221,7 @@ export function openCanvasSession(options: CanvasSessionOptions) {
       send({ type: "action", action: name, ok: true, task_id: started.taskId });
       if (started.state) {
         // It ran already: this is what it left.
-        if (started.state.revision !== revision) {
-          revision = started.state.revision;
-          send({ type: "state", state: started.state.state });
-        }
+        if (started.state.revision !== revision) showState(started.state);
       }
     } catch (error) {
       refuse("failed", (error as Error)?.message || "");
@@ -231,8 +245,8 @@ export function openCanvasSession(options: CanvasSessionOptions) {
           send({
             type: "init",
             actions: canvas.actions.map((action) => action.name),
-            state: canvas.state,
-            ui_state: options.uiState?.read() ?? null,
+            state,
+            ui_state: initUIState(),
             chat: options.chat !== false,
           });
           // The plugin's hooks, and its actions' tasks, write the state when they get there: it
@@ -243,6 +257,8 @@ export function openCanvasSession(options: CanvasSessionOptions) {
           void refresh(true);
           return;
         case "ui_state":
+          // A second ready in this opening must respect a selection the person already made.
+          if (factory) repo = isObject(message.value) ? text(message.value.repo) : "";
           options.uiState?.write(message.value);
           return;
         case "refused":

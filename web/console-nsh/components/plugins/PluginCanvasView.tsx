@@ -90,14 +90,15 @@ export function PluginCanvasView(props: {
     });
   }
 
-  async function load(endpointRef: string, plugin: string) {
+  async function load(endpointRef: string, plugin: string, factoryTopic: string) {
     const seq = ++loadSeq;
     end();
     canvas.set(null);
     err.set("");
     loading.set(true);
     try {
-      const next = normalizeCanvas(await endpointApiFetch(endpointRef, path("", plugin)));
+      const topic = factoryTopic ? `&topic_id=${encodeURIComponent(factoryTopic)}` : "";
+      const next = normalizeCanvas(await endpointApiFetch(endpointRef, path("", plugin) + topic));
       if (seq !== loadSeq) return;
       if (!next.html) throw new Error(t("chat_canvas_load_failed"));
       session = openCanvasSession({
@@ -108,7 +109,7 @@ export function PluginCanvasView(props: {
         readState: async () => normalizeCanvasState(await endpointApiFetch(endpointRef, path("/state", plugin))),
         sendAction: async (action, args) => {
           // The chat it is beside now: a task runs there.
-          const topic_id = untracked(() => props.topicId);
+          const topic_id = factoryTopic || untracked(() => props.topicId);
           const started = await endpointApiFetch(endpointRef, "/settings/plugins/canvas/action", {
             method: "POST",
             body: { name: plugin, action, args, topic_id },
@@ -116,7 +117,7 @@ export function PluginCanvasView(props: {
           // A command ran at once and left this state; anything else started a task.
           if (started?.ran === true) return { taskId: "", state: normalizeCanvasState(started.canvas_state) };
           const taskId = String(started?.task_id || "");
-          props.onTaskStarted?.(taskId);
+          if (!factoryTopic || seq === loadSeq) props.onTaskStarted?.(taskId);
           return { taskId };
         },
       });
@@ -128,12 +129,15 @@ export function PluginCanvasView(props: {
     }
   }
 
+  // Only Factory's opening depends on the thread. State refreshes use the usual page URL.
+  const factoryTopic = () => (props.plugin === "factory" ? props.topicId.trim() : "");
   effect(() => {
     const endpointRef = props.endpointRef;
     const plugin = props.plugin;
+    const topic = factoryTopic();
     untracked(() => {
       if (endpointRef && plugin) {
-        void load(endpointRef, plugin);
+        void load(endpointRef, plugin, topic);
         return;
       }
       loadSeq += 1;
@@ -143,7 +147,10 @@ export function PluginCanvasView(props: {
       err.set("");
     });
   });
-  cleanup(end);
+  cleanup(() => {
+    loadSeq += 1;
+    end();
+  });
 
   return (
     <View class={`relative ${props.class ?? ""}`} style={props.style} testID="plugin-canvas-frame">
@@ -163,7 +170,7 @@ export function PluginCanvasView(props: {
                 size="sm"
                 align="center"
                 label={t("artifact_preview_action_retry")}
-                onPress={() => void load(props.endpointRef, props.plugin)}
+                onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
                 testID="plugin-canvas-retry"
               />
             </If>
