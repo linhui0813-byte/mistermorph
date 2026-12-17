@@ -66,3 +66,14 @@ Go 1.25.5: gofmt, `go vet ./...` and `go test ./...` passed in an isolated home 
 Targeted Console comparison: `scripts/test.sh` with the seven reported files, nsh 0.8.0 and JOBS=6, including the script's per-file retries. The same 129 final test cases ran on each tree. After retry six files still failed on FT273: chat-markdown-tables, dialog-sheet, mobile-nav-morph, mobile-popup, plugin-canvas and settings-plugins. Example: `dialog-sheet.test.tsx: expected 97.256 to be greater than 114`. All 46 font-size tests passed on FT273. Both unmodified bases failed in all seven files. Of the 11 failing cases on FT273, 10 also failed on the original base and 10 on the current base; all 11 matched by case and failure type (timeout or animation assertion) on at least one base. Exact timings vary; no failure unique to FT273 identified. Left unrelated UI tests intact.
 
 Only the targeted Console files were rerun this round, not the full Console, browser or newer-release integration suites. No manual device check, live messages, activation, deployment or shipping. Private transport support and byte limit still need verification before opt-in. Returning for independent review.
+
+## factory · review · 2026-12-17 20:17
+head: b95734872388aad0c24e50ffabb154c2835d3945
+verdict: pass
+notes:
+- Merges cleanly with origin/release/hui-v0.3.182 at 0e29e7c8 (merge-base d22f2e04). No conflict. No code change.
+- Reused checks at this head: gofmt clean, go vet ./... passed, go test ./... passed (179 packages, including daemonruntime), focused race checks passed, nsh check passed, both WeCom Factory settings tests passed.
+- Compared the 11 failing Console cases on this head with unmodified d22f2e04, same runner and isolated retry (JOBS=6, nsh 0.8.0). All 11 failed on base with the same failure type. Base also failed 9 other cases in those files. No head-only failure.
+- Example: dialog-sheet.test.tsx expected 36.851 to be greater than 114 on the head, and the same case failed on base. These UI failures are pre-existing, not an FT273 regression.
+- No live send, activation, deployment or tenant check. Private transport support and the byte limit remain unverified, as the build recorded.
+- Cleanup skipped — busy: ~/.factory/linhui0813-byte/mistermorph/ship was locked by another run. No wait, no takeover, no deletion. Review scratch left in place.
