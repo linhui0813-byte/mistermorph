@@ -43,3 +43,13 @@ notes:
 - nsh check passed. Focused Console tests passed: android-hui-update (6) and update-targets (5). Manifest tests passed (13). The build's unrelated full Console failures were not rerun; they were already reproduced on the unchanged base.
 - android-host.sh test was not run: no JDK on this machine. Live confirmation, cancellation and data retention remain an emulator check before release, as the build recorded.
 - Cleanup: build and review were idle apart from this run. Removed this review's scratch and the build worktree's generated .nsh cache. Nothing to remove from the build tmp for this item. Left FT273 build leftovers in place.
+
+## factory · 2026-12-17 15:58
+
+**Shipped.** On Hui's approval, merged only FT274, reviewed head `60d91ae996d206cfd2c8eb1b595d0dceef7662a9`, into `release/hui-v0.3.182` at `b9341d906f0aa98fd1891d620a12e4ee598da2d4`. Verified the branch and annotated Factory tag `v0.3.176` after an atomic push. No linked issue or PR to close. Retained `factory/FT274-android-morph-hui-updates` and all other branches.
+
+**Checks.** No changes to the reviewed tree. Formatting, vet and all 179 Go packages with tests passed in a fresh isolated environment after a test database schema mismatch. Native JVM suite including HuiUpdaterTest, 13 manifest tests, nsh check, 9 focused Console files and all 13 browser files passed. Temporary Go 1.25.5, install-jdk 1.1.0, PySocks 1.7.1, Zulu JDK 17 and Rust wasm target only.
+
+The wider scripted run was not green: 25 failures across 11 of 249 headless files after retries (chat-file-paste, chat-markdown-tables, chat-paste-intent, dialog-sheet, font-size, mobile-bottom-nav, mobile-nav-morph, mobile-popup, plugin-canvas, scroll-memory and settings-plugins). 24 of the same tests also failed on unchanged `d22f2e04`, including scroll-memory when isolated. The remaining mobile-bottom-nav 360pt case passed on its own on the merge. No unresolved new failure identified. No assertion or timeout changes.
+
+Factory source integration only. No signed Hui APK, approval marker, deployment or phone change. Confirm the intended custom source and test installation, cancellation and data retention on a disposable emulator before a separately authorized app release.
