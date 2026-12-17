@@ -90,6 +90,9 @@ export function CodersPage() {
         const saved = await runtimeApiFetchForEndpoint(ref, "/stats/coder/quota");
         if (!active()) return;
         const initial = normalizeCoderQuota(saved);
+        // A legacy server can return an unlabelled saved limit. Only a verified shared
+        // preview is safe to show before this request has read the current subscription.
+        if (!initial.grokPreview) initial.quotas = initial.quotas.filter((q) => q.backend !== "grok");
         const installed = CODERS.some((coder) => initial.available[coder.backend] === true);
         batch(() => {
           payload.set(initial);
@@ -112,7 +115,14 @@ export function CodersPage() {
         }
         const path = `/stats/coder/quota/refresh${share ? "?share=grok" : ""}`;
         const fresh = await runtimeApiFetchForEndpoint(ref, path, { method: "POST" });
-        if (active()) payload.set(normalizeCoderQuota(fresh));
+        if (active()) {
+          const next = normalizeCoderQuota(fresh);
+          if (next.notes.grok || next.errors.grok) {
+            next.quotas = next.quotas.filter((q) => q.backend !== "grok");
+            next.sharedGrok = next.grokPreview = false;
+          }
+          payload.set(next);
+        }
       } catch (e: any) {
         if (active()) err.set(e?.message || t("msg_load_failed"));
       } finally {
@@ -182,7 +192,13 @@ export function CodersBoard(props: { payload: CoderQuotaPayload; reading: boolea
   // Side by side, in the fixed order, while every panel's tanks fit at their least width; in rows
   // otherwise, the panels with the most tanks first.
   const wide = () => codersFitOneRow(coders(), width());
-  const rows = () => (wide() ? [coders()] : packCoderRows(coders(), width())).map((row) => ({ key: row.map((c) => c.backend).join("+"), coders: row }));
+  // Reserve Grok's single-window position during a refresh, without using a saved quota
+  // for layout or rendering a stale tank. A finished, empty read sorts last as usual.
+  const rows = () => {
+    const panels = coders();
+    const packed = wide() ? [panels] : packCoderRows(panels, width(), (c) => c.backend === "grok" && isReading("grok"));
+    return packed.map((row) => ({ key: row.map((c) => c.backend).join("+"), coders: row }));
+  };
   const look = (): Look => ({
     tankHeight: wide() ? 300 : phone() ? 112 : 160,
     tankGap: phone() ? 10 : TANK_GAP,

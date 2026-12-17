@@ -284,9 +284,10 @@ test("a pane's left edge is dragged to set its width, within what the window all
   await app.waitUntil(() => Math.abs(width() - (before + 120)) < 1.5);
   expect(Math.abs(right() - 1280)).toBeLessThan(1);
   // Never narrower than its least, nor so wide that no page is left to press.
-  await app.drag("id:side-pane-edge", { x: 4000, y: 0 });
+  // nsh moves 10 points per frame. Go just past each limit (567 to 359, then 359 to 1119).
+  await app.drag("id:side-pane-edge", { x: 240, y: 0 });
   await app.waitUntil(() => Math.abs(width() - 359) < 1.5);
-  await app.drag("id:side-pane-edge", { x: -4000, y: 0 });
+  await app.drag("id:side-pane-edge", { x: -800, y: 0 });
   await app.waitUntil(() => Math.abs(width() - (1280 - 160 - 1)) < 1.5);
   await app.drag("id:side-pane-edge", { x: 520, y: 0 });
   await app.waitUntil(() => Math.abs(width() - 599) < 1.5);

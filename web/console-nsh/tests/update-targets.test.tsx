@@ -39,6 +39,26 @@ test("each shell's update check, or why there is none", () => {
   expect(shellCheck({ kind: "ios", version: "1.0.0", build: "1" }, { checkUpdate: true })).toEqual({ mode: "unavailable", reason: "unsupported" });
 });
 
+test("only Android with an explicit Hui capability checks for Hui builds; a disabled or malformed flag never falls back to Android downloads", () => {
+  const boot = { runtime: "mobile", os: "android" } as const;
+  const features = { checkUpdate: false };
+  const android = { version: "0.3.180", build: "3180" };
+  const hui = shellFromBoot({ ...boot, shell: { ...android, huiUpdates: true } })!;
+  expect(shellCheck(hui, features)).toEqual({ mode: "hui" });
+  const playHui = shellFromBoot({ ...boot, shell: { ...android, store: "play", huiUpdates: true } })!;
+  expect(playHui.huiUpdates).toBe(false);
+  expect(shellCheck(playHui, features)).toEqual({ mode: "unavailable", reason: "store" });
+  for (const huiUpdates of [false, "true", null]) {
+    const disabled = shellFromBoot({ ...boot, shell: { ...android, huiUpdates } })!;
+    expect(shellCheck(disabled, features)).toEqual({ mode: "unavailable", reason: "unsupported" });
+  }
+  expect(shellCheck(shellFromBoot({ ...boot, shell: android })!, features)).toEqual({ mode: "release", os: "android" });
+  const shell = { ...android, huiUpdates: true };
+  expect(shellFromBoot({ ...boot, os: "ios", shell })?.huiUpdates).toBe(undefined);
+  expect(shellFromBoot({ runtime: "desktop", os: "linux", shell })?.huiUpdates).toBe(undefined);
+  expect(shellFromBoot({ runtime: "web", os: "android", shell })).toBe(null);
+});
+
 test("versions compare as the server's update check compares them", () => {
   expect(compareVersions("0.9.0", "1.0.0")).toBe(-1);
   expect(compareVersions("v1.0.0", "1.0.0")).toBe(0);

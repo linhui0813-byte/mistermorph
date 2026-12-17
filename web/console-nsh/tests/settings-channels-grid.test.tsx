@@ -5,8 +5,7 @@
 // stay inside the page and inside each other. Desktops keep the row of 144pt squares.
 import type { App } from "nsh/test";
 import { expect, test } from "nsh/test";
-import { CHANNEL_LOGOS, MANAGED_RUNTIME_ITEMS } from "../pages/settings/constants";
-import { CHANNEL_ITEMS } from "../pages/settings/constants";
+import { CHANNEL_ITEMS, CHANNEL_LOGOS, MANAGED_RUNTIME_ITEMS } from "../pages/settings/constants";
 import { MOBILE_BREAKPOINT } from "../lib/layout";
 import { openConsole } from "./harness";
 

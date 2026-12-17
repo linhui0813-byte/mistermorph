@@ -55,6 +55,7 @@
 // whose content URI cannot be read (an expired grant, a failing provider) no longer goes by with a
 // log line. Only the reason and how many are told.
 import { effect, host, lifecycle, locale, Picker, signal, Storage, untracked } from "nsh";
+import type { ShellBoot } from "./updateTargets";
 
 /** The saved address of the console server, `https://host[:port][/base]`. */
 export const SERVER_KEY = "mistermorph_console_server_v1";
@@ -276,10 +277,9 @@ async function probeNotify(): Promise<boolean> {
  * updates it. Null without the native part (an APK `nsh package` built alone, a test, the iOS app):
  * then the app's version is unknown.
  */
-async function probeShell(): Promise<{ version: string; build: string; store: string } | null> {
+async function probeShell(): Promise<ShellBoot["shell"]> {
   try {
-    const info = (await host.call("morph.shell.info", {})) as { version?: unknown; build?: unknown; store?: unknown } | null;
-    return { version: String(info?.version ?? "").trim(), build: String(info?.build ?? "").trim(), store: String(info?.store ?? "").trim() };
+    return (await host.call("morph.shell.info", {})) as ShellBoot["shell"];
   } catch (error) {
     console.warn("app version: no native part in this app:", (error as Error)?.message || error);
     return null;
@@ -644,6 +644,12 @@ export async function call(name: string, data?: unknown): Promise<unknown> {
       return audioStop();
     case "morph.file.save":
       return save(args);
+    // Only the native updater handles release metadata and APKs. Installation can wait
+    // for Android's permission or confirmation UI.
+    case "morph.hui.check":
+      return host.call(name, {}, { timeout: 0 });
+    case "morph.hui.install":
+      return host.call(name, { token: args.token }, { timeout: 0 });
     default:
       throw new Error(`${name} is not available in the phone app`);
   }

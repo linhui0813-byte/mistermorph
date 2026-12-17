@@ -47,6 +47,7 @@ import java.util.concurrent.Executors;
 public final class MorphApplication extends Application implements Application.ActivityLifecycleCallbacks {
     private final Map<Activity, Attached> attached = new WeakHashMap<>();
     private TaskNotifier notifier;
+    private AndroidHuiUpdates huiUpdates;
 
     private static final class Attached {
         final VoiceController voice;
@@ -72,6 +73,7 @@ public final class MorphApplication extends Application implements Application.A
     @Override
     public void onCreate() {
         super.onCreate();
+        if (AndroidHuiUpdates.enabled(this)) huiUpdates = new AndroidHuiUpdates(this);
         AndroidVoicePlatform.clearLeftovers(this);
         notifier = AndroidTaskNotifications.notifier(this);
         registerActivityLifecycleCallbacks(this);
@@ -120,6 +122,7 @@ public final class MorphApplication extends Application implements Application.A
             reply.resolve(null);
         });
         view.handle("morph.shell.info", (data, reply) -> reply.resolve(shellInfo()));
+        if (huiUpdates != null) huiUpdates.attach(activity, view);
         view.handle("morph.notify.state", (data, reply) -> reply.resolve(AndroidTaskNotifications.state(activity)));
         view.handle("morph.notify.request", (data, reply) -> AndroidTaskNotifications.request(activity, reply::resolve));
         view.handle("morph.notify.configure", (data, reply) -> {
@@ -168,13 +171,17 @@ public final class MorphApplication extends Application implements Application.A
     /** This package's version name and code as installed, and its build/install store; empty when the package manager cannot tell. */
     @SuppressWarnings("deprecation")
     private java.util.Map<String, Object> shellInfo() {
+        Map<String, Object> result;
         try {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
             long code = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-            return ShellInfo.describe(info.versionName, code, BuildDistribution.STORE, installer());
+            result = ShellInfo.describe(info.versionName, code, BuildDistribution.STORE, installer());
         } catch (PackageManager.NameNotFoundException | RuntimeException error) {
-            return ShellInfo.describe("", 0, BuildDistribution.STORE, null);
+            result = ShellInfo.describe("", 0, BuildDistribution.STORE, null);
         }
+        // Absence means ordinary Android. Even an unsupported Hui build must never fall back.
+        if (HuiReleases.PACKAGE.equals(getPackageName())) result.put("huiUpdates", huiUpdates != null);
+        return result;
     }
 
     /** The package that installed this app (Google Play's is `com.android.vending`), or null when Android cannot tell. */

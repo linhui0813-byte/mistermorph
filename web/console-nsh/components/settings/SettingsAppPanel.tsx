@@ -13,9 +13,12 @@ import { pushNotice } from "../../lib/core/notices.js";
 import {
   canInstallDesktopUpdate,
   checkDesktopUpdate,
+  checkHuiUpdate,
   copyText,
   downloadTarget,
+  type HuiCheckResult,
   installDesktopUpdate,
+  installHuiUpdate,
   isDesktop,
   onRemoteServer,
   openExternal,
@@ -265,7 +268,7 @@ type UpdateCheck = ReturnType<typeof createUpdateCheck>;
  * The Updates card. Two versions in one list, each from its own source and with its own check; one
  * button runs every check there is, and each answers (or fails) for itself:
  * - Shell version: the installed app the Console runs in (lib/platform.ts `shellInfo`), absent in a
- *   browser. The desktop app checks for itself; the Android app compares its installed version with
+ *   browser. The desktop app and Morph Hui check for themselves; ordinary Android compares its installed version with
  *   the release's (the server's check with `download_os=android` reads the release feed and finds the
  *   APK); elsewhere, or without a known installed version, the row says checking is unavailable.
  * - Server version: the connected console server's (`GET /settings/auto-update`), checked by the
@@ -290,6 +293,10 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
   // The shell is the host's, fixed for this run; null in a browser.
   const shell = shellInfo();
   const shellMode = shell ? shellCheck(shell, { checkUpdate: canCheckDesktopUpdate() }) : null;
+  // Hui offers live only here, never in the server's release/download data. Changing
+  // console servers has no bearing on an in-flight native check or installation.
+  const huiMode = shellMode?.mode === "hui";
+  const hui = signal<HuiCheckResult | { status: "idle" | "checking" | "installing" }>({ status: "idle" });
   const checks: Record<UpdateTarget, UpdateCheck> = { shell: createUpdateCheck(), server: createUpdateCheck() };
   const parts = createPartProbe(() => props.onPartLayout);
   let seq = 0;
@@ -321,14 +328,15 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
     try {
       const data = await endpointApiFetch(target, "/settings/auto-update");
       if (!isCurrent(requestSeq, target)) return;
-      const version = trim(data?.current_version);
+      // In Hui the user can already have checked while this lookup was in flight.
+      const version = trim(untracked(checks.server.result)?.current_version) || trim(data?.current_version);
       serverVersion.set(version);
       serverLookup.set(version ? "known" : "unknown");
       buildChannel.set(trim(data?.build_channel));
       apply(data);
     } catch (e) {
       if (!isCurrent(requestSeq, target)) return;
-      serverLookup.set("unknown");
+      if (untracked(serverLookup) !== "known") serverLookup.set("unknown");
       pushNotice({ type: "error", text: (e as Error)?.message || t("msg_load_failed") });
     } finally {
       if (isCurrent(requestSeq, target)) loading.set(false);
@@ -365,8 +373,9 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
   const shellCheckable = () => Boolean(shellMode && shellMode.mode !== "unavailable");
   /** The components there is a check for: the server always, the shell when it has one. */
   const checkable = (): UpdateTarget[] => (shellCheckable() ? ["shell", "server"] : ["server"]);
-  const checkingAny = () => checks.shell.checking() || checks.server.checking();
-  const checkDisabled = () => loading() || checkingAny();
+  // A slow server should not block checking or retrying a Hui update.
+  const checking = () => huiMode ? hui().status === "checking" : checks.shell.checking() || checks.server.checking();
+  const checkDisabled = () => checking() || (huiMode ? hui().status === "installing" : loading());
 
   /** The server's check: its release, with the file for `device` when one is named. */
   async function serverCheck(target: string, device: DownloadTarget | null) {
@@ -381,8 +390,13 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
   }
 
   async function runCheck(which: UpdateTarget) {
+    if (which === "shell" && huiMode) {
+      hui.set({ status: "checking" });
+      hui.set(await checkHuiUpdate());
+      return;
+    }
     const check = checks[which];
-    if (untracked(() => loading() || check.checking())) return;
+    if (untracked(() => (!huiMode && loading()) || check.checking())) return;
     if (which === "shell" && (!shell || !shellMode || shellMode.mode === "unavailable")) return;
     check.checking.set(true);
     check.error.set("");
@@ -433,7 +447,41 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
     }
   }
 
+  const huiVersion = () => {
+    const current = hui();
+    return current.status === "available" ? current.version : "";
+  };
+
+  async function installHui() {
+    const offer = untracked(hui);
+    if (offer.status !== "available") return;
+    // Consume the offer before awaiting Android, including on failure or cancellation.
+    hui.set({ status: "installing" });
+    const error = await installHuiUpdate(offer.token);
+    hui.set(error ? { status: "error", error } : { status: "idle" });
+  }
+
+  const huiStateText = () => {
+    const current = hui();
+    switch (current.status) {
+      case "checking":
+        return t("settings_update_checking");
+      case "available":
+        return t("settings_update_available", { version: displayVersion(current.version) });
+      case "pending":
+        return t("settings_update_hui_pending");
+      case "current":
+        return t("settings_update_hui_current");
+      case "installing":
+        return t("settings_update_hui_preparing");
+      case "error":
+        return t(`settings_update_hui_error_${current.error}`);
+      default:
+        return t("settings_update_not_checked");
+    }
+  };
   const stateText = (which: UpdateTarget) => {
+    if (which === "shell" && huiMode) return huiStateText();
     const check = checks[which];
     if (which === "shell" && shellMode?.mode === "unavailable") {
       if (shellMode.reason === "store") return t("settings_update_shell_store");
@@ -460,7 +508,7 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
     }
   };
   const stateTone = (which: UpdateTarget) => {
-    const state = checks[which].state();
+    const state = which === "shell" && huiMode ? hui().status : checks[which].state();
     return state === "error" ? "text-danger" : state === "available" ? "text-ink" : state === "current" ? "text-ok" : "text-muted-foreground";
   };
   const installed = (version: string) => t("settings_update_installed", { version: version ? displayVersion(version) : t("settings_update_version_unknown") });
@@ -533,7 +581,7 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
           variant="outlined"
           size="xs"
           label={t("settings_update_check_action")}
-          loading={checkingAny()}
+          loading={checking()}
           disabled={checkDisabled()}
           onPress={() => void checkAll()}
           testID="settings-update-check"
@@ -544,7 +592,21 @@ export function SettingsUpdatePanel(props: SettingsUpdatePanelProps) {
         <If when={shell}>
           <>
             {versionRow("shell", true)}
-            <ReleaseBox target="shell" check={checks.shell} parts={parts} onPartLayout={props.onPartLayout} timers={copiedTimers} />
+            <If when={shell?.huiUpdates === undefined}>
+              <ReleaseBox target="shell" check={checks.shell} parts={parts} onPartLayout={props.onPartLayout} timers={copiedTimers} />
+            </If>
+            <If when={huiVersion()}>
+              <View class="pb-3">
+                <Button
+                  variant="primary"
+                  block
+                  wrap
+                  label={t("settings_update_hui_action", { version: huiVersion() })}
+                  onPress={() => void installHui()}
+                  testID="settings-update-shell-install"
+                />
+              </View>
+            </If>
           </>
         </If>
         {versionRow("server", !shell)}

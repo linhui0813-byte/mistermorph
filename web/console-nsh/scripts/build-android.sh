@@ -163,7 +163,7 @@ if [ "\$1" = link ]; then
   previous=""
   for arg in "\$@"; do
     if [ "\$previous" = "--manifest" ]; then
-      node "$app/scripts/android-manifest.mjs" "\$arg" || exit 1
+      node "$app/scripts/android-manifest.mjs" "\$arg" "\$MORPH_ANDROID_FORMAT" "\$MORPH_ANDROID_STORE" || exit 1
     fi
     previous="\$arg"
   done
@@ -225,7 +225,7 @@ mkdir -p "$shim/no-cargo"
 printf '#!/bin/sh\necho "build-android.sh packages the prebuilt runtime: no cargo" >&2\nexit 1\n' >"$shim/no-cargo/cargo"
 chmod +x "$shim/no-cargo/cargo"
 (cd "$app" && PATH="$shim/no-cargo:$PATH" ANDROID_HOME="$shim/sdk" ANDROID_SDK_ROOT="$shim/sdk" \
-  NSH_RUNTIME="$shim/nsh-runtime" nsh package App.tsx --target android \
+  MORPH_ANDROID_FORMAT="$format" MORPH_ANDROID_STORE="$store" NSH_RUNTIME="$shim/nsh-runtime" nsh package App.tsx --target android \
   ${args[@]+"${args[@]}"} ${nsh_sign_args[@]+"${nsh_sign_args[@]}"})
 
 if [[ "$format" == apk && "$has_hybrid_classical" -eq 1 && "$has_hybrid_pqc" -eq 1 ]]; then
@@ -286,8 +286,9 @@ if [[ "$format" == apk ]]; then
   badging=$("$build_tools/aapt2" dump badging "$built")
   app_labels=$(grep "^application-label" <<<"$badging" || true)
   launcher=$(grep "^launchable-activity:" <<<"$badging" || true)
-  if [[ "$app_labels" != *"application-label:'Morph'"* ]] || grep -qv ":'Morph'$" <<<"$app_labels" ||
-    [[ -z "$launcher" ]] || grep -qvE " label='(Morph)?' " <<<"$launcher"; then
+  label="${MORPH_ANDROID_LABEL:-Morph}"
+  if [[ "$app_labels" != *"application-label:'$label'"* ]] || grep -qv ":'$label'$" <<<"$app_labels" ||
+    [[ -z "$launcher" ]] || grep -qvE " label='($label)?' " <<<"$launcher"; then
     echo "the APK is not labelled Morph ($app_labels; $launcher): did nsh stop linking its manifest with aapt2?" >&2
     exit 1
   fi

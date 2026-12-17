@@ -111,6 +111,20 @@ test("a desktop host that cannot open on a remote server shows its own address a
   expect(app.shows("id:login-server-open")).toBe(false);
 });
 
+test("a host-managed Console keeps its HTTPS origin, not a stale picker choice or a local core", async () => {
+  const origin = "https://managed.example.org";
+  const { app, calls } = await openLogin({ host: { "morph.boot": {
+    runtime: "desktop", origin, managedRemote: true, secureContext: true, basePath: "/", location: "/login",
+    kv: { "quail-language": "en", [MOBILE_SERVER_KEY]: REMOTE }, session: {}, languages: ["en-US"], features: FEATURES,
+  } } });
+  await app.waitFor(`id:login-server >> text:${origin}`);
+  expect(app.shows("id:login-server-open")).toBe(false);
+  expect(app.shows("id:insecure-banner")).toBe(false);
+  expect(sentTo(calls, REMOTE).length).toBe(0);
+  expect(sentTo(calls, origin).length > 0).toBe(true);
+  expect(saved(app)[MOBILE_SERVER_KEY]).toBe(undefined);
+});
+
 test("an HTTPS remote server or a local SSH tunnel shows no unencrypted-connection banner", async () => {
   const https = await openLogin({ kv: { [MOBILE_SERVER_KEY]: "https://morph.example.com" } });
   await https.app.waitFor("id:login-server >> text:https://morph.example.com");
