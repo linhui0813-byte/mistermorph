@@ -49,7 +49,8 @@ type Preview struct {
 	// Hooks are the shell commands the plugin runs by itself, outside the guard.
 	Hooks []HookView `json:"hooks"`
 	// Env is what the plugin adds to the environment of its hooks and of the shell tools.
-	Env map[string]string `json:"env,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
+	Capabilities []string          `json:"capabilities,omitempty"`
 	// Canvas is the page the plugin brings to the Console.
 	Canvas  *Canvas  `json:"canvas,omitempty"`
 	Skipped []string `json:"skipped,omitempty"`
@@ -173,17 +174,18 @@ func (s *Store) Preview(ctx context.Context, opts InstallOptions) (Preview, erro
 		return Preview{}, err
 	}
 	preview := Preview{
-		ID:          id,
-		Name:        p.Name,
-		Version:     p.Version,
-		Description: p.Description,
-		Source:      PreviewSource{URL: record.Source, Commit: commit, Subdir: record.Subdir, Linked: record.Linked},
-		Skills:      []SkillView{},
-		Hooks:       []HookView{},
-		Env:         p.Env,
-		Canvas:      p.Canvas,
-		Skipped:     p.Skipped,
-		ExpiresAt:   now.Add(previewTTL),
+		ID:           id,
+		Name:         p.Name,
+		Version:      p.Version,
+		Description:  p.Description,
+		Source:       PreviewSource{URL: record.Source, Commit: commit, Subdir: record.Subdir, Linked: record.Linked},
+		Skills:       []SkillView{},
+		Hooks:        []HookView{},
+		Env:          p.Env,
+		Canvas:       p.Canvas,
+		Capabilities: p.Capabilities,
+		Skipped:      p.Skipped,
+		ExpiresAt:    now.Add(previewTTL),
 	}
 	for _, skill := range p.Skills {
 		preview.Skills = append(preview.Skills, SkillView{Name: skill.Name, Description: skill.Description})

@@ -13,9 +13,9 @@ import (
 // runtime's state folder.
 func registerRuntimePluginRoutes(mux *http.ServeMux, authToken string, paths runtimepaths.Paths, submit SubmitFunc, workspaceGet WorkspaceGetFunc) {
 	handler := plugins.NewHTTPHandler(plugins.HTTPHandlerOptions{
-		StateDir:     paths.StateDir,
-		Active:       func() bool { return paths.PluginsDir != "" },
-		FactoryBoard: FactoryBoardForTopic(workspaceGet),
+		StateDir:  paths.StateDir,
+		Active:    func() bool { return paths.PluginsDir != "" },
+		Workspace: CanvasWorkspaceForTopic(workspaceGet),
 		StartTask: func(ctx context.Context, task plugins.CanvasTask) (plugins.CanvasTaskResult, error) {
 			return StartPluginCanvasTask(ctx, submit, task)
 		},

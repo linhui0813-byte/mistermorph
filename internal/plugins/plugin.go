@@ -89,7 +89,8 @@ type Plugin struct {
 	// Skipped names what the folder has that is not read (unsupported events, monitors, ...).
 	Skipped []string
 	// Native plugins have a manifest written for this runtime (.morph-plugin/plugin.json).
-	Native bool
+	Native       bool
+	Capabilities []string
 	// Env is what a native manifest adds to the environment of the plugin's hooks and of the
 	// shell tools' commands.
 	Env map[string]string
@@ -126,7 +127,8 @@ type manifest struct {
 	// Env is read from a native manifest only.
 	Env map[string]string `json:"env"`
 	// Canvas is read from a native manifest only.
-	Canvas json.RawMessage `json:"canvas"`
+	Canvas       json.RawMessage `json:"canvas"`
+	Capabilities json.RawMessage `json:"capabilities"`
 
 	// file is the manifest's path under the plugin's folder; "" when the plugin has none.
 	file   string
@@ -161,6 +163,29 @@ func readManifest(root string) (manifest, error) {
 		return m, nil
 	}
 	return manifest{}, nil
+}
+
+// An explicit root field (including null or an invalid list) always supersedes
+// the legacy page claim. Only native manifests can grant capabilities.
+func (m manifest) capabilities() []string {
+	if !m.native {
+		return nil
+	}
+	raw := m.Capabilities
+	if raw == nil {
+		var legacy struct {
+			Capabilities json.RawMessage `json:"capabilities"`
+		}
+		if json.Unmarshal(m.Canvas, &legacy) != nil {
+			return nil
+		}
+		raw = legacy.Capabilities
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) != nil {
+		return nil
+	}
+	return names
 }
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -224,15 +249,16 @@ func Load(root string, opts LoadOptions) (*Plugin, error) {
 		return nil, fmt.Errorf("invalid plugin name %q", name)
 	}
 	p := &Plugin{
-		Name:        name,
-		Version:     strings.TrimSpace(m.Version),
-		Description: strings.TrimSpace(m.Description),
-		Root:        root,
-		DataDir:     opts.DataDir,
-		StateDir:    opts.StateDir,
-		Hooks:       map[string][]HookGroup{},
-		Native:      m.native,
-		sources:     baseSources(root),
+		Name:         name,
+		Version:      strings.TrimSpace(m.Version),
+		Description:  strings.TrimSpace(m.Description),
+		Root:         root,
+		DataDir:      opts.DataDir,
+		StateDir:     opts.StateDir,
+		Hooks:        map[string][]HookGroup{},
+		Native:       m.native,
+		Capabilities: m.capabilities(),
+		sources:      baseSources(root),
 	}
 	if p.Env, err = manifestEnv(m); err != nil {
 		return nil, err

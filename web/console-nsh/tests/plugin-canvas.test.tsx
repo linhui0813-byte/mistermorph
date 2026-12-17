@@ -83,62 +83,110 @@ function session(overrides: Record<string, unknown> = {}) {
 }
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const ALPHA = "Group/Alpha";
-const BETA = "Group/Beta";
-const FACTORY = { ...CANVAS, id: "factory", state: { repos: [{ repo: ALPHA }, { repo: BETA }] } };
+const alpha = { name: "alpha", dir: "/projects/alpha", source: "attachment", git: { host: "example.org", repo: "group/alpha", branch: "main" } };
+const beta = { name: "beta", dir: "/projects/beta", source: "default" };
+const scoped = { ...CANVAS, capabilities: ["workspace"], session: "console:one", workspace: alpha };
 
-test("Factory opens on the thread's board in both directions without saving the default", async () => {
-  const writes: string[] = [];
-  const uiState = canvasUIStateStore({ getItem: () => writes.at(-1) ?? null, setItem: (_, value) => writes.push(value) }, "default", "factory");
-  const open = (initial_repo: string) => {
-    const s = session({ canvas: normalizeCanvas({ ...FACTORY, initial_repo }), uiState });
-    s.setState({ state: FACTORY.state, revision: "s1", problem: "" });
-    s.live.receive('{"type":"ready"}');
-    expect(s.posted[0].ui_state).toEqual({ repo: initial_repo });
-    return s;
-  };
-
-  const first = open(ALPHA);
-  expect(uiState.read()).toBeNull();
-  first.live.close();
-  for (const [saved, current] of [[ALPHA, BETA], [BETA, ALPHA]]) {
-    uiState.write({ repo: saved });
-    const before = writes.length;
-    const s = open(current);
-    expect(writes).toHaveLength(before);
-    s.live.receive(JSON.stringify({ type: "ui_state", value: { repo: saved } }));
-    expect(uiState.read()).toEqual({ repo: saved });
-    const updated = { ...FACTORY.state, changed: true };
-    s.setState({ state: updated, revision: "s2", problem: "" });
-    await tick(60);
-    expect(s.posted.slice(1)).toEqual([{ type: "state", state: updated }]);
-    s.live.receive('{"type":"refresh"}');
-    await tick();
-    expect(s.posted.slice(2)).toEqual([{ type: "state", state: updated }]);
-    s.live.receive('{"type":"ready"}');
-    expect(s.posted[3].ui_state).toEqual({ repo: saved });
-    expect(s.posted[3].state).toEqual(updated);
-    s.live.close();
-    open(current).live.close();
-    expect(writes).toHaveLength(before + 1);
-  }
+test("opted-in page follows chat and reattachments in place, leaving saved data alone", async () => {
+  const replies = [beta, alpha, beta, null];
+  const sent: string[] = [];
+  const s = session({
+    canvas: normalizeCanvas(scoped),
+    topicId: "one",
+    readContext: async (id: string) => ({ session: `console:${id}`, workspace: replies.shift() }),
+    sendAction: async (_name: string, _args: unknown, topic: string) => {
+      sent.push(topic);
+      return { taskId: "started" };
+    },
+  });
+  s.live.receive('{"type":"ui_state","value":{"open":"item"}}');
+  s.live.receive('{"type":"ready"}');
+  expect(s.posted[0]).toEqual({ type: "init", actions: ["move_item", "refresh"], state: CANVAS.state, ui_state: { open: "item" }, chat: true, session: scoped.session, workspace: alpha });
+  for (const id of ["two", "one", "one", "one", ""]) await s.live.changeContext(id);
+  expect(s.posted.slice(1)).toEqual([
+    { type: "workspace", session: "console:two", workspace: beta },
+    { type: "workspace", session: "console:one", workspace: alpha },
+    { type: "workspace", session: "console:one", workspace: beta },
+    { type: "workspace", session: "console:one", workspace: null },
+    { type: "workspace", session: "", workspace: null },
+  ]);
+  expect(sent).toEqual([]);
+  expect(Object.values(s.kept)).toEqual(['{"open":"item"}']);
+  await s.live.changeContext("two");
+  s.live.receive('{"action":"refresh","topic_id":"one"}');
+  await tick();
+  expect(sent).toEqual(["two"]);
+  s.live.close();
 });
 
-test("standalone, unrelated and unmatched canvases keep their existing fallback", () => {
-  for (const { data, chat } of [
-    { data: { ...FACTORY, initial_repo: BETA }, chat: false },
-    { data: { ...FACTORY, id: "board", initial_repo: BETA }, chat: true },
-    { data: { ...FACTORY, initial_repo: "Other/Beta" }, chat: true },
-    { data: { ...FACTORY, initial_repo: BETA, state: null }, chat: true },
-    { data: FACTORY, chat: true },
-  ]) {
-    for (const saved of [null, { repo: ALPHA, open: "row" }]) {
-      const s = session({ canvas: normalizeCanvas(data), chat, uiState: { read: () => saved } });
-      s.live.receive('{"type":"ready"}');
-      expect(s.posted[0].ui_state).toEqual(saved);
-      s.live.close();
-    }
-  }
+test("standalone and unprivileged pages cannot acquire a workspace", async () => {
+  const standalone = session({ canvas: normalizeCanvas(scoped), topicId: "" });
+  standalone.live.receive('{"type":"ready"}');
+  expect(standalone.posted[0].session).toBe("");
+  expect(standalone.posted[0].workspace).toBeNull();
+  standalone.live.close();
+  const reads: string[] = [];
+  const plain = session({
+    canvas: normalizeCanvas({ ...scoped, capabilities: [] }),
+    topicId: "one",
+    readContext: async (id: string) => reads.push(id),
+  });
+  plain.live.receive('{"type":"ready"}');
+  await plain.live.changeContext("two");
+  expect(plain.posted).toEqual([{ type: "init", actions: ["move_item", "refresh"], state: CANVAS.state, ui_state: null, chat: true }]);
+  expect(reads).toEqual([]);
+  plain.live.close();
+});
+
+test("late lookups and confirmations cannot follow a switch, even before ready or after a round trip", async () => {
+  let release: (data: unknown) => void = () => {};
+  let confirm: (ok: boolean) => void = () => {};
+  const s = session({
+    canvas: normalizeCanvas(scoped),
+    topicId: "one",
+    readContext: async (id: string) => {
+      if (id === "two") return new Promise((resolve) => (release = resolve));
+      if (id === "one") return scoped;
+      throw new Error("unavailable");
+    },
+    confirm: () => new Promise<boolean>((resolve) => (confirm = resolve)),
+  });
+  const late = s.live.changeContext("two");
+  s.live.receive('{"type":"ready"}');
+  expect(s.posted).toEqual([]);
+  await s.live.changeContext("one");
+  expect(s.posted[0].workspace).toEqual(alpha);
+  s.live.receive('{"action":"move_item"}');
+  await s.live.changeContext("broken");
+  expect(s.posted[1]).toEqual({ type: "workspace", session: "console:broken", workspace: null });
+  await s.live.changeContext("one");
+  confirm(true);
+  release({ session: "console:two", workspace: beta });
+  await late;
+  await tick();
+  expect(s.sent).toEqual([]);
+  expect(s.posted.slice(2)).toEqual([{ type: "workspace", session: "console:one", workspace: alpha }]);
+  s.live.close();
+});
+
+test("a late task result cannot open the new conversation or answer its page", async () => {
+  let finish: (result: { taskId: string }) => void = () => {};
+  const shown: string[] = [];
+  const s = session({
+    canvas: normalizeCanvas(scoped),
+    topicId: "one",
+    readContext: async () => ({ session: "console:two", workspace: beta }),
+    sendAction: () => new Promise((resolve) => (finish = resolve)),
+    onTaskStarted: (id: string) => shown.push(id),
+  });
+  s.live.receive('{"type":"ready"}');
+  s.live.receive('{"action":"refresh"}');
+  await s.live.changeContext("two");
+  finish({ taskId: "previous" });
+  await tick();
+  expect(shown).toEqual([]);
+  expect(s.posted.slice(1)).toEqual([{ type: "workspace", session: "console:two", workspace: beta }]);
+  s.live.close();
 });
 
 test("a canvas is given its state, and a confirmed action starts its task and brings the new state", async () => {
@@ -329,8 +377,8 @@ function reply(id: string, task: string, output: string) {
 }
 const page = (calls: { path: string; query: URLSearchParams }[], name: string) => calls.some((call) => call.path === "/settings/plugins/canvas" && call.query.get("name") === name);
 
-test("opening Factory uses the current endpoint and topic, even after a late response from the previous thread", async () => {
-  const topics = ["topic-1", "topic-2"].map((id) => ({ id, title: id, created_at: NOW, updated_at: NOW, plugins: ["factory"] }));
+test("a remote page loads once and refreshes context on the same endpoint when chat moves during loading", async () => {
+  const topics = ["topic-1", "topic-2"].map((id) => ({ id, title: id, created_at: NOW, updated_at: NOW, plugins: ["board"] }));
   const { app, calls } = await openConsole({
     location: "/e/ep_remote/chat/topic-1",
     endpoints: [localEndpoint(), localEndpoint({ endpoint_ref: "ep_remote", instance_id: "remote" })],
@@ -338,32 +386,49 @@ test("opening Factory uses the current endpoint and topic, even after a late res
       ...CHAT_API,
       "GET /proxy:/topics": { body: { items: topics } },
       "GET /proxy:/tasks": chatTasks(),
-      "GET /proxy:/settings/plugins": plugins(plugin("factory", "Factory")),
-      "GET /proxy:/settings/plugins/canvas": (request) => {
-        if (request.uri?.includes("topic_id=topic-1")) {
-          return { delay: 1500, body: { ...FACTORY, name: "Alpha page", initial_repo: ALPHA } };
-        }
-        return { body: { ...FACTORY, name: "Beta page", initial_repo: BETA } };
-      },
+      "GET /proxy:/settings/plugins": plugins(plugin("board", "Board")),
+      "GET /proxy:/settings/plugins/canvas": { delay: 800, body: { ...scoped, session: "console:topic-1" } },
+      "GET /proxy:/settings/plugins/canvas/context": { body: { session: "console:topic-2", workspace: beta } },
+      "GET /proxy:/topic/topic-2/metadata": { body: { workspace: { workspace_dir: beta.dir, source: beta.source } } },
     },
   });
   const loads = () => calls.filter((call) => call.uri?.startsWith("/settings/plugins/canvas?"));
+  const contexts = () => calls.filter((call) => call.uri?.startsWith("/settings/plugins/canvas/context?"));
   await app.waitFor("id:chat-canvas-toggle");
   await app.press("id:chat-canvas-toggle");
   await app.waitUntil(() => loads().length === 1);
   await app.press("id:chat-topic-topic-2");
   await app.waitFor("id:plugin-canvas-web");
-  await app.wait(1600);
-  expect(app.shows("label:Beta page")).toBe(true);
-  await app.press("id:chat-canvas-toggle");
-  await app.waitUntil(() => !app.shows("id:chat-canvas-panel"));
+  await app.waitUntil(() => contexts().length > 0);
+  expect(contexts()[0].uri).toBe("/settings/plugins/canvas/context?name=board&topic_id=topic-2");
+  await app.press("id:chat-topic-topic-1");
+  await app.waitUntil(() => contexts().some((call) => call.uri?.endsWith("topic_id=topic-1")));
+  expect(contexts().every((call) => call.endpoint === "ep_remote")).toBe(true);
+  expect(loads().map((call) => [call.endpoint, call.uri])).toEqual([
+    ["ep_remote", "/settings/plugins/canvas?name=board&topic_id=topic-1"],
+  ]);
+});
+
+test("a same-topic workspace update refreshes the local page without sending a directory or reloading HTML", async () => {
+  const { app, calls } = await openConsole({
+    location: "/e/default/chat/topic-1",
+    api: {
+      ...CHAT_API,
+      "GET /proxy:/topics": { body: { items: [{ id: "topic-1", title: "Notes", created_at: NOW, updated_at: NOW, plugins: ["board"] }] } },
+      "GET /proxy:/tasks": chatTasks(),
+      "GET /proxy:/topic/topic-1/metadata": { delay: 1500, body: { workspace: { workspace_dir: alpha.dir, source: alpha.source } } },
+      "GET /settings/plugins": plugins(plugin("board", "Board")),
+      "GET /settings/plugins/canvas": { body: { ...scoped, session: "console:topic-1", workspace: null } },
+      "GET /settings/plugins/canvas/context": { body: { session: "console:topic-1", workspace: alpha } },
+    },
+  });
+  await app.waitFor("id:chat-canvas-toggle");
   await app.press("id:chat-canvas-toggle");
   await app.waitFor("id:plugin-canvas-web");
-  expect(loads().map((call) => [call.endpoint, call.uri])).toEqual([
-    ["ep_remote", "/settings/plugins/canvas?name=factory&topic_id=topic-1"],
-    ["ep_remote", "/settings/plugins/canvas?name=factory&topic_id=topic-2"],
-    ["ep_remote", "/settings/plugins/canvas?name=factory&topic_id=topic-2"],
-  ]);
+  const context = () => calls.find((call) => call.path === "/settings/plugins/canvas/context");
+  await app.waitUntil(() => Boolean(context()));
+  expect(context()?.query.toString()).toBe("name=board&topic_id=topic-1");
+  expect(calls.filter((call) => call.path === "/settings/plugins/canvas")).toHaveLength(1);
 });
 
 test("a conversation that used a plugin with a page shows it in a sidebar of its own, by the reply's block or the toolbar", async () => {
@@ -389,7 +454,7 @@ test("a conversation that used a plugin with a page shows it in a sidebar of its
   await app.press("id:chat-canvas-open >> nth=0");
   await app.waitFor("id:plugin-canvas-web");
   expect(page(calls, "board")).toBe(true);
-  expect(calls.find((call) => call.path === "/settings/plugins/canvas")?.query.has("topic_id")).toBe(false);
+  expect(calls.find((call) => call.path === "/settings/plugins/canvas")?.query.get("topic_id")).toBe("topic-1");
   // A sidebar of its own, not a tab of the workspace panel; its tabs are the conversation's
   // canvases, each under the title the plugin gave its page.
   expect(app.shows("id:chat-canvas-panel") && !app.shows("id:chat-workspace-panel")).toBe(true);
