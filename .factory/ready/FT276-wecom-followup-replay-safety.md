@@ -35,3 +35,9 @@ Built `fe447b0a734c7b24499caa2d251344303abdc4f3` on `92a2c460`. See `docs/wecom-
 Before: duplicate status reply and unintended launch after restart in 3/3 runs. After: focused tests passed three times. Formatting, vet, all 179 tested packages and the WeCom race suite passed on both the Factory branch and the patched public fixture. Console WeCom race tests passed on the fixture. Earlier sandbox socket restrictions were resolved by isolated reruns. The initial push timed out; the branch was subsequently verified on the remote.
 
 **Not verified:** the exact private v0.3.197 source, application there, or device behaviour. Independently check that target before considering deployment. Still needed on a controlled device: acknowledgements, stream replacement and lifetime, approval display, reconnect and a single correctly attributed final. No live sends or deployment. Builder removed disposable task scratch and retained the clean worktree and test evidence. Independent review pending.
+## factory · review · 2026-12-18 00:05
+head: fe447b0a734c7b24499caa2d251344303abdc4f3
+verdict: pass
+notes:
+- Public fixture only. Exact private v0.3.197 source, application and device behaviour remain unverified and are not a public-integration defect.
+- Reviewer removed this run's disposable fixture exports and test caches. Builder worktree is idle, clean and kept. Ship folder skipped — busy (`ship/lock` touched during this review).
