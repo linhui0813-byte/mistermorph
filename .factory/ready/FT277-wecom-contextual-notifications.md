@@ -41,3 +41,11 @@ Built `45c05417` from `898da757` on `release/hui-v0.3.182`. The two opt-ins shar
 Checks: formatting, vet and all 179 tested Go packages passed in an isolated Factory rerun with local sockets, after the coder sandbox blocked binds. WeCom and focused Console race tests, fake two-source socket checks, `nsh check` and the WeCom settings tests passed. The headless Console script reported 13 failing files out of 250, including `tests/chat-file-paste.test.tsx`. All 13 also failed on the unchanged base under the same sandbox; timing varies. Chrome and visual inspection were not run. No new tools or dependencies installed.
 
 `docs/wecom-notices/README.md` contains the separate private integration, verification steps and device checklist. The pinned `1fe1e341` overlay keeps FT271 and the FT276 split-receipt adaptation independent. Focused race and WeCom settings checks passed with the available Go 1.25.5 Factory dependency graph, not the private snapshot's exact Go 1.26 graph. Verify that graph and actual private tenant routing, limits, ACKs, inactive-device delivery and reply behavior before activation. No live sends, activation, schedule changes, shipping or deployment.
+## factory · review · 2026-12-18 14:51
+head: 45c05417daa1947442e2cabd7df1b827e0f37bc8
+verdict: pass
+notes:
+- Merges cleanly with `release/hui-v0.3.182` at `05882453`. No paths in `never` changed. Round 1 of 3.
+- Checks: gofmt clean; `go vet ./...` and `go test ./...` passed; race tests passed for `./internal/wecom` and the WeCom consolecmd filter. `nsh check` passed. `tests/settings-wecom-factory.test.tsx` passed. Both notice patches apply to pinned `1fe1e341` after the follow-up and split-receipt patches.
+- Cleanup: build folder idle and its temporary folder empty; nothing to remove. Review folder not busy beyond this run. Removed this run's throwaway home, patch-check tree, and test logs. Kept the shared Go toolchain and module cache.
+- Not run: live device routing, Chrome, and the exact Go 1.26 private graph. A headless console pass was interrupted after 200 files passed. `tests/chat-file-paste.test.tsx` fails the same way on this head and on `origin/release/hui-v0.3.182` (`expected 3 to be 2`); that failure is not from this change.
