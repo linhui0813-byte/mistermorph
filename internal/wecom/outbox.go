@@ -280,8 +280,10 @@ func (s *store) settle(ctx context.Context, generation string, f frame, now time
 		return errFrame
 	}
 	return s.update(ctx, func(state *installationState) error {
-		if state.Binding != nil && state.Binding.factory != nil && state.Binding.factory.Request != "" && state.Binding.factory.Request == f.Headers.RequestID {
-			return state.Binding.factory.settle(generation, f)
+		for _, source := range []noticeSource{factorySourceID, taskSourceID} {
+			if g := state.Binding.grant(source); g != nil && g.Request != "" && g.Request == f.Headers.RequestID {
+				return g.settle(source, generation, f, now)
+			}
 		}
 		var id string
 		var index int

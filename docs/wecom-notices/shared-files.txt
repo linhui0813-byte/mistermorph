@@ -1,0 +1,13 @@
+internal/wecom/completion.go
+internal/wecom/factory_alerts.go
+internal/wecom/factory_alerts_test.go
+internal/wecom/factory_feed.go
+internal/wecom/factory_feed_test.go
+internal/wecom/notice_reply.go
+internal/wecom/notice_state.go
+internal/wecom/notices.go
+internal/wecom/notices_test.go
+cmd/mistermorph/consolecmd/wecom_completions.go
+cmd/mistermorph/consolecmd/wecom_completions_test.go
+cmd/mistermorph/consolecmd/wecom_factory_test.go
+web/console-nsh/tests/settings-wecom-factory.test.tsx

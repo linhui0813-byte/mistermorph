@@ -441,6 +441,7 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
+		TaskRevision    string          `json:"task_revision"`
 		FactoryRevision string          `json:"factory_revision"`
 		Action          string          `json:"action"`
 		Task            string          `json:"task"`
@@ -462,6 +463,8 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
 	var err error
 	result := map[string]any{"ok": true}
 	switch input.Action {
+	case "enable_task_alerts", "disable_task_alerts":
+		err = runtime.SetTaskAlerts(r.Context(), input.TaskRevision, input.Action == "enable_task_alerts")
 	case "enable_factory_alerts", "disable_factory_alerts":
 		err = runtime.SetFactoryAlerts(r.Context(), input.FactoryRevision, input.Action == "enable_factory_alerts")
 	case "pair":
@@ -584,6 +587,16 @@ func (s *server) applyWeComRevocation(ctx context.Context, before, after []byte)
 	}
 	if replaced || !slices.Contains(settings.ManagedRuntimes, "wecom") {
 		return channel.Disable(ctx, replaced)
+	}
+	for _, path := range []string{"wecom.verified_factory_limit", "console.password", "console.password_hash"} {
+		prior, _ := yamlScalarAtPath(before, path)
+		next, _ := yamlScalarAtPath(after, path)
+		if prior != next {
+			channel.PauseNotices()
+		}
+	}
+	if !settings.Guard.Enabled || !settings.Guard.Redaction.Enabled {
+		channel.PauseNotices()
 	}
 	return nil
 }

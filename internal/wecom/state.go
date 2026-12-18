@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quailyquaily/mistermorph/guard"
@@ -20,7 +21,7 @@ var (
 )
 
 type binding struct {
-	factory                         *factoryGrant // independently sealed, never serialized in the pairing
+	factory, completions            *noticeGrant // independently sealed, never serialized in the pairing
 	Handle, Bot, User, Organization string
 	Activated                       time.Time
 	Eligible                        bool
@@ -38,6 +39,7 @@ type Turn struct {
 }
 
 type task struct {
+	answer                           *noticeAnswer // volatile return value only
 	Scope                            authorization
 	ID, Request, Generation, Text    string
 	State                            string
@@ -68,12 +70,13 @@ type revisionFence struct {
 }
 
 type store struct {
-	mu           sync.Mutex
-	path         string
-	lockPath     string
-	revisionPath string
-	save         func(string, installationState) error
-	failed       bool
+	completionReady atomic.Bool // hint only, recheck the sealed queue at write time
+	mu              sync.Mutex
+	path            string
+	lockPath        string
+	revisionPath    string
+	save            func(string, installationState) error
+	failed          bool
 }
 
 func newStore(root string) *store {
@@ -130,10 +133,11 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s.readFactory(&state)
-		var factoryScope string
-		if state.Binding != nil && state.Binding.factory != nil {
-			factoryScope = state.factoryScope()
+		s.readNotices(&state)
+		var previous string
+		factory, tasks := state.Binding.grant(factorySourceID) != nil, state.Binding.grant(taskSourceID) != nil
+		if factory || tasks {
+			previous = state.noticeScope()
 		}
 		if err := change(&state); err != nil {
 			if errors.Is(err, errNoChange) {
@@ -142,15 +146,9 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 			return err
 		}
 		if persist {
-			// Never re-sign an existing choice for a different owner or epoch.
-			if factoryScope != "" && (state.Binding == nil || state.Binding.factory == nil || !state.Enabled || state.factoryScope() != factoryScope) {
-				if state.Binding != nil {
-					state.Binding.factory = nil
-				}
-				if s.revokeFactory() != nil {
-					s.failed = true
-					return errState
-				}
+			if err := s.retireNotices(&state, previous, factory, tasks); err != nil {
+				s.failed = true
+				return errState
 			}
 			if err := s.commit(state); err != nil {
 				s.failed = true
@@ -184,7 +182,12 @@ func (s *store) commit(state installationState) error {
 	if err := fsstore.WriteJSONAtomic(s.revisionPath, revisionFence{Current: next}, fsstore.FileOptions{}); err != nil {
 		return err
 	}
-	return s.commitFactory(&state)
+	if err := s.commitNotices(&state); err != nil {
+		return err
+	}
+	g := state.Binding.grant(taskSourceID)
+	s.completionReady.Store(g != nil && g.Request == "" && len(g.Tasks.Pending) != 0)
+	return nil
 }
 
 func (state *installationState) authorized(scope authorization) bool {
@@ -202,7 +205,7 @@ func (s *store) setEnabled(ctx context.Context, enabled, unpair bool) error {
 			clear(state.Approvals)
 		}
 		if !enabled && state.Binding != nil {
-			state.Binding.factory = nil
+			state.Binding.factory, state.Binding.completions = nil, nil
 		}
 		if unpair {
 			state.Binding = nil
@@ -242,6 +245,21 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 			}
 		}
 		receipt := fingerprint(state.Key, c.Bot+"\x00"+c.MessageID)
+		// A notice question never authorizes a subsequent task. Keep its two
+		// identifiers paired across reconnects for the normal receipt lifetime.
+		noticeMessage := fingerprint(state.Key, "notice-message\x00"+receipt)
+		noticeRequest := fingerprint(state.Key, "notice-request\x00"+c.RequestID)
+		rememberNotice := func() {
+			state.Receipts[noticeMessage] = now.Add(7 * 24 * time.Hour)
+			state.Receipts[noticeRequest] = now.Add(7 * 24 * time.Hour)
+		}
+		if !state.Receipts[noticeMessage].IsZero() || !state.Receipts[noticeRequest].IsZero() {
+			if !state.Receipts[noticeMessage].IsZero() && !state.Receipts[noticeRequest].IsZero() {
+				return errNoChange
+			}
+			rememberNotice()
+			return nil
+		}
 		if _, exists := state.Receipts[receipt]; exists {
 			return errNoChange
 		}
@@ -264,7 +282,7 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 			return nil
 		}
 		if c.Text.Content == "/clear" {
-			state.Binding.factory = nil
+			state.Binding.factory, state.Binding.completions = nil, nil
 			state.Turns = nil
 			clear(state.Tasks)
 			clear(state.Deliveries)
@@ -282,6 +300,11 @@ func (s *store) admit(ctx context.Context, c callback, generation string, now, v
 			}
 		}
 		if strings.HasPrefix(strings.TrimSpace(c.Text.Content), "/") {
+			return nil
+		}
+		if a := state.noticeReply(c.Text.Content, generation, c.RequestID, now); a != nil {
+			rememberNotice()
+			result.answer = a
 			return nil
 		}
 		result = task{
@@ -374,7 +397,7 @@ func (s *store) maintain(ctx context.Context, generation string, now time.Time, 
 		for len(state.Turns) > 0 && !now.Before(state.Turns[0].At.Add(24*time.Hour)) {
 			state.Turns = state.Turns[1:]
 		}
-		changed = len(state.Turns) != before
+		changed = state.expireSummaries(now) || len(state.Turns) != before
 		for id, expiry := range state.Sends {
 			if !now.Before(expiry) {
 				delete(state.Sends, id)

@@ -95,7 +95,9 @@ func TestFactoryAlertSocketAndPrivateReplies(t *testing.T) {
 		ChatID, MsgType string
 		Markdown        struct{ Content string }
 	}
-	if f.Command != send || f.Headers.RequestID == "" || json.Unmarshal(f.Body, &body) != nil || body.ChatID != "owner" || body.MsgType != "markdown" || body.Markdown.Content != "MisterMorph Factory: FT273 (WeCom alerts): New to Review, tests failed. Check the failure." {
+	ref := noticeContent(t, f, "FT273")
+	want := "MisterMorph Factory: FT273 (WeCom alerts): New to Review, tests failed. Check the failure.\n" + ref + " · Reply with this reference and a question."
+	if f.Command != send || f.Headers.RequestID == "" || json.Unmarshal(f.Body, &body) != nil || body.ChatID != "owner" || body.MsgType != "markdown" || body.Markdown.Content != want {
 		t.Fatal("wrong alert", f.Command, body)
 	}
 	if factoryStatus(t, r).Reason != "awaiting" || len(loadState(t, r.store).Deliveries) != 0 {
