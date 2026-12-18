@@ -10,6 +10,7 @@ import (
 // ConsoleBridge is installed only by the authenticated local Console. Validation
 // is local, not inference. The bridge receives only the paired owner’s text.
 type ConsoleBridge struct {
+	Chat  func(context.Context, string) (string, error)
 	Valid func(string) bool
 	Run   func(context.Context, *Runtime, Request) (string, error)
 }
@@ -93,6 +94,7 @@ func (r *Runtime) SetConsole(ctx context.Context, revision string, enable bool) 
 		slog.Warn("wecom_direct_access_change_denied", "enable", enable)
 		return err
 	}
+	r.dropReplies()
 	r.chat, r.dialog, r.console, r.consoleNonce = nil, dialog{}, next, ""
 	if !enable && r.owner != nil && r.owner.console != nil {
 		if stop := r.active[r.owner.id]; stop != nil {

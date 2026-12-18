@@ -11,7 +11,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const ackBudget = 5 * time.Second
+const (
+	ackBudget  = 5 * time.Second
+	socketTick = 200 * time.Millisecond
+)
 
 var runningError = errors.New("WeCom connection already running")
 
@@ -38,7 +41,7 @@ type connection struct {
 	bot, secret string
 	dial        func(context.Context) (socket, error)
 	running     atomic.Bool
-	tick        func(context.Context, string, func(frame) error)
+	tick        func(context.Context, string, func(frame) error, streamReady)
 	acknowledge func(context.Context, string, frame)
 }
 
@@ -148,10 +151,15 @@ func (c *connection) serve(ctx context.Context, ws socket, report func(connectio
 	generation := randomToken()
 	request := randomToken()
 	expected := subscribe
-	write := func(f frame) bool {
-		return ctx.Err() == nil && ws.SetWriteDeadline(time.Now().Add(ackBudget)) == nil && ws.WriteJSON(f) == nil
+	gate := make(requestGate)
+	put := func(f frame) error {
+		if ctx.Err() != nil || ws.SetWriteDeadline(time.Now().Add(ackBudget)) != nil {
+			return errNotWritten
+		}
+		return ws.WriteJSON(f)
 	}
-	if !write(command(subscribe, request, map[string]string{"bot_id": c.bot, "secret": c.secret})) {
+	write := func(f frame) error { return gate.write(f, put) }
+	if write(command(subscribe, request, map[string]string{"bot_id": c.bot, "secret": c.secret})) != nil {
 		return reconnecting, false
 	}
 	timer := time.NewTimer(ackBudget)
@@ -159,8 +167,7 @@ func (c *connection) serve(ctx context.Context, ws socket, report func(connectio
 	heartbeat := time.NewTicker(30 * time.Second)
 	defer heartbeat.Stop()
 	healthy := false
-	usedRequests := map[string]bool{request: true}
-	work := time.NewTicker(200 * time.Millisecond)
+	work := time.NewTicker(socketTick)
 	defer work.Stop()
 	for {
 		select {
@@ -172,22 +179,12 @@ func (c *connection) serve(ctx context.Context, ws socket, report func(connectio
 			return reconnecting, healthy
 		case <-work.C:
 			if healthy && c.tick != nil {
-				c.tick(ctx, generation, func(f frame) error {
-					if usedRequests[f.Headers.RequestID] {
-						return errFrame
-					}
-					usedRequests[f.Headers.RequestID] = true
-					if ctx.Err() != nil || ws.SetWriteDeadline(time.Now().Add(ackBudget)) != nil {
-						return errNotWritten
-					}
-					return ws.WriteJSON(f)
-				})
+				c.tick(ctx, generation, write, gate.ready)
 			}
 		case <-heartbeat.C:
 			if healthy && request == "" {
 				request, expected = randomToken(), ping
-				usedRequests[request] = true
-				if !write(command(ping, request, nil)) {
+				if write(command(ping, request, nil)) != nil {
 					return reconnecting, true
 				}
 				timer.Reset(ackBudget)
@@ -215,8 +212,10 @@ func (c *connection) serve(ctx context.Context, ws socket, report func(connectio
 			if !healthy {
 				continue
 			}
-			if f.Code != nil && c.acknowledge != nil {
-				c.acknowledge(ctx, generation, f)
+			if f.Code != nil {
+				if !gate.consumeAck(f) && c.acknowledge != nil {
+					c.acknowledge(ctx, generation, f)
+				}
 				continue
 			}
 			if f.Command == eventCallback && f.Code == nil {

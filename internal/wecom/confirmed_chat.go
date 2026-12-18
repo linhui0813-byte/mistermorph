@@ -91,6 +91,7 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 	var next *chatChallenge
 	var request Request
 	var grant *ownerGrant
+	var side *directReply
 	deadline := received.Add(ackBudget)
 	// Decide from local syntax only, before taking the store lock. Keep the
 	// five-second admission checks below even for a longer text response.
@@ -141,7 +142,13 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 		if confirm && chrome {
 			chromeIssued = r.chat.issued
 		}
-		if direct && (c.Created == 0 || full) {
+		if full {
+			fresh, err := state.reserveDirectPair(c, now)
+			if err != nil || !fresh {
+				// Commit an unseen partner even if the other ID was used.
+				return err
+			}
+		} else if direct && c.Created == 0 {
 			// Direct owner IDs may reappear even after a long disconnect. Keep
 			// them in their own permanent dedup store separate from confirmed
 			// mode's short-lived quota.
@@ -173,15 +180,25 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 			return nil
 		}
 		if full {
-			// Consume even a busy delivery. It must not become an action if
-			// retried later, or reuse another task’s passive callback.
-			if len(r.active) != 0 || r.quickReply != nil || r.ownerBusy(state) {
-				return nil
-			}
+			// Tasks from before paired receipts may belong to a prior connection.
 			for _, prior := range state.Tasks {
-				if prior.Generation == generation && prior.Request == c.RequestID {
+				if prior.Request == c.RequestID {
 					return nil
 				}
+			}
+			if len(r.active) != 0 || r.quickReply != nil || r.ownerBusy(state) || statusQuestion(text) || len(state.Tasks) >= 1024 {
+				side = &directReply{consent: r.console, scope: scope, generation: generation, request: c.RequestID, stream: randomToken(), created: received}
+				if statusQuestion(text) {
+					side.content = "No active task."
+					if r.ownerBusy(state) && r.owner.console == r.console {
+						status := state.Tasks[r.owner.id].State
+						if r.owner.waiting {
+							status = "Waiting for approval in Console."
+						}
+						side.content = taskLabel(r.owner.id) + status
+					}
+				}
+				return nil
 			}
 		}
 		if confirm || (direct && !chrome) {
@@ -219,6 +236,7 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 				grant = &ownerGrant{id: t.ID, scope: scope, generation: generation, digest: fingerprint(state.Key, text), deadline: deadline, shortcutSent: shortcutSent, chromeIssued: chromeIssued, priorRelease: request.PreviousRelease}
 				if full {
 					grant.console = r.console
+					grant.monitor = monitorRequest(text)
 					grant.consoleStart = consoleStart
 					grant.memory = state.Binding.memoryConsent
 				}
@@ -250,6 +268,9 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 	}, func() error {
 		// store.access invokes start only after persistence, never for a
 		// duplicate receipt, a failed write or a canceled context.
+		if side != nil && !r.OwnerSuspended() && time.Now().Before(received.Add(ackBudget)) {
+			r.startReply(ctx, side, text)
+		}
 		if request.ID != "" {
 			// The durable write can itself overlap suspension.
 			if r.OwnerSuspended() || !time.Now().Before(received.Add(ackBudget)) {
@@ -265,7 +286,7 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 		}
 		return nil
 	})
-	if full && request.ID == "" {
+	if full && request.ID == "" && side == nil {
 		slog.Info("wecom_direct_not_admitted", "rejected", err != nil)
 	}
 	if err != nil && request.ID != "" {

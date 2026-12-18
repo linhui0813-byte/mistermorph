@@ -289,6 +289,46 @@ func (state *installationState) reserveDirectMessage(c callback, now time.Time) 
 	return nil
 }
 
+// Full Console follow-ups consume both identifiers atomically, even on a
+// replay with one new ID. Other direct modes keep single-message receipts.
+// Permanent direct-Console dedup records stay in their own store and quota so
+// they never exhaust confirmed-mode short-lived receipts, and persist across
+// restarts, re-pairing, and policy changes.
+func (state *installationState) reserveDirectPair(c callback, now time.Time) (bool, error) {
+	message := messageReceipt(state.Key, c)
+	request := fingerprint(state.Key, "direct-callback\x00"+c.RequestID)
+	if message == request {
+		return false, errScope
+	}
+	// Skip a redundant write only if both keys were already permanent.
+	_, haveMessage := state.DirectReceipts[message]
+	_, haveRequest := state.DirectReceipts[request]
+	if haveMessage && haveRequest {
+		return false, errNoChange
+	}
+
+	state.pruneReceipts(now)
+	fresh := !state.hasReceipt(message) && !state.hasReceipt(request)
+	// A live temporary receipt blocks admission too. Make its protection
+	// permanent without changing the confirmed-mode receipt or its expiry.
+	var missing []string
+	for _, key := range []string{message, request} {
+		if _, ok := state.DirectReceipts[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	if len(state.DirectReceipts)+len(missing) > maxDirectReceipts {
+		return false, errScope
+	}
+	if state.DirectReceipts == nil {
+		state.DirectReceipts = make(map[string]time.Time)
+	}
+	for _, key := range missing {
+		state.DirectReceipts[key] = now.UTC()
+	}
+	return fresh, nil
+}
+
 func (state *installationState) enqueueText(scope authorization, request, generation, text string, now time.Time) (task, error) {
 	return state.enqueueRequest(scope, request, generation, text, now, true)
 }

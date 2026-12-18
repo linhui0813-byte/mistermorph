@@ -14,6 +14,8 @@ import (
 // (including its change/start callbacks), or under store.mu. In particular an
 // Agent Link dispatch may already hold the node lock and must not take r.mu.
 type ownerGrant struct {
+	monitor, acknowledged, waiting, reported bool
+
 	console                *consoleConsent
 	consoleStart           time.Time
 	consoleRunning         bool

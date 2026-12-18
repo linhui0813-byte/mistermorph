@@ -6,9 +6,8 @@ import (
 	"time"
 )
 
-// WeCom long connections allow a normal reply within 24h of the callback.
-// We send one finished frame on the original connection, not an open stream.
 // The extra time is for a bounded public read, output checks and the wire write.
+// Only direct Console streams can precede the final with progress updates.
 const (
 	MaxPrivateInference = 900 * time.Second
 	PrivateReplyGrace   = 5 * time.Second
@@ -81,7 +80,15 @@ func (r *Runtime) finishPrivate(ctx context.Context, req Request, answer string)
 		if g := r.owner; g.console != nil && (g.console != r.console || !g.consoleRunning) {
 			return errScope
 		}
-		f, err := finishedReply(t.Request, randomToken(), answer)
+		stream := randomToken()
+		if req.console {
+			stream = t.ID
+			if len(answer)+len(taskLabel(t.ID)) > passiveLimit {
+				answer = "Open Console to see the full reply."
+			}
+			answer = taskLabel(t.ID) + answer
+		}
+		f, err := finishedReply(t.Request, stream, answer)
 		if err != nil {
 			return err
 		}
@@ -98,8 +105,11 @@ func (r *Runtime) finishPrivate(ctx context.Context, req Request, answer string)
 
 // Called by the session owner with r.mu held. Never send a second time,
 // even if the socket write may have failed. Never use a different callback.
-func (r *Runtime) writePrivateReply(ctx context.Context, generation string, write func(frame) error) {
+func (r *Runtime) writePrivateReply(ctx context.Context, generation string, write func(frame) error, ready streamReady) {
 	p := r.quickReply
+	if p != nil && ready != nil && !ready(p.body.Headers.RequestID, true) {
+		return // Keep the reply for a later tick and revalidate the grant then.
+	}
 	r.quickReply = nil
 	if p == nil || r.blocked || r.status != connected || generation == "" || r.generation != generation {
 		return
@@ -111,7 +121,12 @@ func (r *Runtime) writePrivateReply(ctx context.Context, generation string, writ
 			return errScope
 		}
 		return nil
-	}, func() error { return write(p.body) }, false)
+	}, func() error {
+		if r.OwnerSuspended() {
+			return errScope
+		}
+		return write(p.body)
+	}, false)
 	if err == nil {
 		state = "sent_unverified"
 	}

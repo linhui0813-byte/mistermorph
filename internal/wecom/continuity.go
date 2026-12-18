@@ -129,6 +129,7 @@ func (r *Runtime) SetMemory(ctx context.Context, revision string, enabled bool) 
 	if r.console != nil {
 		r.chat = nil
 	}
+	r.dropReplies()
 	r.console, r.consoleNonce = nil, ""
 	if !enabled && r.owner != nil && r.owner.memory != "" {
 		if stop := r.active[r.owner.id]; stop != nil {

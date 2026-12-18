@@ -44,7 +44,30 @@ func (r *consoleLocalRuntime) weComBridge(reader *viper.Viper) *wecom.ConsoleBri
 		}
 		defer g.release()
 		return consoleBridgeAllowed(g.reader) && usableContext(approvalGuardForGeneration(g), s)
-	}, Run: r.runWeComConsole}
+	}, Run: r.runWeComConsole, Chat: func(ctx context.Context, text string) (string, error) {
+		g, err := r.captureGeneration()
+		if err != nil {
+			return "", err
+		}
+		defer g.release()
+		policy := approvalGuardForGeneration(g)
+		if !consoleBridgeAllowed(g.reader) || !usableContext(policy, text) || ctx.Err() != nil {
+			return "", errWeComSession
+		}
+		client, route, err := newWeComClient(g.reader, "")
+		if err != nil {
+			return "", err
+		}
+		defer closeWeComClient(client)
+		if r.currentGeneration() != g || ctx.Err() != nil {
+			return "", errWeComSession
+		}
+		answer, err := replyConfirmedChat(ctx, client, route.ClientConfig.Model, policy, wecom.Request{Text: text})
+		if err != nil || r.currentGeneration() != g || !usableContext(policy, answer) || savedRecord.MatchString(answer) || strings.Contains(answer, "```canvas") || strings.Contains(answer, "```artifact") {
+			return "", errWeComSession
+		}
+		return answer, nil
+	}}
 }
 
 func (r *consoleLocalRuntime) runWeComConsole(ctx context.Context, ch *wecom.Runtime, q wecom.Request) (string, error) {
@@ -149,6 +172,7 @@ func (r *consoleLocalRuntime) weComWorkerContext(parent context.Context, job con
 func (r *consoleLocalRuntime) awaitWeComFinal(ctx context.Context, job consoleLocalTaskJob, g *guard.Guard) (string, error) {
 	tick := time.NewTicker(350 * time.Millisecond)
 	defer tick.Stop()
+	waiting := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -163,7 +187,12 @@ func (r *consoleLocalRuntime) awaitWeComFinal(ctx context.Context, job consoleLo
 				return weComConsoleOutput(ctx, g, t.Result)
 			case daemonruntime.TaskFailed, daemonruntime.TaskCanceled:
 				return checkWeComOutput(ctx, g, "I couldn’t finish that task. Check the WeCom conversation in Morph before trying again.")
-			case daemonruntime.TaskQueued, daemonruntime.TaskRunning, daemonruntime.TaskPending: // Guard decisions stay on the signed-in Console.
+			case daemonruntime.TaskQueued, daemonruntime.TaskRunning, daemonruntime.TaskPending:
+				pending := t.Status == daemonruntime.TaskPending && strings.TrimSpace(t.ApprovalRequestID) != ""
+				if o := job.weCom; o != nil && o.channel != nil && pending != waiting {
+					waiting = pending
+					o.channel.ConsoleDecision(ctx, o.request, waiting)
+				}
 			default:
 				return "", errWeComSession
 			}

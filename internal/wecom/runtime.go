@@ -129,6 +129,7 @@ type Runtime struct {
 	pairing      *challenge
 	chat         *chatChallenge
 	quickReply   *privateReply
+	replies      map[string]*directReply
 	owner        *ownerGrant // volatile; guarded by store.mu
 	active       map[string]context.CancelFunc
 	workers      sync.WaitGroup
@@ -325,7 +326,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 		r.peer.Node.SetWeComRoutes(agentlink.WeComRoutes{Receive: r.receivePeer, Dispatch: r.dispatchPeer, Failed: r.failPeer})
 		defer r.peer.Node.SetWeComRoutes(agentlink.WeComRoutes{})
 	}
-	c := connection{bot: r.config.Bot, secret: r.config.Secret, dial: r.dial, tick: r.tick, reconnect: r.reconnect}
+	c := connection{bot: r.config.Bot, secret: r.config.Secret, dial: r.dial, tick: r.streamTick, reconnect: r.reconnect}
 	c.acknowledge = func(ctx context.Context, generation string, ack frame) {
 		_ = r.store.settle(ctx, generation, ack, time.Now())
 	}
@@ -364,6 +365,7 @@ func (r *Runtime) reportConnection(status connectionStatus) {
 	if status == connected {
 		r.connectedAt = time.Now()
 	} else {
+		r.dropReplies()
 		r.connectedAt = time.Time{}
 		r.consoleNonce = "" // never reuse a browser decision or task across connections
 		r.dialog = dialog{}
@@ -432,9 +434,13 @@ func (r *Runtime) receive(ctx context.Context, generation string, incoming callb
 }
 
 func (r *Runtime) tick(ctx context.Context, generation string, write func(frame) error) {
+	r.streamTick(ctx, generation, write, nil)
+}
+
+func (r *Runtime) streamTick(ctx context.Context, generation string, write func(frame) error, ready streamReady) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.blocked || r.OwnerSuspended() {
+	if r.blocked || r.OwnerSuspended() || (r.console != nil && (r.status != connected || generation == "" || (r.generation != "" && generation != r.generation))) {
 		return
 	}
 	r.generation = generation
@@ -443,7 +449,8 @@ func (r *Runtime) tick(ctx context.Context, generation string, write func(frame)
 		if r.WebShortcuts() && r.chat != nil {
 			r.writeChallenge(ctx, generation, write)
 		}
-		r.writePrivateReply(ctx, generation, write)
+		r.writePrivateReply(ctx, generation, write, ready)
+		r.writeDirect(ctx, generation, write, ready)
 		return
 	}
 	if r.chat != nil {
@@ -574,7 +581,20 @@ func (r *Runtime) runTask(ctx context.Context, id string, request Request, cance
 	}
 	if err == nil {
 		if request.console {
-			answer, err = r.config.Console.Run(ctx, r, request)
+			// Reserve wire time within the original grant, including when
+			// the Console worker reaches its deadline.
+			deadline, _ := ctx.Deadline()
+			work, stop := context.WithDeadline(ctx, deadline.Add(-PrivateReplyGrace))
+			answer, err = r.config.Console.Run(work, r, request)
+			if work.Err() == context.DeadlineExceeded {
+				err = work.Err()
+			}
+			stop()
+			if errors.Is(err, context.DeadlineExceeded) {
+				answer, err = "Task timed out.", nil
+			} else if err != nil || strings.TrimSpace(answer) == "" {
+				answer, err = "Task failed. Check Console.", nil
+			}
 		} else {
 			answer, err = r.answer(ctx, request)
 		}
@@ -785,6 +805,7 @@ func (r *Runtime) Control(ctx context.Context, action, id string) error {
 			slog.Info("wecom_direct_control", "action", action)
 		}
 		if !r.blocked {
+			r.dropReplies()
 			r.console = retained
 		}
 		r.consoleNonce = ""
@@ -942,6 +963,7 @@ func (r *Runtime) suspendOwnerLocked() {
 }
 
 func (r *Runtime) stopLocked() {
+	r.dropReplies()
 	r.blocked = true
 	r.console, r.consoleNonce = nil, ""
 	r.dialog = dialog{}
