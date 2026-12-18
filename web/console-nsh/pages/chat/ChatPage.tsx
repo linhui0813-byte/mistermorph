@@ -299,6 +299,7 @@ function DetailPanel(props: { c: ChatController; phone?: boolean; class?: string
           escape={!c.pageDialogOpen() && c.activityDetail() !== null}
           class={props.class}
           onClose={() => c.closeActivityDetail()}
+          onSelectKind={(kind) => c.selectActivityDetailKind(kind)}
           onProcessesEnded={(byStop) => c.closeEndedProcesses(detail(), byStop)}
           onWorkerMessage={(workerID, text) => c.sendWorkerMessage(item(), workerID, text)}
           onSendToParent={(text) => c.sendToMainAgent(text)}
@@ -949,7 +950,7 @@ export function ChatPage() {
             {/* A canvas is a page of its own: the panel is wider while it shows one, and as wide
                 as its edge was dragged to, up to the conversation's own width. */}
             <View
-              class={`relative pl-1 ${c.desktopCanvasMaximized() ? "flex-1" : ""}`}
+              class={`relative ${c.desktopCanvasMaximized() ? "flex-1" : "pl-1"}`}
               style={c.desktopCanvasMaximized() ? undefined : { width: c.desktopCanvasSidebarVisible() ? canvasPaneWidth(canvasRoom()) : SIDE_WIDTH }}
               testID="chat-right-panel"
             >
