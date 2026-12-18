@@ -49,3 +49,9 @@ notes:
 - Checks: gofmt clean; `go vet ./...` and `go test ./...` passed; race tests passed for `./internal/wecom` and the WeCom consolecmd filter. `nsh check` passed. `tests/settings-wecom-factory.test.tsx` passed. Both notice patches apply to pinned `1fe1e341` after the follow-up and split-receipt patches.
 - Cleanup: build folder idle and its temporary folder empty; nothing to remove. Review folder not busy beyond this run. Removed this run's throwaway home, patch-check tree, and test logs. Kept the shared Go toolchain and module cache.
 - Not run: live device routing, Chrome, and the exact Go 1.26 private graph. A headless console pass was interrupted after 200 files passed. `tests/chat-file-paste.test.tsx` fails the same way on this head and on `origin/release/hui-v0.3.182` (`expected 3 to be 2`); that failure is not from this change.
+
+## factory · 2026-12-18 15:58
+
+Shipped reviewed head `45c05417` into `release/hui-v0.3.182` at `47033b725667c10500dfdab1ca79d967a2fb9db1`. Verified the branch and annotated tag `v0.3.182` on origin. No linked issues or PRs to close. Kept `factory/FT277-wecom-contextual-notifications`. The existing non-Factory tag `hui-v0.3.198` differs locally and remotely; left both untouched and checked all Factory version tags separately.
+
+The merged code passed gofmt, go vet, go test (179 tested packages), targeted WeCom and Console Go checks, nsh check, the WeCom settings test and 12 Node checks. The full Console script timed out; split runs covered all 250 headless files but not every serial retry. 239 files passed across runs. The remaining 11 also failed on unchanged `05882453`: chat-detail-panel, chat-file-paste, chat-markdown-tables, dialog-sheet, font-size, mobile-bottom-nav, mobile-nav-morph, mobile-popup, plugin-canvas, scroll-memory and settings-plugins. Timing-dependent assertions varied. Chrome, the private Go 1.26 graph and live device routing remain unverified. No deployment or activation.
