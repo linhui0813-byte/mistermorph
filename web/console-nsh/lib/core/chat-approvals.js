@@ -247,6 +247,7 @@ function pluginInstallApproval(approval) {
       command: String(hook.command || "").trim(),
     })),
     env: Object.entries(isPlainObject(preview.env) ? preview.env : {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
+    capabilities: textList(preview.capabilities),
     skipped: textList(preview.skipped),
     // The page the plugin brings to the Console, by its path in the plugin.
     canvas: isPlainObject(preview.canvas) ? String(preview.canvas.entry || "").trim() : "",

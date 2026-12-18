@@ -1,6 +1,6 @@
 // A plugin's canvas, beside a chat or in a dialog of its own (no `topicId`): the page the plugin's
 // manifest claims, in a sandboxed web view. The page is the plugin's own text, given to the web
-// view as `html`: it has an origin of its own, no session, and a Content-Security-Policy (written
+// view as `html`: it has an origin of its own, no session token, and a Content-Security-Policy (written
 // in by the agent) that lets it load and call nothing. It reaches the plugin only through the
 // actions the manifest declares, which lib/pluginCanvas.ts hears and a person confirms; one with
 // a command runs at once, one without starts a task in the chat (`topicId`).
@@ -76,6 +76,7 @@ export function PluginCanvasView(props: {
   sessions?: CanvasSessionHost;
   /** Optional host adapter for proxying button-driven voice turns when `"voice"` is declared. */
   voice?: CanvasVoiceHost;
+  workspaceRevision?: number;
   class?: string;
   style?: { height?: number };
 }) {
@@ -96,6 +97,10 @@ export function PluginCanvasView(props: {
   let disposed = false;
   let activeWindowId = "";
   let unsubExternal: (() => void)[] = [];
+  let contextSeq = 0;
+
+  const currentTopic = () => props.inChat === false ? "" : props.topicId.trim();
+  const topicQuery = (id: string) => id ? `&topic_id=${encodeURIComponent(id)}` : "";
 
   const path = (suffix: string, plugin: string) => `/settings/plugins/canvas${suffix}?name=${encodeURIComponent(plugin)}`;
 
@@ -142,9 +147,12 @@ export function PluginCanvasView(props: {
       sessions: props.sessions,
       voice: props.voice,
       readState: async () => normalizeCanvasState(await endpointApiFetch(endpointRef, path("/state", plugin))),
-      sendAction: async (action, args) => {
-        // The chat it is beside now: a task runs there.
-        const topic_id = topic || untracked(() => props.topicId);
+      topicId: topic,
+      readContext: (id) => endpointApiFetch(endpointRef, path("/context", plugin) + topicQuery(id)),
+      onTaskStarted: (id, startedTopic) => {
+        if (!disposed && seq === loadSeq) props.onTaskStarted?.(id, startedTopic);
+      },
+      sendAction: async (action, args, topic_id) => {
         const started = await endpointApiFetch(endpointRef, "/settings/plugins/canvas/action", {
           method: "POST",
           body: { name: plugin, action, args, topic_id },
@@ -154,8 +162,7 @@ export function PluginCanvasView(props: {
         const taskId = String(started?.task_id || "");
         const startedTopic = String(started?.topic_id || topic_id || "");
         const sessionKey = startedTopic ? props.sessions?.sessionOf?.(startedTopic) || "" : "";
-        if (!topic || seq === loadSeq) props.onTaskStarted?.(taskId, startedTopic);
-        return { taskId, ...(sessionKey ? { session: sessionKey } : {}) };
+        return { taskId, startedTopic, ...(sessionKey ? { session: sessionKey } : {}) };
       },
     });
   }
@@ -234,8 +241,10 @@ export function PluginCanvasView(props: {
       });
   }
 
-  async function load(endpointRef: string, plugin: string, topic: string) {
+  async function load(endpointRef: string, plugin: string) {
     if (disposed) return;
+    const topic = currentTopic();
+    const initialContext = contextSeq;
     const seq = ++loadSeq;
     end();
     canvas.set(null);
@@ -244,7 +253,7 @@ export function PluginCanvasView(props: {
     loading.set(true);
     try {
       const [rawCanvas, webViewReady] = await Promise.all([
-        endpointApiFetch(endpointRef, path("", plugin) + (topic ? `&topic_id=${encodeURIComponent(topic)}` : "")),
+        endpointApiFetch(endpointRef, path("", plugin) + topicQuery(topic)),
         WebView.available().catch(() => false),
       ]);
       if (disposed || seq !== loadSeq) return;
@@ -259,6 +268,7 @@ export function PluginCanvasView(props: {
         session = startSession(endpointRef, plugin, next, topic, seq);
         canvas.set(next);
       }
+      if (initialContext !== contextSeq) void session?.changeContext(currentTopic());
     } catch (error) {
       if (!disposed && seq === loadSeq) err.set((error as Error)?.message || t("chat_canvas_load_failed"));
     } finally {
@@ -266,15 +276,19 @@ export function PluginCanvasView(props: {
     }
   }
 
-  // Only Factory's opening depends on the thread. State refreshes use the usual page URL.
-  const factoryTopic = () => (props.plugin === "factory" && props.inChat !== false ? props.topicId.trim() : "");
+  // Observe chat independently. Changing it must leave the WebView mounted.
+  effect(() => {
+    const id = currentTopic();
+    void props.workspaceRevision;
+    contextSeq += 1;
+    untracked(() => void session?.changeContext(id));
+  });
   effect(() => {
     const endpointRef = props.endpointRef;
     const plugin = props.plugin;
-    const topic = factoryTopic();
     untracked(() => {
       if (endpointRef && plugin) {
-        void load(endpointRef, plugin, topic);
+        void load(endpointRef, plugin);
         return;
       }
       loadSeq += 1;
@@ -310,7 +324,7 @@ export function PluginCanvasView(props: {
                 size="sm"
                 align="center"
                 label={t("artifact_preview_action_retry")}
-                onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                onPress={() => void load(props.endpointRef, props.plugin)}
                 testID="plugin-canvas-retry"
               />
             </If>
@@ -364,7 +378,7 @@ export function PluginCanvasView(props: {
                   size="sm"
                   align="center"
                   label={t("chat_canvas_external_reopen")}
-                  onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                  onPress={() => void load(props.endpointRef, props.plugin)}
                   testID="plugin-canvas-external-reopen"
                 />
               </If>
@@ -380,7 +394,7 @@ export function PluginCanvasView(props: {
                   size="sm"
                   align="center"
                   label={t("artifact_preview_action_retry")}
-                  onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                  onPress={() => void load(props.endpointRef, props.plugin)}
                   testID="plugin-canvas-external-retry"
                 />
               </If>
@@ -393,7 +407,7 @@ export function PluginCanvasView(props: {
                   size="sm"
                   align="center"
                   label={t("artifact_preview_action_retry")}
-                  onPress={() => void load(props.endpointRef, props.plugin, factoryTopic())}
+                  onPress={() => void load(props.endpointRef, props.plugin)}
                   testID="plugin-canvas-external-retry"
                 />
               </If>

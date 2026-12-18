@@ -1,6 +1,6 @@
 // The Console's side of a plugin's canvas (components/plugins/PluginCanvasView.tsx): the one page
 // the plugin's manifest claims (docs/plugins.md), shown in a sandboxed web view beside a chat or on
-// its own. The page is not trusted. It gets no session and reaches nothing but this module,
+// its own. The page is not trusted. It gets no session token and reaches nothing but this module,
 // through the web view's messages:
 //
 //   page → Console, as JSON through `window.nsh.postMessage`:
@@ -14,6 +14,7 @@
 //     {"type":"init","actions":[names],"state":…,"ui_state":…,"chat":true}
 //                                             ("chat" is false for a page open on its own, where
 //                                             an action that runs as a task is refused)
+//     {"type":"workspace","session":…,"workspace":…}   only with workspace access (also in init)
 //     {"type":"state","state":…}
 //     {"type":"sessions","sessions":{key:"running"|"waiting"}}
 //     {"type":"action","action":"<name>","ok":true,"task_id":…,"session":…}
@@ -68,6 +69,11 @@ export interface CanvasState {
   problem: string;
 }
 
+interface CanvasContext {
+  session: string;
+  workspace: Record<string, unknown> | null;
+}
+
 export interface Canvas extends CanvasState {
   /** The plugin's name. */
   id: string;
@@ -77,8 +83,7 @@ export interface Canvas extends CanvasState {
   html: string;
   capabilities: string[];
   actions: CanvasAction[];
-  /** Factory's board for this opening, in the spelling used by its dropdown. */
-  initialRepo?: string;
+  context?: CanvasContext;
 }
 
 export type CanvasSessionStatus = "running" | "waiting";
@@ -165,6 +170,11 @@ export function normalizeCanvasState(data: any): CanvasState {
   return { state: data?.state ?? null, revision: text(data?.state_revision), problem: text(data?.state_problem) };
 }
 
+function canvasContext(data: any, topicId: string): CanvasContext {
+  const session = topicId ? `console:${topicId}` : "";
+  return { session, workspace: session && data?.session === session && isObject(data.workspace) ? data.workspace : null };
+}
+
 export function normalizeCanvas(data: any): Canvas {
   const actions: CanvasAction[] = [];
   for (const item of Array.isArray(data?.actions) ? data.actions : []) {
@@ -183,7 +193,9 @@ export function normalizeCanvas(data: any): Canvas {
     html: typeof data?.html === "string" ? data.html : "",
     capabilities,
     actions,
-    initialRepo: typeof data?.initial_repo === "string" ? data.initial_repo : "",
+    context: Array.isArray(data?.capabilities) && data.capabilities.includes("workspace")
+      ? { session: text(data.session), workspace: isObject(data.workspace) ? data.workspace : null }
+      : undefined,
     ...normalizeCanvasState(data),
   };
 }
@@ -261,8 +273,11 @@ export interface CanvasSessionOptions {
    * Asks the agent to carry the action out; rejects with an Error whose message says why not.
    * `state` is there when the action ran at once (it has a command): the state it left.
    */
-  sendAction: (action: string, args: Record<string, unknown>) => Promise<{ taskId: string; session?: string; state?: CanvasState }>;
+  sendAction: (action: string, args: Record<string, unknown>, topicId: string) => Promise<{ taskId: string; startedTopic?: string; session?: string; state?: CanvasState }>;
   readState: () => Promise<CanvasState>;
+  topicId?: string;
+  readContext?: (topicId: string) => Promise<unknown>;
+  onTaskStarted?: (taskId: string, startedTopic?: string) => void;
   /** Asks the person; false leaves the action unsent. */
   confirm: (action: CanvasAction, args: Record<string, unknown>) => Promise<boolean>;
   /** What the page kept for itself on this device (`ui_state`). */
@@ -294,8 +309,12 @@ export function openCanvasSession(options: CanvasSessionOptions) {
   let busy = false;
   let revision = canvas.revision;
   let state = canvas.state;
-  const factory = canvas.id === "factory" && options.chat !== false;
-  let repo = factory ? canvas.initialRepo : "";
+  let topicId = options.topicId ?? "";
+  let context = canvas.context && canvasContext(canvas.context, topicId);
+  let generation = 0;
+  let pending = false;
+  let ready = false;
+  let needsInit = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let watchedSessions: string[] = [];
   let lastSessionsJSON = "";
@@ -333,20 +352,65 @@ export function openCanvasSession(options: CanvasSessionOptions) {
 
   function showState(next: CanvasState) {
     revision = next.revision;
-    if (factory) state = next.state;
+    state = next.state;
     send({ type: "state", state: next.state });
   }
 
-  function initUIState() {
-    const saved = options.uiState?.read() ?? null;
-    if (!repo || !isObject(state) || !Array.isArray(state.repos) || !state.repos.some((item) => item?.repo === repo)) return saved;
-    return { ...(isObject(saved) ? saved : {}), repo };
+  function init() {
+    needsInit = false;
+    ready = true;
+    send({
+      type: "init",
+      actions: canvas.actions.map((action) => action.name),
+      ...(canvas.capabilities.length ? { capabilities: canvas.capabilities } : {}),
+      state,
+      ui_state: options.uiState?.read() ?? null,
+      ...context,
+      chat: options.chat !== false,
+      ...(hasVoice
+        ? {
+            voice:
+              options.chat !== false && options.voice
+                ? options.voice.snapshot()
+                : { available: false, can_record: false, can_speak: false, state: "idle" },
+          }
+        : {}),
+    });
+    if (hasVoice && options.chat !== false && options.voice?.subscribe) {
+      unsubscribeVoice?.();
+      unsubscribeVoice = options.voice.subscribe(
+        (event) => send({ type: "voice", ...event }),
+        (err) => send({ type: "voice_error", ...err }),
+      );
+    }
+    poll();
+  }
+
+  // Invalidate confirmations and in-flight replies even on a round trip to the same topic.
+  async function changeContext(nextTopic: string) {
+    const seq = ++generation;
+    topicId = nextTopic;
+    if (!context || closed) return;
+    pending = true;
+    context = canvasContext(null, topicId);
+    let data: unknown = null;
+    try {
+      if (topicId) data = await options.readContext?.(topicId);
+    } catch {
+      // A failed lookup leaves this session with no workspace.
+    }
+    if (closed || seq !== generation) return;
+    pending = false;
+    context = canvasContext(data, topicId);
+    if (needsInit) init();
+    else if (ready) send({ type: "workspace", ...context });
   }
 
   async function refresh(always: boolean) {
     try {
+      const seq = generation;
       const next = await options.readState();
-      if (closed || (!always && next.revision === revision)) return;
+      if (closed || seq !== generation || (!always && next.revision === revision)) return;
       showState(next);
     } catch {
       // The state shown stays; the next read may reach the agent.
@@ -367,12 +431,16 @@ export function openCanvasSession(options: CanvasSessionOptions) {
     const refuse = (code: string, error = "") => send({ type: "action", action: name, ok: false, code, ...(error ? { error } : {}) });
     const action = canvas.actions.find((item) => item.name === name);
     if (!action) return refuse("unknown_action");
-    if (busy) return refuse("busy");
+    if (busy || pending) return refuse("busy");
+    const seq = generation;
     busy = true;
     try {
-      if (action.confirm && !(await options.confirm(action, args))) return refuse("cancelled");
-      if (closed) return;
-      const started = await options.sendAction(name, args);
+      const allowed = !action.confirm || await options.confirm(action, args);
+      if (closed || seq !== generation) return;
+      if (!allowed) return refuse("cancelled");
+      const started = await options.sendAction(name, args, topicId);
+      if (closed || seq !== generation) return;
+      if (!started.state) options.onTaskStarted?.(started.taskId, started.startedTopic);
       send({
         type: "action",
         action: name,
@@ -385,13 +453,14 @@ export function openCanvasSession(options: CanvasSessionOptions) {
         if (started.state.revision !== revision) showState(started.state);
       }
     } catch (error) {
-      refuse("failed", (error as Error)?.message || "");
+      if (seq === generation) refuse("failed", (error as Error)?.message || "");
     } finally {
       busy = false;
     }
   }
 
   const session = {
+    changeContext,
     /** The web view is there: `post` sends one message to its page. */
     attach(next: (message: string) => void) {
       post = next;
@@ -403,39 +472,13 @@ export function openCanvasSession(options: CanvasSessionOptions) {
       if (!message) return;
       switch (message.type) {
         case "ready":
-          send({
-            type: "init",
-            actions: canvas.actions.map((action) => action.name),
-            ...(canvas.capabilities.length ? { capabilities: canvas.capabilities } : {}),
-            state,
-            ui_state: initUIState(),
-            chat: options.chat !== false,
-            ...(hasVoice
-              ? {
-                  voice:
-                    options.chat !== false && options.voice
-                      ? options.voice.snapshot()
-                      : { available: false, can_record: false, can_speak: false, state: "idle" },
-                }
-              : {}),
-          });
-          if (hasVoice && options.chat !== false && options.voice?.subscribe) {
-            unsubscribeVoice?.();
-            unsubscribeVoice = options.voice.subscribe(
-              (event) => send({ type: "voice", ...event }),
-              (err) => send({ type: "voice_error", ...err }),
-            );
-          }
-          // The plugin's hooks, and its actions' tasks, write the state when they get there: it
-          // is read again for as long as the page is open.
-          poll();
+          if (pending) needsInit = true;
+          else init();
           return;
         case "refresh":
           void refresh(true);
           return;
         case "ui_state":
-          // A second ready in this opening must respect a selection the person already made.
-          if (factory) repo = isObject(message.value) ? text(message.value.repo) : "";
           options.uiState?.write(message.value);
           return;
         case "watch":
