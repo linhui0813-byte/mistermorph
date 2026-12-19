@@ -352,6 +352,8 @@ async function phoneTagView() {
     platform: "android",
     location: "/e/default/chat",
     kv: TAG_VIEW,
+    // The hold threshold must not elapse while the runner is drawing the first frame.
+    clock: true,
     api: {
       "GET /proxy:/topics": { body: { items: TOPICS } },
       "GET /proxy:/tasks": { body: { items: [] } },

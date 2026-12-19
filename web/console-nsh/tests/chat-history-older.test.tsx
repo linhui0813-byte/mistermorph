@@ -58,6 +58,8 @@ test("a topic opens with its last 50 tasks, and older pages are as long", async 
     return { ...task(1), id: `t${60 - at}`, task: `Ask ${60 - at}.`, created_at: when, started_at: when, finished_at: when, result: { final: { output: `Reply ${60 - at}.` } } };
   });
   const { app, calls } = await openConsole({
+    // Let the scheduled initial scroll-to-end finish before scrolling up.
+    clock: true,
     location: CHAT,
     api: {
       "GET /proxy:/topics": TOPICS,
@@ -73,6 +75,7 @@ test("a topic opens with its last 50 tasks, and older pages are as long", async 
   const asked = () => calls.filter((call) => call.uri?.startsWith("/tasks?") && param(call, "topic_id") === "topic-1").map((call) => [param(call, "limit"), param(call, "cursor")]);
   expect(asked().length).toBeGreaterThan(0);
   expect(asked().every(([limit, cursor]) => limit === "50" && cursor === null)).toBe(true);
+  await app.wait(300);
   await app.scroll("id:chat-history", -100_000);
   await app.waitFor("text:Ask 11.");
   expect(app.shows("text:Ask 10.")).toBe(false);
