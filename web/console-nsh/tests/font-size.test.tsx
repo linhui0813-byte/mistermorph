@@ -165,7 +165,7 @@ for (const bad of ["", "0", "6", "2.5", "huge", "null", "{\"level\":4}"]) {
 }
 
 test("on the phone app the level is read from the app's own storage", async () => {
-  const { app } = await general({ [FONT_KEY]: "4" }, { platform: "android" });
+  const { app } = await general({ [FONT_KEY]: "4" }, { platform: "android", clock: true });
   await at(app, 4);
   expect(size(app, "id:settings-theme >> text:Theme")).toBe(18.2);
   await focusByPress(app, 1);
@@ -209,7 +209,8 @@ test("the keyboard: Tab reaches it, arrows move one level, Home and End go to th
 });
 
 test("a press takes the stop under it, a drag every stop on the way, and no drag leaves the bounds", async () => {
-  const { app } = await general();
+  // Drive the full off-track drags in simulated frames, not hundreds of wall-clock frames.
+  const { app } = await general({}, { clock: true });
   await at(app, 2);
   // The middle of the track is the third stop.
   await app.drag("id:font-size-slider", { x: 0 });
@@ -255,7 +256,7 @@ for (const [lang, title, standard, largest] of [
   ["ja", "文字サイズ", "標準", "最大"],
 ] as const) {
   test(`the setting is translated (${lang})`, async () => {
-    const { app } = await general({ "quail-language": lang });
+    const { app } = await general({ "quail-language": lang }, { clock: true });
     await app.waitFor(`id:settings-font-size >> text:${title}`);
     await app.waitFor(`id:font-size-value >> text:${standard}`);
     expect(app.shows(`label:${title}`)).toBe(true);
@@ -271,7 +272,7 @@ test("the settings search finds it", async () => {
 });
 
 test("choosing a theme keeps the size, and the size keeps the theme", async () => {
-  const { app } = await general({ [FONT_KEY]: "4" });
+  const { app } = await general({ [FONT_KEY]: "4" }, { clock: true });
   await at(app, 4);
   for (const id of ["midnight", "bunko", "spqr", "zumen", "aojashin"]) {
     await app.press("id:settings-theme-row");
@@ -304,7 +305,7 @@ const CHAT = {
 };
 
 test("a draft is kept through 1, 5 and 2, and a resize keeps the level", async () => {
-  const { app } = await openConsole({ location: "/e/default/chat/topic-1", api: CHAT });
+  const { app } = await openConsole({ location: "/e/default/chat/topic-1", clock: true, api: CHAT });
   await app.waitFor("id:chat-composer-input");
   await app.type("id:chat-composer-input", "Half a thought");
   for (const [drag, level] of [[-2000, 1], [2000, 5], [null, 2]] as const) {
@@ -357,7 +358,7 @@ const location = (app: App) => String((app.host.calls().filter((call) => call.na
 
 test("Setup's appearance step has the theme and the font size, kept as they are chosen, and asks the server nothing", async () => {
   const { api } = setupServer(false);
-  const { app, calls } = await openConsole({ location: "/", api });
+  const { app, calls } = await openConsole({ location: "/", clock: true, api });
   await app.waitFor("id:setup-stage-appearance");
   await app.waitFor("text:/setup // step 2/i");
   await at(app, 2);
@@ -432,7 +433,7 @@ test("a finished agent is not sent to the step, and its readiness does not depen
 
 test("Settings and Setup show and change the one preference, across re-entry", async () => {
   const { api } = setupServer(true);
-  const { app, calls } = await openConsole({ location: "/e/default/settings/general", api });
+  const { app, calls } = await openConsole({ location: "/e/default/settings/general", clock: true, api });
   await app.drag("id:font-size-slider", { x: 2000 });
   await at(app, 5);
   await app.waitFor("id:settings-setup-open");

@@ -2705,7 +2705,8 @@ export function createChatController() {
   }
 
   function shutWorkspaceSidebar() {
-    setRightPanel(RIGHT_PANEL_NONE);
+    // Solo resets the saved preference even when the sheet is hidden. Leave a canvas in its place.
+    if (untracked(workspaceSidebarOpen)) setRightPanel(RIGHT_PANEL_NONE);
     rememberWorkspaceSidebarOpen(false);
   }
 
@@ -5419,7 +5420,7 @@ export function createChatController() {
   effect(() => {
     const entered = soloEntry() !== "";
     untracked(() => {
-      if (entered && mobileMode() && workspaceSidebarOpen()) shutWorkspaceSidebar();
+      if (entered && mobileMode()) shutWorkspaceSidebar();
     });
   });
 

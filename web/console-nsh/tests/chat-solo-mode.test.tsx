@@ -202,6 +202,32 @@ test("Android's Back from a thread clears the panel too", async () => {
   expect(app.storage()[PANEL_KEY]).toBe("false");
 });
 
+test("returning to Solo on a phone forgets the workspace sheet, not the open plugin canvas", async () => {
+  const { app, calls } = await openConsole({
+    ...PHONE,
+    location: "/e/default/chat/thread-1",
+    kv: SOLO,
+    api: {
+      ...runtime(TOPICS.map((topic) => ({ ...topic, plugins: ["board"] }))),
+      "GET /settings/plugins": { body: { ok: true, active: true, items: [{ name: "board", enabled: true, canvas: { entry: "canvas/index.html", title: "Board" } }] } },
+      "GET /settings/plugins/canvas": { body: { id: "board", name: "Board", entry: "canvas/index.html", html: "<p>Board</p>", actions: [], state: {} } },
+      "GET /settings/plugins/canvas/state": { body: { state: {} } },
+    },
+  });
+  await app.waitFor("text:Working in the thread.");
+  await app.press("id:chat-canvas-toggle");
+  await app.waitFor("id:plugin-canvas-web");
+  await app.waitFor("id:chat-workspace-panel", { state: "gone" });
+  expect(panelKept(app)).toEqual([]);
+  await app.host.send("morph.pop", { location: "/e/default/chat/_solo" });
+  await app.waitFor("text:Solo answers here.");
+  await app.waitFor("id:chat-back", { state: "gone" });
+  expect(sheetShown(app)).toBe(false);
+  expect(panelKept(app)).toEqual(["false"]);
+  expect(app.shows("id:plugin-canvas-web")).toBe(true);
+  expect(calls.filter((call) => call.path === "/settings/plugins/canvas")).toHaveLength(1);
+});
+
 test("Solo opened on a phone has the workspace sheet shut, whatever was kept, in both modes", async () => {
   for (const [location, kv] of [
     ["/e/default/chat", SOLO],

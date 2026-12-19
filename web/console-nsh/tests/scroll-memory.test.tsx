@@ -188,7 +188,8 @@ test("an item dropped inside the page forgets column 3, whose scroller may have 
 });
 
 test("content that arrives after the page is restored once it is there, and stays remembered until then", async () => {
-  const app = await start();
+  // Observe the empty page before the fixture's 400 ms timer, even on a busy host.
+  const app = await start(true);
   await app.scroll("id:list", 900);
   await app.scroll("id:tree", 700);
   await app.waitUntil(() => live(app, TREE) === 700);
@@ -202,6 +203,7 @@ test("content that arrives after the page is restored once it is there, and stay
   expect(waiting[LIST].y).toBe(900);
   expect(waiting[TREE].y).toBe(700);
   // The rows arrive (400 ms after the page).
+  await app.waitFor("text:row 1");
   await app.waitUntil(() => live(app, LIST) === 900 && live(app, TREE) === 700);
 });
 
