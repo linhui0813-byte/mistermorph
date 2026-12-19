@@ -20,7 +20,9 @@ import (
 // store (unpackBuiltin) when it is first read and again whenever the program brings a changed one.
 //
 //go:embed all:builtin
-var builtinFS embed.FS
+var builtinEmbedFS embed.FS
+
+var builtinFS fs.FS = builtinEmbedFS
 
 var hasBash = sync.OnceValue(func() bool {
 	_, err := exec.LookPath("bash")
@@ -35,8 +37,10 @@ const BuiltinSource = "builtin"
 // ($MISTERMORPH_BIN) would run that package's tests again.
 var builtinsInTests bool
 
+const previousAchievements = "ce6695282b565df993e9c0f45494ee52e4fc606388867bcaec5702cf3e84e993"
+
 // builtinNames are the built-in plugins, by name.
-func builtinNames() []string {
+func (s *Store) builtinNames() []string {
 	if testing.Testing() && !builtinsInTests {
 		return nil
 	}
@@ -47,6 +51,17 @@ func builtinNames() []string {
 	entries, _ := fs.ReadDir(builtinFS, "builtin")
 	var names []string
 	for _, entry := range entries {
+		// Keep Achievements only on installations that previously unpacked it.
+		// Never infer a grant from an arbitrary folder or import code from it.
+		if entry.Name() == "achievements" {
+			if s == nil {
+				continue
+			}
+			stamp, err := os.ReadFile(filepath.Join(s.builtinDir(), "achievements.sum"))
+			if err != nil || (string(stamp) != previousAchievements && string(stamp) != "7b79ab48376acf08b6871d9dfbdb7e9afcc2de9caa90338a2d1596663bd7f33a") {
+				continue
+			}
+		}
 		if entry.IsDir() && ValidName(entry.Name()) {
 			names = append(names, entry.Name())
 		}
@@ -59,7 +74,11 @@ func builtinNames() []string {
 // not have is on, one it has keeps its switch, and one the program no longer has is dropped. A
 // plugin somebody installed under a built-in's name stays theirs.
 func withBuiltins(records []Record) []Record {
-	names := builtinNames()
+	return (*Store)(nil).withBuiltins(records)
+}
+
+func (s *Store) withBuiltins(records []Record) []Record {
+	names := s.builtinNames()
 	known := map[string]bool{}
 	for _, name := range names {
 		known[name] = true
@@ -93,7 +112,7 @@ func (s *Store) unpackBuiltin(name string) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		data, err := builtinFS.ReadFile(p)
+		data, err := fs.ReadFile(builtinFS, p)
 		if err != nil {
 			return err
 		}
