@@ -1022,7 +1022,14 @@ func channelOverviewFromMode(mode string) map[string]any {
 	}
 }
 
+// releaseVersion is set alongside main.version in custom release builds.
+// Go's pseudo-version identifies the next patch, not the upstream base.
+var releaseVersion string
+
 func buildVersion() string {
+	if v := strings.TrimSpace(releaseVersion); v != "" {
+		return v
+	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok || info == nil {
 		return "dev"
