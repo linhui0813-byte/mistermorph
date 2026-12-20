@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quailyquaily/mistermorph/guard"
@@ -20,6 +21,9 @@ var (
 )
 
 type binding struct {
+	boards                          map[noticeSource]*noticeGrant
+	proof                           *deliveryProof
+	factory, completions            *noticeGrant
 	direct                          *consoleConsent // authenticated with the memory seal, never serialized in the pairing
 	memoryConsent                   string          // transient, never change the strict pairing format
 	Handle, Bot, User, Organization string
@@ -68,12 +72,14 @@ type revisionFence struct {
 }
 
 type store struct {
-	mu           sync.Mutex
-	path         string
-	lockPath     string
-	revisionPath string
-	save         func(string, installationState) error
-	failed       bool
+	boardReady      atomic.Bool
+	completionReady atomic.Bool
+	mu              sync.Mutex
+	path            string
+	lockPath        string
+	revisionPath    string
+	save            func(string, installationState) error
+	failed          bool
 }
 
 func newStore(root string) *store {
@@ -131,6 +137,13 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 			return err
 		}
 		s.readMemoryConsent(&state)
+		s.readNotices(&state)
+		var previous string
+		before := state.Binding.noticeMask()
+		if before != 0 {
+			previous = state.noticeScope()
+		}
+
 		if err := change(&state); err != nil {
 			if errors.Is(err, errNoChange) {
 				return nil
@@ -138,6 +151,10 @@ func (s *store) access(ctx context.Context, change func(*installationState) erro
 			return err
 		}
 		if persist {
+			if err := s.retireNotices(&state, previous, before); err != nil {
+				s.failed = true
+				return errState
+			}
 			if err := s.commit(state); err != nil {
 				s.failed = true
 				return errState
@@ -177,8 +194,22 @@ func (s *store) commit(state installationState) error {
 		return err
 	}
 	if sharing {
-		return s.writeMemoryConsent(&state)
+		if err := s.writeMemoryConsent(&state); err != nil {
+			return err
+		}
 	}
+	if err := s.commitNotices(&state); err != nil {
+		return err
+	}
+	g := state.Binding.grant(taskSourceID)
+	ready := false
+	for _, board := range factoryBoards {
+		if grant := state.Binding.grant(board.source()); grant != nil && grant.Request == "" && len(grant.Board.Pending) > 0 {
+			ready = true
+		}
+	}
+	s.boardReady.Store(ready)
+	s.completionReady.Store(g != nil && g.Request == "" && len(g.Tasks.Pending) != 0)
 	return nil
 }
 
@@ -436,7 +467,7 @@ func (s *store) maintain(ctx context.Context, generation string, now time.Time, 
 		for len(state.Turns) > 0 && !now.Before(state.Turns[0].At.Add(24*time.Hour)) {
 			state.Turns = state.Turns[1:]
 		}
-		changed = len(state.Turns) != before
+		changed = state.expireSummaries(now) || len(state.Turns) != before
 		for id, expiry := range state.Sends {
 			if !now.Before(expiry) {
 				delete(state.Sends, id)

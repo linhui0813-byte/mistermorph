@@ -20,9 +20,12 @@ import (
 // Config is supplied by the managed server. FreshnessVerified is a deployment
 // attestation for authenticated create_time and bot-scoped user identity.
 type Config struct {
-	Console                    *ConsoleBridge `json:"-"`
-	OwnerSuspended             bool           // Missing security policy: keep the binding but never open a socket.
-	MemoryAvailable            bool           // Separate per-binding, authenticated Console opt-in.
+	BoardReader                BoardReader `json:"-"`
+	FactoryLimit               int
+	FactoryCheck               func(context.Context, string) bool `json:"-"`
+	Console                    *ConsoleBridge                     `json:"-"`
+	OwnerSuspended             bool                               // Missing security policy: keep the binding but never open a socket.
+	MemoryAvailable            bool                               // Separate per-binding, authenticated Console opt-in.
 	Bot, Secret                string
 	Enabled, FreshnessVerified bool
 	ConfirmedChat              bool   // Opt-in challenge/response with no tools or proactive sends.
@@ -79,23 +82,27 @@ type OwnerAccess struct {
 }
 
 type Status struct {
-	Console           *ConsoleAccess `json:"persistent_console,omitempty"`
-	Memory            *MemoryAccess  `json:"memory,omitempty"`
-	Connection        string         `json:"connection"`
-	Candidate         *Candidate     `json:"candidate,omitempty"`
-	Approvals         []ApprovalView `json:"approvals,omitempty"`
-	Tasks             []TaskStatus   `json:"tasks,omitempty"`
-	FreshnessVerified bool           `json:"freshness_verified"`
-	ConfirmedChat     bool           `json:"confirmed_chat"`
-	ConfirmedOwner    bool           `json:"confirmed_owner"`
-	HandsFree         bool           `json:"hands_free"`
-	HandsFreeMac      bool           `json:"hands_free_mac"`
-	HandsFreeFiles    bool           `json:"hands_free_files"`
-	WebShortcuts      bool           `json:"web_shortcuts"`
-	DelayedDelivery   bool           `json:"delayed_delivery"`
-	OwnerAccess       *OwnerAccess   `json:"owner_access,omitempty"`
-	JobTarget         string         `json:"job_target,omitempty"`
-	Bound             bool           `json:"bound"`
+	DeliveryCheck     *DeliveryStatus `json:"delivery_check,omitempty"`
+	FactoryBoards     []BoardStatus   `json:"factory_boards,omitempty"`
+	Factory           *FactoryAccess  `json:"factory_alerts,omitempty"`
+	TaskAlerts        *FactoryAccess  `json:"task_alerts,omitempty"`
+	Console           *ConsoleAccess  `json:"persistent_console,omitempty"`
+	Memory            *MemoryAccess   `json:"memory,omitempty"`
+	Connection        string          `json:"connection"`
+	Candidate         *Candidate      `json:"candidate,omitempty"`
+	Approvals         []ApprovalView  `json:"approvals,omitempty"`
+	Tasks             []TaskStatus    `json:"tasks,omitempty"`
+	FreshnessVerified bool            `json:"freshness_verified"`
+	ConfirmedChat     bool            `json:"confirmed_chat"`
+	ConfirmedOwner    bool            `json:"confirmed_owner"`
+	HandsFree         bool            `json:"hands_free"`
+	HandsFreeMac      bool            `json:"hands_free_mac"`
+	HandsFreeFiles    bool            `json:"hands_free_files"`
+	WebShortcuts      bool            `json:"web_shortcuts"`
+	DelayedDelivery   bool            `json:"delayed_delivery"`
+	OwnerAccess       *OwnerAccess    `json:"owner_access,omitempty"`
+	JobTarget         string          `json:"job_target,omitempty"`
+	Bound             bool            `json:"bound"`
 }
 
 type resendRequest struct {
@@ -106,6 +113,7 @@ type resendRequest struct {
 }
 
 type Runtime struct {
+	noticeRuntime
 	// Admission closes before acquiring mu. Only a new runtime can reopen it.
 	ownerSuspended atomic.Bool
 
@@ -164,7 +172,9 @@ func effectiveConfig(config Config) Config {
 
 func NewRuntime(root string, config Config, answer func(context.Context, Request) (string, error)) *Runtime {
 	config = effectiveConfig(config)
-	return &Runtime{store: newStore(root), config: config, status: disabled, active: make(map[string]context.CancelFunc), answer: answer, manual: make(chan resendRequest), reconnect: make(chan struct{}, 1)}
+	r := &Runtime{store: newStore(root), config: config, status: disabled, active: make(map[string]context.CancelFunc), answer: answer, manual: make(chan resendRequest), reconnect: make(chan struct{}, 1)}
+	r.boards = make([]boardWorker, len(factoryBoards))
+	return r
 }
 
 func (r *Runtime) Enabled() bool       { return r.config.Enabled }
@@ -202,29 +212,36 @@ func (r *Runtime) canPair() bool {
 	return r.config.Enabled && !r.OwnerSuspended() && (r.config.FreshnessVerified || r.liveOnly())
 }
 
+func (r *Runtime) noticeCredential(state *installationState) string {
+	credential := fingerprint(state.Key, r.config.Bot+"\x00"+r.config.Secret)
+	// Domain-separate the binding, including on downgrade to a binary
+	// that knows only the original credential fingerprint. Never inherit
+	// a binding, conversation or pending work across privilege levels.
+	// The v2 hands-free bindings predate explicit consent for undated
+	// text. Never reuse one, including when Mac actions are disabled.
+	if r.ConfirmedChat() {
+		credential = fingerprint(credential, "wecom:confirmed-chat:v1")
+	} else if r.HandsFreeFiles() {
+		credential = fingerprint(credential, "wecom:shortcuts-files:v3:"+r.config.HandsFreeShareID)
+	} else if r.HandsFreeMac() {
+		credential = fingerprint(credential, "wecom:shortcuts:v3")
+	} else if r.HandsFree() {
+		credential = fingerprint(credential, "wecom:direct-chat:v3")
+	} else if r.ConfirmedOwner() {
+		credential = fingerprint(credential, "wecom:confirmed-owner:v1")
+	}
+	if r.WebShortcuts() {
+		credential = fingerprint(credential, "wecom:public-morph-chrome:v1")
+	}
+	return credential
+}
+
 func (r *Runtime) initialize(ctx context.Context) error {
+	var tasks *noticeGrant
+	boards := make([]*noticeGrant, len(factoryBoards))
 	var saved *consoleConsent
 	err := r.store.update(ctx, func(state *installationState) error {
-		credential := fingerprint(state.Key, r.config.Bot+"\x00"+r.config.Secret)
-		// Domain-separate the binding, including on downgrade to a binary
-		// that knows only the original credential fingerprint. Never inherit
-		// a binding, conversation or pending work across privilege levels.
-		// The v2 hands-free bindings predate explicit consent for undated
-		// text. Never reuse one, including when Mac actions are disabled.
-		if r.ConfirmedChat() {
-			credential = fingerprint(credential, "wecom:confirmed-chat:v1")
-		} else if r.HandsFreeFiles() {
-			credential = fingerprint(credential, "wecom:shortcuts-files:v3:"+r.config.HandsFreeShareID)
-		} else if r.HandsFreeMac() {
-			credential = fingerprint(credential, "wecom:shortcuts:v3")
-		} else if r.HandsFree() {
-			credential = fingerprint(credential, "wecom:direct-chat:v3")
-		} else if r.ConfirmedOwner() {
-			credential = fingerprint(credential, "wecom:confirmed-owner:v1")
-		}
-		if r.WebShortcuts() {
-			credential = fingerprint(credential, "wecom:public-morph-chrome:v1")
-		}
+		credential := r.noticeCredential(state)
 		if credential != state.Credential {
 			state.Binding, state.Turns = nil, nil
 			state.Credential = credential
@@ -238,6 +255,15 @@ func (r *Runtime) initialize(ctx context.Context) error {
 			state.Binding.memoryConsent = ""
 		} else if state.Binding != nil {
 			saved = state.Binding.direct
+			tasks = state.Binding.completions
+			if r.config.BoardReader != nil {
+				if p := state.Binding.proof; p != nil && p.Limit != r.config.FactoryLimit {
+					state.Binding.proof = nil
+				}
+				for i, b := range factoryBoards {
+					boards[i] = state.Binding.grant(b.source())
+				}
+			}
 		}
 		if !r.config.Enabled || !r.canPair() {
 			state.Epoch = randomToken()
@@ -289,6 +315,10 @@ func (r *Runtime) initialize(ctx context.Context) error {
 			r.suspendOwnerLocked()
 		} else if saved != nil {
 			r.console = saved
+			r.setInbox(tasks)
+			for i, g := range boards {
+				r.boards[i].setGrant(g)
+			}
 			slog.Info("wecom_direct_access_restored")
 		}
 	}
@@ -331,6 +361,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 		_ = r.store.settle(ctx, generation, ack, time.Now())
 	}
 	workerCtx, stopWorker := context.WithCancel(ctx)
+	if r.config.BoardReader != nil {
+		r.watchBoards(workerCtx)
+	}
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
@@ -342,6 +375,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 				return
 			case <-ticker.C:
 				r.work(workerCtx)
+				r.drainCompletions(workerCtx)
+				r.drainBoardRuns(workerCtx)
+				r.pollFactory(workerCtx, time.Now())
 			}
 		}
 	}()
@@ -366,6 +402,8 @@ func (r *Runtime) reportConnection(status connectionStatus) {
 		r.connectedAt = time.Now()
 	} else {
 		r.dropReplies()
+		r.answers = nil
+		r.probe = nil
 		r.connectedAt = time.Time{}
 		r.consoleNonce = "" // never reuse a browser decision or task across connections
 		r.dialog = dialog{}
@@ -451,6 +489,8 @@ func (r *Runtime) streamTick(ctx context.Context, generation string, write func(
 		}
 		r.writePrivateReply(ctx, generation, write, ready)
 		r.writeDirect(ctx, generation, write, ready)
+		r.writeNoticeAnswer(ctx, generation, write, ready)
+		r.writeNotices(ctx, generation, write)
 		return
 	}
 	if r.chat != nil {
@@ -646,6 +686,15 @@ func (r *Runtime) View(ctx context.Context) (Status, error) {
 	}
 	err := r.store.view(ctx, func(state *installationState) error {
 		result.Bound = state.Binding != nil
+		if r.HandsFree() {
+			if r.config.BoardReader != nil {
+				r.boardStatus(state, &result)
+			}
+			if r.config.BoardReader == nil || state.Binding.grant(factorySourceID) != nil {
+				result.Factory = r.noticeAccess(state, factorySourceID, &r.factory)
+			}
+			result.TaskAlerts = r.noticeAccess(state, taskSourceID, &r.completions)
+		}
 		// Even without a working owner policy the signed-in owner can revoke
 		// an existing preference. Never offer a new grant in that state.
 		if result.Bound && r.HandsFree() && ((r.config.MemoryAvailable && access != nil) || state.Binding.direct != nil) {
@@ -801,6 +850,7 @@ func (r *Runtime) Control(ctx context.Context, action, id string) error {
 	}
 	r.pairing, r.chat = nil, nil
 	if action == "clear" || action == "unpair" {
+		r.resetNotices()
 		if r.console != nil || r.blocked {
 			slog.Info("wecom_direct_control", "action", action)
 		}
@@ -963,6 +1013,7 @@ func (r *Runtime) suspendOwnerLocked() {
 }
 
 func (r *Runtime) stopLocked() {
+	r.resetNotices()
 	r.dropReplies()
 	r.blocked = true
 	r.console, r.consoleNonce = nil, ""

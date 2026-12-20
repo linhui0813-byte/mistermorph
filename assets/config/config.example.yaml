@@ -1005,6 +1005,7 @@ wecom:
   hands_free_time_verified: false # deployment only: authenticated original create_time in seconds has been independently verified. See docs/wecom-v1-pilot.md.
   hands_free_files: false # requires both switches above and exact text versions below. Re-pair after changes.
   hands_free_text_shares: [] # local only: up to 64 quoted "<SHA-256 hex>  ~/folder/file.txt" entries. No directory or wildcard grants.
+  verified_factory_limit: 0 # only after verifying private aibot_send_msg and its Markdown byte limit (256–20480). Separate Console opt-in required.
   verified_proactive_limit: 0 # pilot only, set to the verified Markdown byte limit (64–20480)
   host_actions: false # offer approved foreground Bash commands in the configured workspace
   heartbeat: false # opt in to text summaries from the existing Console heartbeat

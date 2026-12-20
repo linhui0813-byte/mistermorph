@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -69,6 +70,10 @@ func wecomConfigFromReader(reader *viper.Viper, enabled bool, bridge *wecom.Cons
 		}
 		config.MemoryAvailable = reader.GetBool("memories.enabled") && weComMacSupported
 		config.PrivateReplyTimeout = privateReplyTimeout(reader.GetDuration("llm.request_timeout"), config.WebShortcuts)
+	}
+	configureFactoryAlerts(reader, &config, config.Console != nil)
+	if config.HandsFree && config.Console != nil {
+		config.BoardReader = wecom.PrivateBoardReader(paths.CacheDir)
 	}
 	return paths, config, shares
 }
@@ -196,6 +201,24 @@ func newWeComGuard(reader *viper.Viper, approvals guard.ApprovalStore) (*guard.G
 		}
 	}
 	return guard.New(snapshot.Config, sink, approvals), nil
+}
+
+// Installation verification alone cannot opt a pairing in. Keep the general
+// proactive limit and every job, tool and heartbeat capability independent.
+func configureFactoryAlerts(reader *viper.Viper, config *wecom.Config, authenticated bool) {
+	config.FactoryLimit, _ = strconv.Atoi(reader.GetString("wecom.verified_factory_limit"))
+	config.FactoryCheck = nil
+	if !authenticated || !reader.GetBool("guard.enabled") || !reader.GetBool("guard.redaction.enabled") {
+		return
+	}
+	policy, err := newWeComGuard(reader, nil)
+	if err != nil || !policy.Enabled() {
+		return
+	}
+	config.FactoryCheck = func(ctx context.Context, msg string) bool {
+		checked, err := checkWeComOutput(ctx, policy, msg)
+		return err == nil && checked == msg
+	}
 }
 
 func checkWeComOutput(ctx context.Context, policy *guard.Guard, content string) (string, error) {
@@ -649,6 +672,10 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
 		Operation         string          `json:"operation"`
 		Candidate         wecom.Candidate `json:"candidate"`
 		AcceptUndatedChat bool            `json:"accept_undated_chat"`
+		BoardRepo         string          `json:"board_repo"`
+		CheckCode         string          `json:"check_code"`
+		FactoryRevision   string          `json:"factory_revision"`
+		TaskRevision      string          `json:"task_revision"`
 		ConsoleRevision   string          `json:"console_revision"`
 		MemoryRevision    string          `json:"memory_revision"`
 		AcceptWeb         bool            `json:"accept_web_shortcuts"`
@@ -663,6 +690,14 @@ func (s *server) handleWeCom(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{"ok": true}
 	switch input.Action {
 	// A client disclosing only session access cannot enable persistent access.
+	case "enable_task_alerts", "disable_task_alerts":
+		err = runtime.SetTaskAlerts(r.Context(), input.TaskRevision, input.Action == "enable_task_alerts")
+	case "check_private_delivery", "confirm_private_delivery":
+		err = runtime.CheckPrivateDelivery(r.Context(), input.FactoryRevision, input.CheckCode, input.Action == "confirm_private_delivery")
+	case "enable_board_alerts", "disable_board_alerts":
+		err = runtime.SetBoardAlerts(r.Context(), input.BoardRepo, input.FactoryRevision, input.Action == "enable_board_alerts")
+	case "enable_factory_alerts", "disable_factory_alerts":
+		err = runtime.SetFactoryAlerts(r.Context(), input.FactoryRevision, input.Action == "enable_factory_alerts")
 	case "enable_persistent_console", "disable_console":
 		err = runtime.SetConsole(r.Context(), input.ConsoleRevision, input.Action == "enable_persistent_console")
 	case "enable_memory", "disable_memory":
@@ -794,6 +829,16 @@ func (s *server) applyWeComRevocation(ctx context.Context, before, after []byte)
 		s.wecomPolicyPending = true
 		return channel.Disable(ctx, replaced)
 	}
+	for _, path := range []string{"wecom.verified_factory_limit", "console.password", "console.password_hash"} {
+		prior, _ := yamlScalarAtPath(before, path)
+		next, _ := yamlScalarAtPath(after, path)
+		if prior != next {
+			channel.PauseNotices()
+		}
+	}
+	if !settings.Guard.Enabled || !settings.Guard.Redaction.Enabled {
+		channel.PauseNotices()
+	}
 	password := func(raw []byte) bool {
 		plain, _ := yamlScalarAtPath(raw, "console.password")
 		hash, _ := yamlScalarAtPath(raw, "console.password_hash")
@@ -838,6 +883,9 @@ func (s *server) revokeWeComForReload(ctx context.Context, reader *viper.Viper) 
 		suspendOwner = true
 	}
 	if oldReader != nil {
+		if oldReader.GetString("wecom.verified_factory_limit") != reader.GetString("wecom.verified_factory_limit") {
+			channel.PauseNotices()
+		}
 		oldPaths := runtimepaths.FromReader(oldReader)
 		if oldPaths.StateDir != nextPaths.StateDir {
 			disable = true

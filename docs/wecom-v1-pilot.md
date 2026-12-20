@@ -379,6 +379,34 @@ Mac shortcuts. The original timestamp requirements for all `StartShortcut`
 operations, including Taobao and file previews, remain unchanged. Test with
 an owner-only robot and get independent review and deployment approval first.
 
+## Private Factory and Console notifications
+
+These notifications are off by default. They require an authenticated owner
+Console, a paired private chat with persistent access, Guard and redaction.
+Leave `wecom.verified_factory_limit` at zero until the deployment has verified
+private `aibot_send_msg` support and its Markdown limit (256–20480 bytes).
+This setting does not change `wecom.verified_proactive_limit`.
+
+In **Settings → Channels → WeCom**, request a test only when you are ready to
+enter the six digits in that same Console within five minutes. Do not send the
+code in chat. A successful test verifies delivery, not consent. Turn on each
+board separately. Private Console task completions are a separate choice and
+report outcomes, not task text, results or schedules. Clearing the conversation
+revokes notification grants.
+
+Board reads require a trusted build with a fixed catalog and an approved
+transport. The build can set `github.com/quailyquaily/mistermorph/internal/wecom.boardTransport`
+using the Go linker’s `-X` option. This absolute executable must verify its
+route (`verify` prints `ready`) and enforce it again when invoked with Git’s
+absolute path and arguments. No transport is bundled; a missing or failed
+check blocks board reads. Never substitute an unchecked direct connection.
+The client cannot supply a repository URL, executable or destination.
+
+Each subscription starts at the current `factory_board` head, not past history.
+Only new card changes and recognized run transitions are eligible. If delivery
+is uncertain, check the private chat and board before taking action. Turning a
+subscription off and back on starts at a new baseline and skips any backlog.
+
 ## Controlled pilot features (verified timestamps only)
 
 Leaving confirmed chat off does **not** enable pilot features. Only set

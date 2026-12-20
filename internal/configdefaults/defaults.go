@@ -202,6 +202,7 @@ func Apply(v *viper.Viper) {
 	v.SetDefault("wecom.hands_free_time_verified", false)
 	v.SetDefault("wecom.hands_free_text_shares", []string{})
 	v.SetDefault("wecom.owner_workspace", "")
+	v.SetDefault("wecom.verified_factory_limit", 0)
 	v.SetDefault("wecom.verified_proactive_limit", 0)
 	v.SetDefault("wecom.host_actions", false)
 	v.SetDefault("wecom.heartbeat", false)

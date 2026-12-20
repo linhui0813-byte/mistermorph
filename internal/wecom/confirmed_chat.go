@@ -48,6 +48,10 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 	rest, confirm := strings.CutPrefix(text, "/confirm ")
 	direct := r.HandsFree()
 	full := r.console != nil
+	// Reserved notice references cannot downgrade to shortcuts or owner tools.
+	if !full && noticeRef.MatchString(text) {
+		return
+	}
 	if direct && (c.ChatType != "single" || c.ChatID != "" || !identifier(c.MessageID) || !identifier(c.RequestID) || (!full && r.quickReply != nil)) {
 		return
 	}
@@ -92,6 +96,7 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 	var request Request
 	var grant *ownerGrant
 	var side *directReply
+	var answer *noticeAnswer
 	deadline := received.Add(ackBudget)
 	// Decide from local syntax only, before taking the store lock. Keep the
 	// five-second admission checks below even for a longer text response.
@@ -186,6 +191,9 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 					return nil
 				}
 			}
+			if answer = state.noticeReply(text, generation, c.RequestID, received); answer != nil {
+				return nil
+			}
 			if len(r.active) != 0 || r.quickReply != nil || r.ownerBusy(state) || statusQuestion(text) || len(state.Tasks) >= 1024 {
 				side = &directReply{consent: r.console, scope: scope, generation: generation, request: c.RequestID, stream: randomToken(), created: received}
 				if statusQuestion(text) {
@@ -268,6 +276,9 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 	}, func() error {
 		// store.access invokes start only after persistence, never for a
 		// duplicate receipt, a failed write or a canceled context.
+		if answer != nil && !r.OwnerSuspended() {
+			r.queueNoticeAnswer(*answer)
+		}
 		if side != nil && !r.OwnerSuspended() && time.Now().Before(received.Add(ackBudget)) {
 			r.startReply(ctx, side, text)
 		}
@@ -286,7 +297,7 @@ func (r *Runtime) receiveChat(ctx context.Context, generation string, c callback
 		}
 		return nil
 	})
-	if full && request.ID == "" && side == nil {
+	if full && request.ID == "" && side == nil && answer == nil {
 		slog.Info("wecom_direct_not_admitted", "rejected", err != nil)
 	}
 	if err != nil && request.ID != "" {

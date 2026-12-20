@@ -235,6 +235,8 @@ func newConsoleLocalRuntime(cfg serveConfig, reader *viper.Viper) (*consoleLocal
 	store, err := daemonruntime.NewConsoleFileStore(daemonruntime.ConsoleFileStoreOptions{
 		OnTaskUpdate: func(previous, next daemonruntime.TaskInfo, trigger daemonruntime.TaskTrigger) {
 			out.notificationHub.PublishTaskCompletion(previous, next, trigger)
+			out.observeWeComCompletion(previous, next, trigger)
+			out.observeFactoryRun(previous, next, trigger)
 			out.observeSoloThreadTask(previous, next, trigger)
 		},
 		RootDir:              gen.paths.TaskTargetDir("console"),

@@ -94,6 +94,7 @@ func (r *Runtime) SetConsole(ctx context.Context, revision string, enable bool) 
 		slog.Warn("wecom_direct_access_change_denied", "enable", enable)
 		return err
 	}
+	r.resetNotices()
 	r.dropReplies()
 	r.chat, r.dialog, r.console, r.consoleNonce = nil, dialog{}, next, ""
 	if !enable && r.owner != nil && r.owner.console != nil {

@@ -250,6 +250,14 @@ func (s *store) settle(ctx context.Context, generation string, f frame, now time
 		return errFrame
 	}
 	return s.update(ctx, func(state *installationState) error {
+		if b := state.Binding; b != nil && b.proof != nil && b.proof.Request != "" && b.proof.Request == f.Headers.RequestID {
+			return b.proof.ack(generation, f, now)
+		}
+		for _, source := range noticeSources() {
+			if g := state.Binding.grant(source); g != nil && g.Request != "" && g.Request == f.Headers.RequestID {
+				return g.settle(source, generation, f, now)
+			}
+		}
 		var id string
 		var index int
 		for key, d := range state.Deliveries {
