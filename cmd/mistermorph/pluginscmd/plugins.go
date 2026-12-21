@@ -31,7 +31,8 @@ func New() *cobra.Command {
 		Short: "Install and manage plugins (Claude Code plugin format)",
 	}
 	cmd.AddCommand(newListCmd(), newInstallCmd(), newUpdateCmd(), newRemoveCmd(),
-		newEnableCmd(true), newEnableCmd(false), newConfigCmd(), newNotifyCmd(), newFieldCmd())
+		newEnableCmd(true), newEnableCmd(false), newConfigCmd(), newNotifyCmd(), newFieldCmd(),
+		newValidateCmd(), newJobsCmd())
 	// A failed command says why; the usage text would bury that for the programs that call notify.
 	for _, sub := range cmd.Commands() {
 		sub.SilenceUsage = true
@@ -74,6 +75,12 @@ func describe(store *plugins.Store, record plugins.Record) string {
 		if len(snap.Missing) > 0 {
 			detail += "  needs-setup=" + strings.Join(snap.Missing, ",")
 		}
+	}
+	if len(plugin.Agents) > 0 {
+		detail += fmt.Sprintf("  roles=%d", len(plugin.Agents))
+	}
+	if len(plugin.Jobs) > 0 {
+		detail += fmt.Sprintf("  jobs-offered=%d", len(plugin.Jobs))
 	}
 	if len(plugin.Skipped) > 0 {
 		detail += "  not used: " + strings.Join(plugin.Skipped, ", ")
@@ -126,8 +133,8 @@ func newInstallCmd() *cobra.Command {
 			"The plugin is fetched and read first, and shown: its skills and every shell command its hooks\n" +
 			"run. It is installed only when you say yes (--yes says it beforehand).\n\n" +
 			"A plugin's hooks are shell commands that run with your user's rights whenever the agent\n" +
-			"starts a conversation, gets a message, calls a tool or finishes a reply. Install only\n" +
-			"plugins you trust.",
+			"starts a conversation, gets a message, calls a tool or finishes a reply, and PreToolUse\n" +
+			"hooks can modify tool inputs before execution. Install only plugins you trust.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			yes, _ := cmd.Flags().GetBool("yes")
@@ -196,6 +203,8 @@ func printPreview(out io.Writer, p plugins.Preview) {
 		fmt.Fprintf(out, "  %s\n", p.Description)
 	}
 	switch {
+	case p.Source.URL == "":
+		// A folder read where it is (plugins validate): nothing was fetched.
 	case p.Source.Linked:
 		fmt.Fprintf(out, "  From: %s (linked: read in place, so later changes to the folder apply)\n", p.Source.URL)
 	case p.Source.Subdir != "":
@@ -224,7 +233,7 @@ func printPreview(out io.Writer, p plugins.Preview) {
 		}
 	}
 	if len(p.Hooks) > 0 {
-		fmt.Fprintf(out, "\n  Hooks (%d): shell commands it runs by itself, with your user's rights\n", len(p.Hooks))
+		fmt.Fprintf(out, "\n  Hooks (%d): shell commands it runs by itself, with your user's rights (PreToolUse hooks can modify tool inputs)\n", len(p.Hooks))
 		for _, hook := range p.Hooks {
 			when := hook.Event
 			if hook.Matcher != "" {
@@ -252,6 +261,16 @@ func printPreview(out io.Writer, p plugins.Preview) {
 	}
 	if p.Canvas != nil {
 		fmt.Fprintf(out, "\n  Adds a page to the Console: %s\n", p.Canvas.Title)
+		if len(p.Canvas.Media) > 0 {
+			fmt.Fprintln(out, "  The page may play audio and video from:")
+			for _, media := range p.Canvas.Media {
+				if media.Config != "" {
+					fmt.Fprintf(out, "    the address in its setting %q\n", media.Config)
+				} else {
+					fmt.Fprintf(out, "    %s\n", media.Origin)
+				}
+			}
+		}
 	}
 	if len(p.Config) > 0 {
 		fmt.Fprintf(out, "\n  Configuration (%d):\n", len(p.Config))
@@ -266,8 +285,33 @@ func printPreview(out io.Writer, p plugins.Preview) {
 			fmt.Fprintf(out, "    %s (%s)\n", field.Key, meta)
 		}
 	}
-	if len(p.Skills) == 0 && len(p.Hooks) == 0 {
-		fmt.Fprintln(out, "\n  It has no skills and no hooks.")
+	if len(p.Agents) > 0 {
+		fmt.Fprintf(out, "\n  Roles (%d): the role set %q, which you can put your helpers on\n", len(p.Agents), p.RoleSet)
+		for _, agent := range p.Agents {
+			fmt.Fprintf(out, "    %s", agent.ID)
+			if agent.Description != "" {
+				fmt.Fprintf(out, "  %s", clip(agent.Description, 100))
+			}
+			if len(agent.Tools) > 0 {
+				fmt.Fprintf(out, "  [only: %s]", strings.Join(agent.Tools, ", "))
+			}
+			fmt.Fprintln(out)
+		}
+	}
+	for _, text := range p.AgentProblems {
+		fmt.Fprintf(out, "  Agent file left out: %s\n", text)
+	}
+	if len(p.Jobs) > 0 {
+		fmt.Fprintf(out, "\n  Offers %d scheduled job(s); none is added until you add it (plugins jobs add %s <job>):\n", len(p.Jobs), p.Name)
+		for _, job := range p.Jobs {
+			fmt.Fprintf(out, "    %s  cron %q  %s\n", job.Name, job.Cron, clip(job.Title, 80))
+		}
+	}
+	if p.JobsProblem != "" {
+		fmt.Fprintf(out, "\n  Its jobs do not read: %s\n", p.JobsProblem)
+	}
+	if len(p.Skills) == 0 && len(p.Hooks) == 0 && len(p.Agents) == 0 {
+		fmt.Fprintln(out, "\n  It has no skills, no hooks and no roles.")
 	}
 	if len(p.Skipped) > 0 {
 		fmt.Fprintf(out, "\n  Not used here: %s\n", strings.Join(p.Skipped, ", "))

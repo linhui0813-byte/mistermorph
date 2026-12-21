@@ -305,6 +305,24 @@ test("questions from the task result or a stream frame keep their choices and an
   const live = { id: "t2:agent", role: "agent", taskId: "t2", status: "running", questions: [{ id: "q3", text: "Now?", status: "open" }] };
   const [kept] = keepLiveTaskState([live], [{ ...live, questions: null }]);
   assert.equal(kept.questions[0].id, "q3");
+
+  const withWorker = normalizeQuestions([
+    {
+      id: "qw",
+      text: "Allow echo?",
+      choices_only: true,
+      worker: { id: "worker-2", name: "Curie", name_set: "scientists", name_index: 1, profile_image_index: 3 },
+      options: [{ label: "Allow" }],
+      status: "open",
+    },
+  ]);
+  assert.deepEqual(withWorker[0].worker, {
+    id: "worker-2",
+    name: "Curie",
+    nameSet: "scientists",
+    nameIndex: 1,
+    profileImageIndex: 3,
+  });
 });
 
 test("elevations from the task result or a stream frame keep their exact command", () => {
@@ -489,6 +507,7 @@ test("normalizing an already normalized activity keeps every field of its entrie
   const raw = { history: [
     {
       id: "c1", kind: "tool", name: "bash", status: "failed", error: "bash exited with code 1",
+      input_updated_by: ["alpha", "beta"],
       shell: { exit_code: 1, stdout: "out\n", stderr: "", stdout_omitted: 7, stderr_truncated: true, reason: "timed out" },
     },
     { id: "code", kind: "tool", name: "codemode", status: "running", children_omitted: 3, children: [
@@ -500,6 +519,7 @@ test("normalizing an already normalized activity keeps every field of its entrie
   assert.deepEqual(normalizeActivity(once), once);
   assert.deepEqual(normalizeActivity(normalizeActivity(once)), normalizeActivity(JSON.parse(JSON.stringify(raw))));
   assert.equal(once.history[0].shell.exitCode, 1);
+  assert.deepEqual(once.history[0].inputUpdatedBy, ["alpha", "beta"]);
   assert.equal(once.history[1].childrenOmitted, 3);
   assert.equal(once.history[1].children[0].taskId, "sub_c");
 });

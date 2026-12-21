@@ -122,19 +122,41 @@ func WithOnToolCallDone(fn func(*Context, ToolCall, string, error)) Option {
 	}
 }
 
-// ToolHooks run around every tool call of a run.
+// ToolHooks run around every tool call of a run, and around those of the subagents it starts
+// (SubtaskDepthFromContext tells a hook which it is in).
 type ToolHooks struct {
 	// Before runs before a call. A non-empty result refuses the call: the tool is not run and the
 	// model gets the text as the call's result.
 	Before func(ctx context.Context, tc ToolCall) string
+	// BeforeInput, when set, runs instead of Before and may refuse the call or replace its input
+	// parameters using mapper to project and canonicalize tool-supported hook aliases.
+	BeforeInput func(ctx context.Context, tc ToolCall, mapper ToolInputMapper) ToolHookBeforeResult
 	// After runs after a call, also a failed one. A non-empty result is added to what the model
 	// reads as the call's result.
 	After func(ctx context.Context, tc ToolCall, observation string, err error) string
+	// AfterInput, when set, runs instead of After with mapper to project tool-supported hook aliases.
+	AfterInput func(ctx context.Context, tc ToolCall, mapper ToolInputMapper, observation string, err error) string
 }
 
 // WithToolHooks adds hooks around the run's tool calls.
 func WithToolHooks(h ToolHooks) Option {
 	return func(e *Engine) { e.toolHooks = append(e.toolHooks, h) }
+}
+
+type inheritedToolHooksKey struct{}
+
+// withInheritedToolHooks gives the tool calls made under ctx the hooks of the run that made ctx:
+// a tool that starts a subagent passes its context on, and the subagent's engine reads them.
+func withInheritedToolHooks(ctx context.Context, hooks []ToolHooks) context.Context {
+	return context.WithValue(ctx, inheritedToolHooksKey{}, hooks)
+}
+
+func inheritedToolHooks(ctx context.Context) []ToolHooks {
+	if SubtaskDepthFromContext(ctx) == 0 {
+		return nil
+	}
+	hooks, _ := ctx.Value(inheritedToolHooksKey{}).([]ToolHooks)
+	return hooks
 }
 
 // StopHook runs when a run is about to end with its final answer. A non-empty result keeps the
@@ -214,8 +236,9 @@ func WithSubtaskProfileResolver(fn SubtaskProfileResolver) Option {
 	}
 }
 
-// WithModelProfiles registers list_model_profiles next to spawn, listing the profiles a subtask
-// can select. Leave it out when there is nothing to choose between.
+// WithModelProfiles registers list_model_profiles next to spawn or work_thread, listing the
+// profiles a subtask or work thread can select. Leave it out when there is nothing to choose
+// between.
 func WithModelProfiles(fn ModelProfileLister) Option {
 	return func(e *Engine) {
 		if fn != nil {
@@ -372,6 +395,7 @@ func (e *Engine) Run(ctx context.Context, task string, opts RunOptions) (*Final,
 
 func (e *Engine) run(ctx context.Context, task string, opts RunOptions) (*Final, *Context, error) {
 	ctx = withWorkerScopeRoles(ctx, e.engineToolsConfig.WorkerNameSet, e.engineToolsConfig.workerRoles())
+	ctx = withTaskAgentMaxConcurrency(ctx, e.engineToolsConfig.AgentMaxConcurrency)
 	agentCtx := NewContext(task, e.config.MaxSteps)
 	if err := e.config.ContextCompaction.Validate(); err != nil {
 		return nil, agentCtx, err

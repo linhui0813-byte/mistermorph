@@ -81,11 +81,23 @@ func TestSpawnToolSchemaAndDescription(t *testing.T) {
 		t.Fatalf("schema still has model:\n%s", schema)
 	}
 	desc := strings.ToLower(tool.Description())
-	if strings.Contains(desc, "parallel") {
-		t.Fatalf("description suggests parallel execution: %q", tool.Description())
+	for _, want := range []string{"blocks", "up to 4 workers", "shared with coder", "waiting", "sub-agent's own sub-agents run one at a time"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("default description missing %q: %q", want, tool.Description())
+		}
 	}
-	if !strings.Contains(desc, "blocks") {
-		t.Fatalf("description should say the call blocks: %q", tool.Description())
+	if strings.Contains(desc, "; sub-agents run one at a time") {
+		t.Fatalf("description still says sub-agents run one at a time: %q", tool.Description())
+	}
+
+	custom := newSpawnTool(spawnToolDeps{MaxConcurrency: 6})
+	if !strings.Contains(custom.Description(), "up to 6 workers") {
+		t.Fatalf("custom limit description = %q, want up to 6 workers", custom.Description())
+	}
+
+	serial := newSpawnTool(spawnToolDeps{MaxConcurrency: 1})
+	if !strings.Contains(strings.ToLower(serial.Description()), "up to 1 worker at a time") {
+		t.Fatalf("limit 1 description = %q, want up to 1 worker at a time", serial.Description())
 	}
 }
 
@@ -153,16 +165,38 @@ func TestListModelProfilesToolReportsListerError(t *testing.T) {
 	}
 }
 
-func TestListModelProfilesNeedsSpawn(t *testing.T) {
+func TestListModelProfilesNeedsSpawnOrWorkThread(t *testing.T) {
 	lister := func(context.Context) ([]ModelProfile, error) { return nil, nil }
 	cfg := DefaultEngineToolsConfig()
 	cfg.SpawnEnabled = false
 	e := New(noopSubtaskClient{}, tools.NewRegistry(), Config{}, DefaultPromptSpec(), WithEngineToolsConfig(cfg), WithModelProfiles(lister))
 	if _, ok := e.registry.Get(listModelProfilesToolName); ok {
-		t.Fatal("list_model_profiles registered without spawn")
+		t.Fatal("list_model_profiles registered without spawn or work_thread")
 	}
 	if promptHasBlock(e, subtaskDelegationPromptBlock) || promptHasBlock(e, modelProfilesPromptBlock) {
-		t.Fatal("subagent guidance added without spawn")
+		t.Fatal("subagent guidance added without spawn or work_thread")
+	}
+
+	reg := tools.NewRegistry()
+	if err := reg.Register(stubSubtaskTool{name: "work_thread"}); err != nil {
+		t.Fatal(err)
+	}
+	withThread := New(noopSubtaskClient{}, reg, Config{}, DefaultPromptSpec(), WithEngineToolsConfig(cfg), WithModelProfiles(lister))
+	tool, ok := withThread.registry.Get(listModelProfilesToolName)
+	if !ok {
+		t.Fatal("list_model_profiles not registered with work_thread when spawn is disabled")
+	}
+	if !strings.Contains(tool.Description(), "work_thread") || !strings.Contains(tool.Description(), "spawn") {
+		t.Fatalf("list_model_profiles description should mention both spawn and work_thread: %q", tool.Description())
+	}
+	if promptHasBlock(withThread, subtaskDelegationPromptBlock) {
+		t.Fatal("spawn delegation guidance added without spawn")
+	}
+	if !promptHasBlock(withThread, modelProfilesPromptBlock) {
+		t.Fatal("model profile guidance missing with work_thread")
+	}
+	if !strings.Contains(modelProfilesPromptBlock, "work_thread") || !strings.Contains(modelProfilesPromptBlock, "spawn") {
+		t.Fatalf("modelProfilesPromptBlock should mention both spawn and work_thread: %q", modelProfilesPromptBlock)
 	}
 }
 
@@ -184,7 +218,7 @@ func TestSubtaskPromptGuidance(t *testing.T) {
 		t.Fatal("guidance missing while spawn and list_model_profiles are available")
 	}
 	lower := strings.ToLower(subtaskDelegationPromptBlock)
-	for _, want := range []string{"intermediate content", "evidence", "background"} {
+	for _, want := range []string{"intermediate content", "evidence", "background", "side by side", "in one turn", "happen in order"} {
 		if !strings.Contains(lower, want) {
 			t.Fatalf("delegation guidance does not mention %q", want)
 		}

@@ -36,6 +36,8 @@ func TestCanvasClaim(t *testing.T) {
 		{name: "capabilities not a list", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","capabilities":"voice"}`, problem: "capabilities must be a list"},
 		{name: "unknown capability", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","capabilities":["camera"]}`, problem: "unknown capability"},
 		{name: "duplicate capability", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","capabilities":["voice","voice"]}`, problem: "declared twice"},
+		{name: "start_expanded that is no switch", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","start_expanded":"yes"}`, problem: "canvas.start_expanded must be true or false"},
+		{name: "start_expanded that is a number", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","start_expanded":1}`, problem: "canvas.start_expanded must be true or false"},
 		{name: "a bad action", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","actions":[{"name":"Bad Name"}]}`, problem: "actions[0]"},
 		{name: "actions that are no list", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","actions":"go"}`, problem: "must be a list"},
 		{name: "an action declared twice", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","actions":[{"name":"go"},{"name":"go"}]}`, problem: "declared twice"},
@@ -79,6 +81,70 @@ func TestCanvasClaim(t *testing.T) {
 			}
 			if p.Canvas == nil || p.Canvas.Entry != tc.entry || p.Canvas.Title != tc.title {
 				t.Fatalf("canvas = %+v", p.Canvas)
+			}
+		})
+	}
+}
+
+func TestCanvasStartExpanded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		field string // added to the claim
+		want  bool
+	}{
+		{name: "true", field: `,"start_expanded":true`, want: true},
+		{name: "false", field: `,"start_expanded":false`},
+		{name: "null", field: `,"start_expanded":null`},
+		{name: "left out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "demo")
+			writeFile(t, filepath.Join(root, filepath.FromSlash(NativeManifest)), `{"name":"demo","canvas":{"entry":"canvas/index.html"`+tc.field+`}}`)
+			writeFile(t, filepath.Join(root, "canvas", "index.html"), "<p>page</p>")
+			p, err := Load(root, LoadOptions{})
+			if err != nil || p.Canvas == nil {
+				t.Fatalf("Load = %+v, %v", p, err)
+			}
+			if p.Canvas.StartExpanded != tc.want {
+				t.Fatalf("StartExpanded = %v, want %v", p.Canvas.StartExpanded, tc.want)
+			}
+			// The Console reads it from the plugin list, where a canvas is this JSON.
+			data, err := json.Marshal(p.Canvas)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if has := strings.Contains(string(data), `"start_expanded":true`); has != tc.want {
+				t.Fatalf("canvas JSON = %s", data)
+			}
+
+			state := t.TempDir()
+			if _, err := NewStore(state).Install(context.Background(), InstallOptions{Source: root}); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			NewHTTPHandler(HTTPHandlerOptions{StateDir: state}).Routes()["/settings/plugins"](rec, httptest.NewRequest(http.MethodGet, "/settings/plugins", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /settings/plugins = %d %s", rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Items []struct {
+					Name   string         `json:"name"`
+					Canvas map[string]any `json:"canvas"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Items) != 1 || body.Items[0].Name != "demo" {
+				t.Fatalf("items = %+v", body.Items)
+			}
+			got, present := body.Items[0].Canvas["start_expanded"]
+			if tc.want {
+				if !present || got != true {
+					t.Fatalf("HTTP canvas.start_expanded = %v (present=%v), want true", got, present)
+				}
+			} else if present {
+				t.Fatalf("HTTP canvas.start_expanded = %v, want omitted", got)
 			}
 		})
 	}
@@ -185,7 +251,7 @@ func TestAchievementsCanvas(t *testing.T) {
 	script := func(mode string) string {
 		t.Helper()
 		cmd := exec.Command("bash", filepath.Join(p.Root, "hooks", "achievements.sh"), mode)
-		cmd.Env = append(os.Environ(), "MORPH_PLUGIN_DATA="+p.DataDir, "MISTERMORPH_SESSION_ID=s1")
+		cmd.Env = append(os.Environ(), "MORPH_PLUGIN_DATA="+p.DataDir, "MISTERMORPH_SESSION_ID=s1", EnvRunSource+"="+RunSourceChat)
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s: %v", mode, err)
@@ -415,7 +481,7 @@ func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
 		}
 	}
 
-	// Legacy canvas.capabilities continues to merge into root plugin Capabilities.
+	// Legacy canvas.capabilities is used when the root claim is absent.
 	legacy := filepath.Join(t.TempDir(), "legacy-voice")
 	writeFile(t, filepath.Join(legacy, filepath.FromSlash(NativeManifest)), `{"name":"legacy-voice","canvas":{"entry":"canvas/index.html","capabilities":["voice"]}}`)
 	writeFile(t, filepath.Join(legacy, "canvas", "index.html"), "<p>Legacy</p>")
@@ -448,6 +514,135 @@ func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
 	}
 }
 
+func TestCanvasMedia(t *testing.T) {
+	t.Run("origins", func(t *testing.T) {
+		for address, want := range map[string]string{
+			"https://media.example.com":            "https://media.example.com",
+			" HTTPS://Media.Example.com:8443/a?b ": "https://media.example.com:8443",
+			"http://127.0.0.1:3002/api":            "http://127.0.0.1:3002",
+			"http://localhost":                     "http://localhost",
+			"http://[::1]:9000/":                   "http://[::1]:9000",
+		} {
+			if got, err := canvasMediaOrigin(address); err != nil || got != want {
+				t.Errorf("%q = %q, %v; want %q", address, got, err, want)
+			}
+		}
+		for _, address := range []string{
+			"", "media.example.com", "http://media.example.com", "ftp://media.example.com", "https://*.example.com",
+			"https://user:pw@example.com", "https://example.com:0", "https://example.com:70000", "https://exa mple.com",
+			"https://example.com; script-src *", "https://example.com'", "data:", "*", "'self'", "https://[::2]", "http://127.0.0.2",
+		} {
+			if got, err := canvasMediaOrigin(address); err == nil {
+				t.Errorf("%q was taken as %q", address, got)
+			}
+		}
+	})
+
+	t.Run("claim", func(t *testing.T) {
+		claim := func(media string) error {
+			var raw any
+			if err := json.Unmarshal([]byte(`{"entry":"canvas/index.html","media":`+media+`}`), &raw); err != nil {
+				t.Fatal(err)
+			}
+			_, err := parseCanvasClaim(raw)
+			return err
+		}
+		if err := claim(`["https://a.example.com",{"config":"service"}]`); err != nil {
+			t.Fatal(err)
+		}
+		for _, media := range []string{
+			`"https://a.example.com"`, `["https://a.example.com/audio"]`, `["http://a.example.com"]`, `[{"config":""}]`, `[{"config":"a","x":1}]`, `[7]`,
+			`["https://a.example.com","https://a.example.com"]`,
+			`["https://1.example.com","https://2.example.com","https://3.example.com","https://4.example.com","https://5.example.com","https://6.example.com","https://7.example.com","https://8.example.com","https://9.example.com"]`,
+		} {
+			if err := claim(media); err == nil {
+				t.Errorf("canvas.media %s was accepted", media)
+			}
+		}
+	})
+
+	t.Run("policy", func(t *testing.T) {
+		install := func(name, manifest string) *Store {
+			t.Helper()
+			source := filepath.Join(t.TempDir(), name)
+			writeFile(t, filepath.Join(source, filepath.FromSlash(NativeManifest)), manifest)
+			writeFile(t, filepath.Join(source, "canvas", "index.html"), "<p>page</p>")
+			store := NewStore(t.TempDir())
+			if _, err := store.Install(context.Background(), InstallOptions{Source: source}); err != nil {
+				t.Fatal(err)
+			}
+			return store
+		}
+		mediaSrc := func(store *Store, name string) string {
+			t.Helper()
+			view, err := store.Canvas(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(view.HTML, `content="`+view.CSP+`"`) {
+				t.Fatalf("the page's policy is not the one reported: %q", view.CSP)
+			}
+			for _, part := range strings.Split(view.CSP, "; ") {
+				if strings.HasPrefix(part, "media-src ") {
+					return part
+				}
+			}
+			t.Fatalf("no media-src in %q", view.CSP)
+			return ""
+		}
+
+		// Without the claim, and for every other kind of content, the policy is what it was.
+		plain := install("plain", `{"name":"plain","canvas":{"entry":"canvas/index.html"}}`)
+		if got := mediaSrc(plain, "plain"); got != "media-src data: blob:" {
+			t.Fatalf("plain = %q", got)
+		}
+		if got := CanvasContentSecurityPolicy("https://a.example.com"); !strings.Contains(got, "connect-src 'none'") || !strings.Contains(got, "img-src data: blob:;") ||
+			strings.Count(got, "https://a.example.com") != 1 {
+			t.Fatalf("policy = %q", got)
+		}
+
+		radio := install("radio", `{"name":"radio","config":[{"key":"service","type":"string"}],
+			"canvas":{"entry":"canvas/index.html","media":["https://cdn.example.com",{"config":"service"}]}}`)
+		if got := mediaSrc(radio, "radio"); got != "media-src data: blob: https://cdn.example.com" {
+			t.Fatalf("unset setting = %q", got)
+		}
+		set := func(value string) {
+			t.Helper()
+			if err := radio.SetConfig(context.Background(), "radio", ConfigUpdate{Values: map[string]any{"service": value}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		set("http://127.0.0.1:3002/api/")
+		if got := mediaSrc(radio, "radio"); got != "media-src data: blob: https://cdn.example.com http://127.0.0.1:3002" {
+			t.Fatalf("local service = %q", got)
+		}
+		// An address a page may not play from, or one that would add to the policy, adds nothing.
+		for _, value := range []string{"http://radio.example.com", "https://x.example.com; script-src *", "https://cdn.example.com/again"} {
+			set(value)
+			if got := mediaSrc(radio, "radio"); got != "media-src data: blob: https://cdn.example.com" {
+				t.Fatalf("%q = %q", value, got)
+			}
+		}
+
+		// A source that names no string setting of the plugin: the claim does not read.
+		for _, manifest := range []string{
+			`{"name":"lost","canvas":{"entry":"canvas/index.html","media":[{"config":"service"}]}}`,
+			`{"name":"lost","config":[{"key":"service","type":"secret"}],"canvas":{"entry":"canvas/index.html","media":[{"config":"service"}]}}`,
+		} {
+			root := filepath.Join(t.TempDir(), "lost")
+			writeFile(t, filepath.Join(root, filepath.FromSlash(NativeManifest)), manifest)
+			writeFile(t, filepath.Join(root, "canvas", "index.html"), "<p>page</p>")
+			p, err := Load(root, LoadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Canvas != nil || !strings.Contains(p.CanvasProblem, `"service"`) {
+				t.Fatalf("canvas = %v, problem = %q", p.Canvas, p.CanvasProblem)
+			}
+		}
+	})
+}
+
 func TestCanvasWorkspaceCapability(t *testing.T) {
 	for _, tc := range []struct {
 		name, root, legacy string
@@ -466,7 +661,7 @@ func TestCanvasWorkspaceCapability(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, state := t.TempDir(), t.TempDir()
-			writeFile(t, filepath.Join(source, NativeManifest), `{"name":"reader",`+tc.root+`"canvas":{`+tc.legacy+`"entry":"page.html","actions":[{"name":"capture","command":"cat > \"${MORPH_PLUGIN_DATA}/state.json\""}]}}`)
+			writeFile(t, filepath.Join(source, NativeManifest), `{"name":"reader",`+tc.root+`"canvas":{`+tc.legacy+`"entry":"page.html"}}`)
 			writeFile(t, filepath.Join(source, "page.html"), "<p>reader</p>")
 			store := NewStore(state)
 			opts := InstallOptions{Source: source, FromPerson: true}
@@ -490,63 +685,17 @@ func TestCanvasWorkspaceCapability(t *testing.T) {
 			if _, err := store.Install(t.Context(), opts); err != nil {
 				t.Fatal(err)
 			}
-			calls := 0
-			dir := t.TempDir()
-			routes := NewHTTPHandler(HTTPHandlerOptions{StateDir: state, Workspace: func(_ context.Context, topic string) *CanvasWorkspace {
-				calls++
-				if topic != "chat" {
-					t.Fatalf("unexpected topic %q", topic)
-				}
-				return &CanvasWorkspace{Dir: dir, Name: filepath.Base(dir), Source: "attachment"}
-			}}).Routes()
-			call := func(suffix, body string) map[string]any {
-				t.Helper()
-				method := http.MethodGet
-				if body != "" {
-					method = http.MethodPost
-				}
-				path := "/settings/plugins/canvas" + suffix
-				rec := httptest.NewRecorder()
-				routes[path](rec, httptest.NewRequest(method, path+"?name=reader&topic_id=chat", strings.NewReader(body)))
-				var result map[string]any
-				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
-					t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
-				}
-				return result
-			}
-			check := func(data map[string]any, session string) {
-				t.Helper()
-				got, hasSession := data["session"]
-				ws, hasWorkspace := data["workspace"]
-				if hasSession != tc.enabled || hasWorkspace != tc.enabled {
-					t.Fatalf("unexpected fields: %v", data)
-				}
-				if tc.enabled && (got != session || (session == "" && ws != nil) || (session != "" && ws.(map[string]any)["dir"] != dir)) {
-					t.Fatalf("wrong context: %v", data)
-				}
-			}
-			page := call("", "")
-			check(page, "console:chat")
 			view, err := store.Canvas("reader")
 			if err != nil || !slices.Equal(view.Capabilities, preview.Capabilities) {
-				t.Fatalf("preview %v differs from view %v", preview.Capabilities, page["capabilities"])
+				t.Fatalf("canvas %v, preview %v, error %v", view.Capabilities, preview.Capabilities, err)
 			}
-			check(call("/context", ""), "console:chat")
-			if !hasBash() {
-				t.Skip("bash unavailable")
-			}
-			dir = t.TempDir()
-			for _, topic := range []string{"chat", ""} {
-				result := call("/action", `{"name":"reader","action":"capture","topic_id":"`+topic+`","workspace":{"dir":"ignored"},"session":"ignored"}`)
-				input := result["canvas_state"].(map[string]any)["state"].(map[string]any)
-				want := ""
-				if topic != "" {
-					want = "console:" + topic
-				}
-				check(input, want)
-			}
-			if tc.enabled && calls != 3 || !tc.enabled && calls != 0 {
-				t.Fatalf("workspace reads: %d", calls)
+			called := false
+			_, err = store.CanvasContext(t.Context(), "reader", "chat", func(context.Context, string) (string, string, error) {
+				called = true
+				return "", "none", nil
+			})
+			if called != tc.enabled || (err == nil) != tc.enabled {
+				t.Fatalf("workspace lookup = %v, error = %v", called, err)
 			}
 		})
 	}

@@ -36,6 +36,8 @@ func migrations() []sqlitedb.Migration {
 		{Name: "let the route table hold every route purpose", SQL: openRoutePurposesSQL, Apply: ensureWeComTargets},
 		// Version 15 means routes + WeCom on the fork, routes + coder on upstream.
 		{Name: "reconcile fork WeCom targets and direct coder jobs", Apply: reconcileJobSchema},
+		// Step 16 on stock has role tools but not the fork's WeCom schema.
+		{Name: "reconcile role tools with fork job targets", Apply: reconcileRoleTools},
 	}
 }
 
@@ -492,6 +494,12 @@ ALTER TABLE llm_routes_open RENAME TO llm_routes;
 ALTER TABLE llm_route_candidates_open RENAME TO llm_route_candidates;
 `
 
+// roleToolsSQL: the tools a role's helper is limited to, a JSON list of tool names as bash_env is;
+// '[]' for a role that limits nothing.
+const roleToolsSQL = `
+ALTER TABLE roles ADD COLUMN tools TEXT NOT NULL DEFAULT '[]';
+`
+
 // jobCoderSQL: the direct coding CLI (codex, claude, agy or grok) a job runs against instead of an
 // outer Morph LLM loop; empty when the job runs on Morph's LLM routes as usual.
 const jobCoderSQL = `
@@ -510,6 +518,21 @@ func reconcileJobSchema(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, jobCoderSQL); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func reconcileRoleTools(ctx context.Context, tx *sql.Tx) error {
+	if err := reconcileJobSchema(ctx, tx); err != nil {
+		return err
+	}
+	var hasTools bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('roles') WHERE name = 'tools')`).Scan(&hasTools); err != nil {
+		return err
+	}
+	if !hasTools {
+		_, err := tx.ExecContext(ctx, roleToolsSQL)
+		return err
 	}
 	return nil
 }

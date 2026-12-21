@@ -31,7 +31,9 @@ type HTTPHandlerOptions struct {
 	StartTask    CanvasTaskFunc
 	OSStore      secref.OSStore
 	SecretSource secref.Source
-	Workspace    CanvasWorkspaceFunc
+	// Workspace finds a chat's workspace, for the plugins that declare the "workspace" capability;
+	// nil where chats have none.
+	Workspace CanvasWorkspaceFunc
 }
 
 // HTTPHandler serves the installed plugins of one state folder.
@@ -65,8 +67,8 @@ func (h *HTTPHandler) Routes() map[string]http.HandlerFunc {
 		"/settings/plugins/enable":          h.Enable,
 		"/settings/plugins/config":          h.Config,
 		"/settings/plugins/canvas":          h.Canvas,
-		"/settings/plugins/canvas/context":  h.CanvasContext,
 		"/settings/plugins/canvas/state":    h.CanvasState,
+		"/settings/plugins/canvas/context":  h.CanvasContext,
 		"/settings/plugins/canvas/action":   h.CanvasAction,
 	}
 }
@@ -88,6 +90,12 @@ type View struct {
 	Hooks []string `json:"hooks"`
 	// Skipped names what the plugin has that is not read.
 	Skipped []string `json:"skipped,omitempty"`
+	// Roles are the names of the roles the plugin's agent files make, and RoleSet the id of the
+	// role set they are; Jobs are the titles of the scheduled jobs it offers (none is added by
+	// installing).
+	Roles   []string `json:"roles,omitempty"`
+	RoleSet string   `json:"role_set,omitempty"`
+	Jobs    []string `json:"jobs,omitempty"`
 	// Canvas is the page the plugin's manifest claims; CanvasProblem says why a claim does not read.
 	Canvas        *Canvas                      `json:"canvas,omitempty"`
 	CanvasProblem string                       `json:"canvas_problem,omitempty"`
@@ -110,6 +118,15 @@ func (h *HTTPHandler) view(r Record) View {
 		return v
 	}
 	v.Version, v.Description, v.Skipped = p.Version, p.Description, p.Skipped
+	for _, agent := range p.Agents {
+		v.Roles = append(v.Roles, agent.Name)
+	}
+	if len(p.Agents) > 0 {
+		v.RoleSet = RoleSetID(p.Name)
+	}
+	for _, job := range p.Jobs {
+		v.Jobs = append(v.Jobs, job.Title)
+	}
 	v.Capabilities = append([]string(nil), p.Capabilities...)
 	v.Canvas, v.CanvasProblem = p.Canvas, p.CanvasProblem
 	v.ConfigFields, v.ConfigProblem = p.Config, p.ConfigProblem
@@ -424,8 +441,7 @@ func (h *HTTPHandler) CanvasAction(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	req.workspace = h.workspace
-	result, err := h.store.CanvasAction(r.Context(), req, h.start)
+	result, err := h.store.CanvasActionIn(r.Context(), req, h.start, h.workspace)
 	if err != nil {
 		writeCanvasError(w, err)
 		return
@@ -442,23 +458,20 @@ func (h *HTTPHandler) CanvasAction(w http.ResponseWriter, r *http.Request) {
 
 // Canvas serves GET /settings/plugins/canvas?name=<plugin>: the page and its state.
 func (h *HTTPHandler) Canvas(w http.ResponseWriter, r *http.Request) {
-	h.canvas(w, r, func(name string) (any, error) {
-		view, err := h.store.Canvas(name)
-		if err == nil {
-			view.CanvasContext = h.workspace.context(r.Context(), view.Capabilities, r.URL.Query().Get("topic_id"))
-		}
-		return view, err
-	})
+	h.canvas(w, r, func(name string) (any, error) { return h.store.Canvas(name) })
 }
 
-// CanvasContext refreshes only the context of an installed, enabled page.
+// CanvasContext serves GET /settings/plugins/canvas/context?name=<plugin>[&topic_id=<chat>], for a
+// plugin with the "workspace" capability: {"ok": true, "context": {"workspace": ...}}, the
+// workspace null when the chat has none. A workspace that could not be read is a 503 with the code
+// "workspace_unavailable", never a null.
 func (h *HTTPHandler) CanvasContext(w http.ResponseWriter, r *http.Request) {
 	h.canvas(w, r, func(name string) (any, error) {
-		p, err := h.store.canvasPlugin(name)
+		read, err := h.store.CanvasContext(r.Context(), name, r.URL.Query().Get("topic_id"), h.workspace)
 		if err != nil {
 			return nil, err
 		}
-		return h.workspace.context(r.Context(), p.Capabilities, r.URL.Query().Get("topic_id")), nil
+		return map[string]any{"ok": true, "context": read}, nil
 	})
 }
 

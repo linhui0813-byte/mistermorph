@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +76,11 @@ type Canvas struct {
 	// legacy canvas.capabilities); JSON views serialize capabilities at the plugin root instead.
 	Capabilities []string       `json:"-"`
 	Actions      []CanvasAction `json:"actions,omitempty"`
+	// Media is where the page may load audio and video from, beside what it carries itself.
+	Media []CanvasMedia `json:"media,omitempty"`
+	// StartExpanded asks the Console to open the page over the conversation column instead of beside
+	// it. A preference: phone layouts and the Linux desktop app do not follow it.
+	StartExpanded bool `json:"start_expanded,omitempty"`
 	// Instructions say how a task carries out the actions that have no command.
 	Instructions string `json:"-"`
 }
@@ -115,7 +119,7 @@ func (p *Plugin) readCanvas(m manifest) {
 		p.CanvasProblem = "canvas does not read: " + err.Error()
 		return
 	}
-	// An explicit root claim replaces the legacy canvas claim, even if empty.
+	// Presence, not length: even an explicit [] disables the legacy fallback.
 	if fields, ok := raw.(map[string]any); ok && m.Capabilities != nil {
 		delete(fields, "capabilities")
 	}
@@ -142,8 +146,10 @@ func (p *Plugin) readCanvas(m manifest) {
 	if title == "" || len(title) > 64 || strings.ContainsAny(title, "\r\n") {
 		title = p.Name
 	}
-	p.Capabilities = mergeCapabilities(p.Capabilities, claim.Capabilities)
-	p.Canvas = &Canvas{Entry: claim.Entry, Title: title, Capabilities: append([]string(nil), p.Capabilities...), Instructions: claim.Instructions, Actions: claim.Actions}
+	if m.Capabilities == nil {
+		p.Capabilities = claim.Capabilities
+	}
+	p.Canvas = &Canvas{Entry: claim.Entry, Title: title, Capabilities: append([]string(nil), p.Capabilities...), Instructions: claim.Instructions, Actions: claim.Actions, StartExpanded: claim.StartExpanded, Media: claim.Media}
 }
 
 var errCanvasFileMissing = errors.New("is not there")
@@ -190,42 +196,6 @@ type CanvasState struct {
 	Problem  string          `json:"state_problem,omitempty"`
 }
 
-// CanvasContext is embedded only for pages that opt into workspace access.
-type CanvasContext struct {
-	Session   string           `json:"session"`
-	Workspace *CanvasWorkspace `json:"workspace"`
-}
-
-type CanvasWorkspace struct {
-	Name   string     `json:"name"`
-	Dir    string     `json:"dir"`
-	Source string     `json:"source"`
-	Git    *CanvasGit `json:"git,omitempty"`
-}
-
-type CanvasGit struct {
-	Host   string `json:"host"`
-	Repo   string `json:"repo"`
-	Branch string `json:"branch"`
-}
-
-// CanvasWorkspaceFunc resolves a topic on the runtime serving the plugin.
-type CanvasWorkspaceFunc func(context.Context, string) *CanvasWorkspace
-
-func (resolve CanvasWorkspaceFunc) context(ctx context.Context, capabilities []string, topicID string) *CanvasContext {
-	if !slices.Contains(capabilities, "workspace") {
-		return nil
-	}
-	out := &CanvasContext{}
-	if id := strings.TrimSpace(topicID); id != "" {
-		out.Session = "console:" + id
-		if resolve != nil {
-			out.Workspace = resolve(ctx, id)
-		}
-	}
-	return out
-}
-
 // CanvasView is what the Console needs to show a plugin's canvas.
 type CanvasView struct {
 	// ID is the plugin's name.
@@ -237,9 +207,8 @@ type CanvasView struct {
 	HTML         string         `json:"html"`
 	CSP          string         `json:"csp"`
 	Revision     string         `json:"revision"`
-	Actions      []CanvasAction `json:"actions"`
 	Capabilities []string       `json:"capabilities,omitempty"`
-	*CanvasContext
+	Actions      []CanvasAction `json:"actions"`
 	CanvasState
 }
 
@@ -303,18 +272,53 @@ func (s *Store) Canvas(name string) (CanvasView, error) {
 	if err != nil {
 		return CanvasView{}, &canvasError{status: http.StatusUnprocessableEntity, message: "this plugin's canvas does not read: " + p.Canvas.Entry + " " + err.Error()}
 	}
+	media := s.canvasMediaOrigins(p)
 	return CanvasView{
 		ID:           p.Name,
 		Name:         p.Canvas.Title,
 		Entry:        p.Canvas.Entry,
 		Source:       CanvasSource,
-		HTML:         canvasDocument(string(page)),
-		CSP:          CanvasContentSecurityPolicy(),
+		HTML:         canvasDocument(string(page), media...),
+		CSP:          CanvasContentSecurityPolicy(media...),
 		Revision:     canvasRevision(page),
 		Capabilities: append([]string{}, p.Capabilities...),
 		Actions:      append([]CanvasAction{}, p.Canvas.Actions...),
 		CanvasState:  p.canvasState(),
 	}, nil
+}
+
+// canvasMediaOrigins is where p's page may load media from now: the origins its manifest names,
+// and those of the addresses its settings hold. A setting that is empty, or holds no address a
+// page may play from, adds nothing.
+func (s *Store) canvasMediaOrigins(p *Plugin) []string {
+	if p == nil || p.Canvas == nil || len(p.Canvas.Media) == 0 {
+		return nil
+	}
+	var values map[string]any
+	seen := map[string]bool{}
+	var out []string
+	for _, entry := range p.Canvas.Media {
+		origin := entry.Origin
+		if entry.Config != "" {
+			if values == nil {
+				values = s.ConfigSnapshotOf(p).Values
+				if values == nil {
+					values = map[string]any{}
+				}
+			}
+			text, _ := values[entry.Config].(string)
+			resolved, err := canvasMediaOrigin(text)
+			if err != nil {
+				continue
+			}
+			origin = resolved
+		}
+		if origin != "" && !seen[origin] {
+			seen[origin] = true
+			out = append(out, origin)
+		}
+	}
+	return out
 }
 
 // CanvasState reads the state of an installed plugin's canvas.
@@ -385,11 +389,10 @@ func (p *Plugin) prepareCanvasState() error {
 // CanvasActionRequest is the body of POST /settings/plugins/canvas/action. TopicID is the chat
 // the page is open beside, "" when it is open on its own.
 type CanvasActionRequest struct {
-	Name      string              `json:"name"`
-	Action    string              `json:"action"`
-	Args      json.RawMessage     `json:"args"`
-	TopicID   string              `json:"topic_id"`
-	workspace CanvasWorkspaceFunc // supplied only by the host
+	Name    string          `json:"name"`
+	Action  string          `json:"action"`
+	Args    json.RawMessage `json:"args"`
+	TopicID string          `json:"topic_id"`
 }
 
 // CanvasTask is a checked action that runs as a task. Task is the task's text; TriggerRef goes in
@@ -466,12 +469,20 @@ func (s *Store) checkCanvasAction(req CanvasActionRequest) (*Plugin, CanvasActio
 // CanvasAction carries out one action of a plugin's page: it runs the action's command, or starts
 // its task with start.
 func (s *Store) CanvasAction(ctx context.Context, req CanvasActionRequest, start CanvasTaskFunc) (CanvasActionResult, error) {
+	return s.CanvasActionIn(ctx, req, start, nil)
+}
+
+// CanvasActionIn is CanvasAction where chats have workspaces: the command of a plugin with the
+// "workspace" capability is told the workspace of the chat the page is open beside. A workspace
+// that could not be read refuses the action: the command is never told there is none when that
+// is not known.
+func (s *Store) CanvasActionIn(ctx context.Context, req CanvasActionRequest, start CanvasTaskFunc, find CanvasWorkspaceFunc) (CanvasActionResult, error) {
 	p, action, args, err := s.checkCanvasAction(req)
 	if err != nil {
 		return CanvasActionResult{}, err
 	}
 	if action.Command != "" {
-		if err := p.runCanvasCommand(ctx, action, args, req); err != nil {
+		if err := p.runCanvasCommand(ctx, action, args, req.TopicID, find); err != nil {
 			return CanvasActionResult{}, err
 		}
 		state := p.canvasState()
@@ -508,9 +519,10 @@ func (s *Store) CanvasAction(ctx context.Context, req CanvasActionRequest, start
 var canvasCommands sync.Mutex
 
 // runCanvasCommand runs an action's command as a hook runs: with bash, in the plugin's
-// environment. JSON input contains plugin, action, args and any opted-in workspace
-// context. MORPH_CANVAS_ACTION names the action. A command that does not exit with 0 is a refusal, and what it wrote to stderr the reason.
-func (p *Plugin) runCanvasCommand(ctx context.Context, action CanvasAction, args []byte, req CanvasActionRequest) error {
+// environment. Its input is {"plugin", "action", "args"} as JSON, with "session" and "workspace" (the chat's
+// workspace, or null) for a plugin that declares that capability; MORPH_CANVAS_ACTION names the
+// action. A command that does not exit with 0 is a refusal, and what it wrote to stderr the reason.
+func (p *Plugin) runCanvasCommand(ctx context.Context, action CanvasAction, args []byte, topicID string, find CanvasWorkspaceFunc) error {
 	if !hasBash() {
 		return &canvasError{http.StatusServiceUnavailable, "bash is not installed", "no_runner"}
 	}
@@ -520,10 +532,19 @@ func (p *Plugin) runCanvasCommand(ctx context.Context, action CanvasAction, args
 	if action.TimeoutSeconds > 0 {
 		timeout = time.Duration(action.TimeoutSeconds * float64(time.Second))
 	}
-	// Resolve after waiting for earlier commands, never from page arguments.
 	input := map[string]any{"plugin": p.Name, "action": action.Name, "args": json.RawMessage(args)}
-	if current := req.workspace.context(ctx, p.Capabilities, req.TopicID); current != nil {
-		input["session"], input["workspace"] = current.Session, current.Workspace
+	// Resolve only after earlier commands have finished, never from page arguments.
+	if p.HasCapability(CapabilityWorkspace) {
+		topicID = strings.TrimSpace(topicID)
+		beside, err := canvasContext(ctx, find, topicID)
+		if err != nil {
+			return err
+		}
+		session := ""
+		if topicID != "" {
+			session = "console:" + topicID
+		}
+		input["session"], input["workspace"] = session, beside.Workspace
 	}
 	if err := ctx.Err(); err != nil {
 		return err

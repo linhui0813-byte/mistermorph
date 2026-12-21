@@ -16,20 +16,24 @@ func TestForkUpgradePreservesRoutesAndWeComTargets(t *testing.T) {
 	if all[13].SQL != wecomJobTargetsSQL || all[14].SQL != openRoutePurposesSQL {
 		t.Fatal("released step changed")
 	}
-	for _, kind := range []string{"release-182", "fork-wecom-14", "upstream-routes-14", "fork-15", "upstream-15"} {
+	for _, kind := range []string{"release-182", "fork-wecom-14", "upstream-routes-14", "fork-15", "upstream-15", "fork-16", "upstream-16"} {
 		t.Run(kind, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "synthetic.sqlite")
 			before := append([]sqlitedb.Migration(nil), all[:13]...)
-			hasTargets := kind == "fork-wecom-14" || kind == "fork-15"
-			hasRoutes := kind == "upstream-routes-14" || kind == "fork-15" || kind == "upstream-15"
+			hasTargets := strings.HasPrefix(kind, "fork-")
+			hasRoutes := kind != "release-182" && kind != "fork-wecom-14"
+			hasCoder := kind == "upstream-15" || strings.HasSuffix(kind, "-16")
 			if hasTargets {
 				before = append(before, sqlitedb.Migration{SQL: wecomJobTargetsSQL})
 			}
 			if hasRoutes {
 				before = append(before, sqlitedb.Migration{SQL: openRoutePurposesSQL})
 			}
-			if kind == "upstream-15" {
+			if hasCoder {
 				before = append(before, sqlitedb.Migration{SQL: jobCoderSQL})
+			}
+			if kind == "upstream-16" {
+				before = append(before, sqlitedb.Migration{SQL: roleToolsSQL})
 			}
 			db, err := sqlitedb.Open(ctx, path, before)
 			if err != nil {
@@ -44,8 +48,15 @@ func TestForkUpgradePreservesRoutesAndWeComTargets(t *testing.T) {
 			exec(`INSERT INTO llm_routes(purpose,profile,updated_at) VALUES('main_loop','keep','t1')`)
 			exec(`INSERT INTO llm_route_candidates(purpose,position,profile,weight) VALUES('main_loop',0,'fallback',7)`)
 			exec(`INSERT INTO jobs(id, position, content, cron, created_at, updated_at) VALUES ('sample', 0, 'saved', '0 6 * * *', 't1', 't1')`)
+			exec(`INSERT INTO role_sets(id,position,created_at,updated_at) VALUES ('set',0,'t','t')`)
+			exec(`INSERT INTO roles(set_id,id,position,name) VALUES ('set','role',0,'demo')`)
+			wantTools := "[]"
+			if kind == "upstream-16" {
+				wantTools = `["read_file"]`
+				exec(`UPDATE roles SET tools='["read_file"]' WHERE id='role'`)
+			}
 			wantCoder := ""
-			if kind == "upstream-15" {
+			if hasCoder {
 				exec(`UPDATE jobs SET coder='codex' WHERE id='sample'`)
 				wantCoder = "codex"
 			}
@@ -69,6 +80,10 @@ func TestForkUpgradePreservesRoutesAndWeComTargets(t *testing.T) {
 				db, err = sqlitedb.Open(ctx, path, all)
 				if err != nil {
 					t.Fatal(err)
+				}
+				var tools string
+				if err := db.QueryRow(`SELECT tools FROM roles WHERE id='role'`).Scan(&tools); err != nil || tools != wantTools {
+					t.Fatalf("tools = %q, want %q: %v", tools, wantTools, err)
 				}
 				var coder string
 				if err := db.QueryRow(`SELECT coder FROM jobs WHERE id='sample' AND content='saved' AND cron='0 6 * * *'`).Scan(&coder); err != nil || coder != wantCoder {
@@ -120,7 +135,7 @@ func TestForkUpgradePreservesRoutesAndWeComTargets(t *testing.T) {
 					t.Fatalf("restore target: %q %v", got, err)
 				}
 			}
-			if kind == "upstream-15" {
+			if hasCoder {
 				if err := prior.QueryRow(`SELECT coder FROM jobs WHERE id='sample'`).Scan(&got); err != nil || got != wantCoder {
 					t.Fatalf("restore coder: %q %v", got, err)
 				}

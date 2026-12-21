@@ -166,10 +166,18 @@ export const TOOL_ADVANCED_CONFIG_GROUPS = {
       { path: "tools.write_file.max_bytes", label: "Write file maximum size", type: "int", editor: "bytes" },
     ],
   }],
+  spawn: [{
+    id: "spawn",
+    title: "spawn",
+    fields: [
+      { path: "tools.agent_max_concurrency", label: "Maximum concurrent workers", type: "int", note: "Shared across spawn sub-agents and coder workers per top-level task (default 4; 1 runs one at a time)." },
+    ],
+  }],
   coder: [{
     id: "coder",
     title: "coder",
     fields: [
+      { path: "tools.agent_max_concurrency", label: "Maximum concurrent workers", type: "int", note: "Shared across spawn sub-agents and coder workers per top-level task (default 4; 1 runs one at a time)." },
       { path: "tools.coder.path_extra", label: "Coder PATH additions", type: "string_list", wide: true, editor: "rows", placeholder: "/opt/tools/bin", addLabel: "Add directory" },
       { path: "tools.coder.bypass_approvals.codex", label: "Codex yolo mode", type: "bool", note: "Runs every command without asking, with no sandbox." },
       { path: "tools.coder.bypass_approvals.claude", label: "Claude Code skip permissions", type: "bool", note: "Runs every tool without asking." },
@@ -472,7 +480,14 @@ export const CONSOLE_DEPLOYMENT_CONFIG_GROUPS = [
     fields: [
       { path: "console.listen", label: "Listen address", type: "string", validate: "listen", placeholder: "127.0.0.1:9080" },
       { path: "console.base_path", label: "Base path", type: "string", placeholder: "/" },
-      { path: "console.session_ttl", label: "Browser session lifetime", type: "string", duration: true, editor: "duration" },
+      {
+        path: "console.session_ttl",
+        label: "Session inactivity timeout",
+        type: "string",
+        duration: true,
+        editor: "duration",
+        note: "Inactivity window before sign-in expires (default 168h / 7 days). Renewed during active use; passive polling and open sockets alone do not extend it.",
+      },
       {
         path: "console.static_dir",
         label: "Static files directory",

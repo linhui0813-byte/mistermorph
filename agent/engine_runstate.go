@@ -70,6 +70,9 @@ type resumeState struct {
 	// pause get them even if the owner changed or deleted the set meanwhile. Absent for a task
 	// on a name set, and in older states.
 	WorkerRoleSet *WorkerRoleSet `json:"worker_role_set,omitempty"`
+	// AgentMaxConcurrency is the task's snapshotted per-task worker concurrency limit, so a
+	// resumed run keeps the limit it started with even if tools.agent_max_concurrency changed.
+	AgentMaxConcurrency int `json:"agent_max_concurrency,omitempty"`
 	// Workspace keeps the workspace the run switched to (workspace_use), so the resumed run goes
 	// on there. Absent when the run never switched. Older states may also list "approved"
 	// workspaces; that list is ignored.
@@ -85,6 +88,8 @@ type pendingToolSnapshot struct {
 	// Display is what an approval card lists instead of ToolCall's parameters, when the tool
 	// described its approval (tools.ApprovalPreviewer).
 	Display map[string]any `json:"display,omitempty"`
+	// InputUpdatedBy preserves ordered plugin attribution when PreToolUse hooks updated ToolCall.Params.
+	InputUpdatedBy []string `json:"input_updated_by,omitempty"`
 }
 
 type contextSnapshot struct {
@@ -97,13 +102,14 @@ type contextSnapshot struct {
 }
 
 type stepSnapshot struct {
-	StepNumber  int            `json:"step"`
-	Thought     string         `json:"thought,omitempty"`
-	Action      string         `json:"action,omitempty"`
-	ActionInput map[string]any `json:"action_input,omitempty"`
-	Observation string         `json:"observation,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	DurationMs  int64          `json:"duration_ms,omitempty"`
+	StepNumber     int            `json:"step"`
+	Thought        string         `json:"thought,omitempty"`
+	Action         string         `json:"action,omitempty"`
+	ActionInput    map[string]any `json:"action_input,omitempty"`
+	InputUpdatedBy []string       `json:"input_updated_by,omitempty"`
+	Observation    string         `json:"observation,omitempty"`
+	Error          string         `json:"error,omitempty"`
+	DurationMs     int64          `json:"duration_ms,omitempty"`
 }
 
 func snapshotFromContext(c *Context) contextSnapshot {
@@ -127,13 +133,14 @@ func snapshotFromContext(c *Context) contextSnapshot {
 			errStr = s.Error.Error()
 		}
 		steps = append(steps, stepSnapshot{
-			StepNumber:  s.StepNumber,
-			Thought:     s.Thought,
-			Action:      s.Action,
-			ActionInput: s.ActionInput,
-			Observation: s.Observation,
-			Error:       errStr,
-			DurationMs:  s.Duration.Milliseconds(),
+			StepNumber:     s.StepNumber,
+			Thought:        s.Thought,
+			Action:         s.Action,
+			ActionInput:    s.ActionInput,
+			InputUpdatedBy: append([]string(nil), s.InputUpdatedBy...),
+			Observation:    s.Observation,
+			Error:          errStr,
+			DurationMs:     s.Duration.Milliseconds(),
 		})
 	}
 	out.Steps = steps
@@ -153,13 +160,14 @@ func contextFromSnapshot(s contextSnapshot) *Context {
 			err = errors.New(ss.Error)
 		}
 		c.Steps = append(c.Steps, Step{
-			StepNumber:  ss.StepNumber,
-			Thought:     ss.Thought,
-			Action:      ss.Action,
-			ActionInput: ss.ActionInput,
-			Observation: ss.Observation,
-			Error:       err,
-			Duration:    time.Duration(ss.DurationMs) * time.Millisecond,
+			StepNumber:     ss.StepNumber,
+			Thought:        ss.Thought,
+			Action:         ss.Action,
+			ActionInput:    ss.ActionInput,
+			InputUpdatedBy: append([]string(nil), ss.InputUpdatedBy...),
+			Observation:    ss.Observation,
+			Error:          err,
+			Duration:       time.Duration(ss.DurationMs) * time.Millisecond,
 		})
 	}
 	return c
@@ -170,8 +178,9 @@ func contextFromSnapshot(s contextSnapshot) *Context {
 // run. Parameters the tool described for the card (Display) stand in for the real ones.
 func finishedResumeState(rs resumeState) resumeState {
 	kept := pendingToolSnapshot{
-		ToolCall: ToolCall{Name: rs.PendingTool.ToolCall.Name},
-		Display:  rs.PendingTool.Display,
+		ToolCall:       ToolCall{Name: rs.PendingTool.ToolCall.Name},
+		Display:        rs.PendingTool.Display,
+		InputUpdatedBy: append([]string(nil), rs.PendingTool.InputUpdatedBy...),
 	}
 	if kept.Display == nil {
 		kept.ToolCall.Params = rs.PendingTool.ToolCall.Params
