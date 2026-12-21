@@ -863,7 +863,8 @@ func (rt *Runtime) prepareRun(ctx context.Context, req RunRequest) (preparedRunt
 	}
 	engineOpts = append(engineOpts, agent.WithCoderSessions(CoderSessionRunner(rt.coderSessions(), coderScope, req.CoderCanAsk, userQuestionsFromContext(ctx))))
 
-	if engineToolsConfig.SpawnEnabled || engineToolsConfig.ToolTriggers["spawn"] {
+	_, hasWorkThread := reg.Get("work_thread")
+	if engineToolsConfig.SpawnEnabled || engineToolsConfig.ToolTriggers["spawn"] || hasWorkThread {
 		if lister := ModelProfileLister(rt.commonDeps, mainRoute.Profile); lister != nil {
 			engineOpts = append(engineOpts, agent.WithModelProfiles(lister))
 		}
@@ -1193,11 +1194,12 @@ func (rt *Runtime) runSubtask(ctx context.Context, req agent.SubtaskRequest, rou
 			Registry:            req.Registry,
 			DisableRuntimeTools: true,
 			EngineToolsConfig: &agent.EngineToolsConfig{
-				SpawnEnabled:  agent.SubtaskCanSpawn(runCtx, req),
-				CoderEnabled:  false,
-				CoderEnv:      rt.EngineToolsConfig.CoderEnv,
-				WorkerNameSet: rt.EngineToolsConfig.WorkerNameSet,
-				WorkerRoles:   rt.EngineToolsConfig.WorkerRoles,
+				SpawnEnabled:        agent.SubtaskCanSpawn(runCtx, req),
+				CoderEnabled:        false,
+				CoderEnv:            rt.EngineToolsConfig.CoderEnv,
+				WorkerNameSet:       rt.EngineToolsConfig.WorkerNameSet,
+				WorkerRoles:         rt.EngineToolsConfig.WorkerRoles,
+				AgentMaxConcurrency: rt.EngineToolsConfig.AgentMaxConcurrency,
 			},
 			PromptAugment: rolePromptAugment(req.Role),
 			Meta:          meta,

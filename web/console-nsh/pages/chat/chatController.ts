@@ -99,6 +99,7 @@ import { arrangeTopicGroups, normalizeTopicLayout, orderGroupTopics } from "../.
 import {
   apiFetch,
   buildConsoleStreamURL,
+  noteUserActivity,
   createConsoleStreamTicket,
   currentLocale,
   endpointState,
@@ -569,7 +570,6 @@ export function createChatController() {
   // endpoint that reported it: a path shows `~` for it on that endpoint only.
   const workspaceHome = signal<{ endpointRef: string; dir: string } | null>(null);
   const workspaceSource = signal("none");
-  const workspaceRevision = signal(0);
   const workspaceLoading = signal(false);
   const workspaceSaving = signal(false);
   const workspaceOpening = signal(false);
@@ -1562,7 +1562,8 @@ export function createChatController() {
     save: (topicID, names, asked) => void saveTopicPlugins(topicID, names, asked),
     replyDone: (item) => String(item?.role || "").trim().toLowerCase() === "agent" && normalizeTaskStatus(item?.status) === "done",
     replyRunning: (item) => String(item?.role || "").trim().toLowerCase() === "agent" && !isTerminalStatus(normalizeTaskStatus(item?.status)),
-    show: () => showCanvasSidebar(),
+    shown: () => canvasSidebarOpen(),
+    show: (expand) => showCanvasSidebar(expand),
   });
   // Keeps the plugins loaded in a topic with the topic (PUT /topics/<id>/plugins), as its tags are
   // kept. The canvases show the new list at once and keep it while the page is open; a save that
@@ -1648,9 +1649,18 @@ export function createChatController() {
     }
   });
   const canvasToggleLabel = () => t(canvasSidebarOpen() ? "chat_canvas_close" : "chat_canvas_open", { name: canvas.title() });
-  function showCanvasSidebar() {
+  /**
+   * `expand`: the page asks to start expanded (`canvas.start_expanded`). Not followed in the phone
+   * layout, whose sheet is full width already, nor where the page is in a window of its own (the
+   * Linux desktop app): only its status card would grow, over the conversation.
+   */
+  function showCanvasSidebar(expand = false) {
     if (!untracked(canvasSidebarAvailable)) return;
     batch(() => {
+      if (expand && !untracked(mobileMode) && !untracked(canvasMaximized)) {
+        easeRightColumns();
+        canvasMaximized.set(true);
+      }
       if (!untracked(canvasSidebarWanted)) setRightPanel(RIGHT_PANEL_CANVAS);
       // Opened over Solo's dashboard, it takes its place, as the workspace panel does.
       if (untracked(soloThreadsAtRight) && untracked(soloDashboardWanted)) setSoloDashboardWanted(false);
@@ -1683,7 +1693,7 @@ export function createChatController() {
   /** The toolbar's canvas toggle. */
   function toggleCanvas() {
     if (untracked(canvasSidebarOpen)) shutCanvasSidebar();
-    else showCanvasSidebar();
+    else showCanvasSidebar(untracked(canvas.startExpanded));
   }
   const workspacePanelTabs = () => [
     { id: TOPIC_TAB_ID, label: t("chat_topic_kicker"), icon: "PhChats" as const },
@@ -2456,6 +2466,8 @@ export function createChatController() {
   });
 
   function pasteOnComposer(content: PastedContent, insertion?: PasteInsertion) {
+    // Files the platform left unread as too large are said; the rest of the paste goes on.
+    if (content.tooLarge) pushNotice({ type: "error", text: t("chat_composer_paste_native_too_large", { count: String(content.tooLarge) }) });
     return composerPaste(content, insertion);
   }
 
@@ -2595,7 +2607,7 @@ export function createChatController() {
    * own answer: its `home_dir` (the host's home, absent from runtimes that do not report it) is
    * kept for it. Without one (a payload made here) the home known for the endpoint stays.
    */
-  function applyWorkspacePayload(data: any, endpointRef = "", reattached = false) {
+  function applyWorkspacePayload(data: any, endpointRef = "") {
     const dir = String(data?.workspace_dir || "").trim();
     const raw = String(data?.source || "").trim().toLowerCase();
     const source = ["attachment", "default", "none", "todo"].includes(raw) ? raw : dir ? "attachment" : "none";
@@ -2606,9 +2618,6 @@ export function createChatController() {
         const known = untracked(workspaceHome);
         if (home) workspaceHome.set({ endpointRef: ref, dir: home });
         else if (known?.endpointRef === ref) workspaceHome.set(null);
-      }
-      if (reattached || dir !== untracked(workspaceDir) || source !== untracked(workspaceSource)) {
-        workspaceRevision.update((n) => n + 1);
       }
       workspaceDir.set(dir);
       workspaceSource.set(source);
@@ -2922,7 +2931,7 @@ export function createChatController() {
       const data = await runtimeApiFetchForEndpoint(endpointRef, "/workspace", { method: "PUT", body: { topic_id: topicID, workspace_dir: next } });
       if (endpointRef !== untracked(submitEndpointRef) || topicID !== untracked(workspaceTopicID)) return;
       rememberRecentWorkspaceDir(String(data?.workspace_dir || next || "").trim());
-      applyWorkspacePayload(data, endpointRef, true);
+      applyWorkspacePayload(data, endpointRef);
       workspaceBrowserOpen.set(false);
       if (untracked(workspaceSidebarOpen)) await loadWorkspaceTree("", { force: true });
     } catch (error) {
@@ -2945,7 +2954,7 @@ export function createChatController() {
       composerPaste.recheck();
       const data = await runtimeApiFetchForEndpoint(endpointRef, `/workspace?topic_id=${encodeURIComponent(topicID)}`, { method: "DELETE" });
       if (endpointRef !== untracked(submitEndpointRef) || topicID !== untracked(workspaceTopicID)) return;
-      applyWorkspacePayload(data, endpointRef, true);
+      applyWorkspacePayload(data, endpointRef);
     } catch (error) {
       pushNotice({ type: "error", text: errorMessage(error, t("msg_save_failed")) });
     } finally {
@@ -4705,6 +4714,7 @@ export function createChatController() {
     scrollHistoryToBottom({ smooth: true });
 
     try {
+      noteUserActivity();
       const submitted = await runtimeApiFetchForEndpoint(endpointRef, "/tasks", { method: "POST", body: requestBody });
       const taskID = String(submitted?.id || "").trim();
       const status = normalizeTaskStatus(submitted?.status);
@@ -5010,6 +5020,7 @@ export function createChatController() {
     historySends += 1;
     let submitted: any;
     try {
+      noteUserActivity();
       const body: Record<string, any> = { task: text, topic_id: edit.topicID, trigger: { ...CONSOLE_CHAT_TRIGGER, event: "chat_edit" } };
       if (llmProfile) body.llm_profile = llmProfile;
       submitted = await runtimeApiFetchForEndpoint(endpointRef, `/tasks/${encodeURIComponent(edit.taskID)}/replace`, { method: "POST", body });
@@ -5590,7 +5601,6 @@ export function createChatController() {
     sending,
     err,
     workspaceDir,
-    workspaceRevision,
     workspaceSource,
     workspaceLoading,
     workspaceSaving,

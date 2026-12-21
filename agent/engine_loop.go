@@ -467,11 +467,14 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 				// approved: the user approved this call (a resumed approval); it runs with
 				// tools.WithUserApproval.
 				approved bool
+				// inputUpdatedBy lists the plugins whose PreToolUse hooks updated tc.Params, in order.
+				inputUpdatedBy []string
 			}
 
 			items := make([]toolExecItem, len(toolCalls))
 			approvalIndex := -1
 			var approvalResult guard.Result
+			var approvalInputUpdatedBy []string
 
 			for i := range toolCalls {
 				tc := toolCalls[i]
@@ -484,8 +487,48 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 					stepStart:   time.Now(),
 				}
 
+				approvalIdentity := ""
+				if i == 0 && st.pendingTool != nil {
+					approvalIdentity = st.pendingTool.ApprovalIdentity
+				}
+				wasApproved := approvalIdentity != "" && approvalIdentity == st.approvedActionIdentity
+
+				switch {
+				case e.config.ToolRepeatLimit > 0 && toolNameKey != "" && st.toolRunCounts[toolNameKey] >= e.config.ToolRepeatLimit:
+					items[i].observation = toolRepeatLimitObservation(tc.Name, e.config.ToolRepeatLimit)
+					items[i].err = fmt.Errorf("tool repeat limit reached")
+					items[i].skip = true
+				default:
+					if wasApproved {
+						items[i].inputUpdatedBy = append([]string(nil), st.pendingTool.InputUpdatedBy...)
+					} else {
+						tool, found := e.lookupTool(st, tc.Name)
+						if !found {
+							items[i].observation = e.unknownToolMessage(st, tc.Name)
+							items[i].err = fmt.Errorf("blocked by guard")
+							items[i].skip = true
+						} else {
+							preRes := e.runBeforeToolHooks(ctx, tc, tool)
+							if preRes.Refusal != "" {
+								items[i].observation = preRes.Refusal
+								items[i].err = tools.PreserveObservationError(errToolRefusedByHook)
+								items[i].skip = true
+							} else if preRes.Updated {
+								tc.Params = preRes.Params
+								items[i].tc = tc
+								toolCalls[i] = tc
+								items[i].inputUpdatedBy = append([]string(nil), preRes.UpdatedBy...)
+								items[i].terminates = isBashTerminationCall(tc)
+							}
+						}
+					}
+				}
+
 				debugMode := toolLog.Enabled(ctx, slog.LevelDebug)
 				fields := []any{"step", step, "tool", tc.Name, "args", toolArgsSummary(tc.Name, tc.Params, e.logOpts, debugMode)}
+				if len(items[i].inputUpdatedBy) > 0 {
+					fields = append(fields, "input_updated_by", items[i].inputUpdatedBy)
+				}
 				if len(toolCalls) > 1 {
 					fields = append(fields, "tool_index", i, "tool_count", len(toolCalls))
 				}
@@ -493,6 +536,9 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 				if e.logOpts.IncludeToolParams {
 					infoFields := []any{"step", step, "tool", tc.Name,
 						"params", paramsAsJSON(redactToolParamValues(tc.Name, tc.Params), e.logOpts.MaxJSONBytes, e.logOpts.MaxStringValueChars, e.logOpts.RedactKeys),
+					}
+					if len(items[i].inputUpdatedBy) > 0 {
+						infoFields = append(infoFields, "input_updated_by", items[i].inputUpdatedBy)
 					}
 					if len(toolCalls) > 1 {
 						infoFields = append(infoFields, "tool_index", i, "tool_count", len(toolCalls))
@@ -510,17 +556,7 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 					toolLog.Debug("tool_thought_len", "step", step, "tool", tc.Name, "thought_len", len(tc.Thought))
 				}
 
-				switch {
-				case e.config.ToolRepeatLimit > 0 && toolNameKey != "" && st.toolRunCounts[toolNameKey] >= e.config.ToolRepeatLimit:
-					items[i].observation = toolRepeatLimitObservation(tc.Name, e.config.ToolRepeatLimit)
-					items[i].err = fmt.Errorf("tool repeat limit reached")
-					items[i].skip = true
-				default:
-					approvalIdentity := ""
-					if i == 0 && st.pendingTool != nil {
-						approvalIdentity = st.pendingTool.ApprovalIdentity
-					}
-					wasApproved := approvalIdentity != "" && approvalIdentity == st.approvedActionIdentity
+				if !items[i].skip {
 					obs, denied, requiresApproval, preCheckErr := e.guardPreCheck(ctx, st, step, &tc, approvalIdentity)
 					if preCheckErr != nil {
 						return nil, st.agentCtx, preCheckErr
@@ -529,6 +565,7 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 					if requiresApproval != nil {
 						approvalIndex = i
 						approvalResult = *requiresApproval
+						approvalInputUpdatedBy = append([]string(nil), items[i].inputUpdatedBy...)
 					}
 					if denied {
 						items[i].observation = obs
@@ -585,13 +622,14 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 				}
 
 				st.agentCtx.RecordStep(Step{
-					StepNumber:  step,
-					Thought:     tc.Thought,
-					Action:      tc.Name,
-					ActionInput: tc.Params,
-					Observation: item.observation,
-					Error:       item.err,
-					Duration:    item.duration,
+					StepNumber:     step,
+					Thought:        tc.Thought,
+					Action:         tc.Name,
+					ActionInput:    cloneToolParams(tc.Params),
+					InputUpdatedBy: append([]string(nil), item.inputUpdatedBy...),
+					Observation:    item.observation,
+					Error:          item.err,
+					Duration:       item.duration,
 				})
 
 				if item.err == nil && tc.Name == "plan_create" && st.agentCtx.Plan == nil {
@@ -644,14 +682,15 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 					)
 				}
 				EmitEvent(completionCtx, nil, Event{
-					Kind:       EventKindToolDone,
-					Step:       step,
-					ActivityID: toolActivityID(step, &tc),
-					ToolName:   strings.TrimSpace(tc.Name),
-					Status:     toolEventStatus(item.err),
-					Text:       item.observation,
-					Error:      eventErrorString(item.err),
-					Args:       toolDisplayArgsSummary(strings.TrimSpace(tc.Name), tc.Params, e.logOpts),
+					Kind:           EventKindToolDone,
+					Step:           step,
+					ActivityID:     toolActivityID(step, &tc),
+					ToolName:       strings.TrimSpace(tc.Name),
+					Status:         toolEventStatus(item.err),
+					Text:           item.observation,
+					Error:          eventErrorString(item.err),
+					Args:           toolDisplayArgsSummary(strings.TrimSpace(tc.Name), tc.Params, e.logOpts),
+					InputUpdatedBy: append([]string(nil), item.inputUpdatedBy...),
 				})
 
 				if item.err == nil {
@@ -690,28 +729,47 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 				}))
 			}
 
+			workerLimit := taskAgentMaxConcurrency(ctx, e.engineToolsConfig.AgentMaxConcurrency)
+			allowConcurrentWorkers := SubtaskDepthFromContext(ctx) == 0 && workerLimit > 1
+			isWorker := make([]bool, len(items))
+			workerSessionKey := make([]string, len(items))
+
 			parallelBatch := approvalIndex == -1 && st.pendingTool == nil
 			runnableCount := 0
-			if parallelBatch {
-				for i := range items {
-					if items[i].skip {
-						continue
+			for i := range items {
+				if items[i].skip {
+					continue
+				}
+				tool, ok := e.registry.Get(items[i].tc.Name)
+				if ok {
+					if wt, isWT := tool.(agentWorkerTool); isWT && wt.agentWorkerTool() {
+						isWorker[i] = true
+						if skTool, hasSK := tool.(coderSessionKeyTool); hasSK {
+							workerSessionKey[i] = skTool.sessionKey(ctx, items[i].tc.Params)
+						}
 					}
-					if items[i].terminates {
-						parallelBatch = false
-						break
-					}
-					runnableCount++
-					tool, ok := e.registry.Get(items[i].tc.Name)
-					capability, safe := tool.(tools.ParallelSafe)
-					if !ok || !safe || !capability.ParallelSafe() {
-						parallelBatch = false
-						break
-					}
-					if stopper, ok := tool.(interface{ StopAfterSuccess() bool }); ok && stopper.StopAfterSuccess() {
-						parallelBatch = false
-						break
-					}
+				}
+				if !parallelBatch {
+					continue
+				}
+				if items[i].terminates {
+					parallelBatch = false
+					continue
+				}
+				runnableCount++
+				if !ok {
+					parallelBatch = false
+					continue
+				}
+				capability, safe := tool.(tools.ParallelSafe)
+				parallelOK := (safe && capability.ParallelSafe()) || (isWorker[i] && allowConcurrentWorkers)
+				if !parallelOK {
+					parallelBatch = false
+					continue
+				}
+				if stopper, ok := tool.(interface{ StopAfterSuccess() bool }); ok && stopper.StopAfterSuccess() {
+					parallelBatch = false
+					continue
 				}
 			}
 			parallelBatch = parallelBatch && runnableCount > 1
@@ -728,11 +786,20 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 					e.onToolCallStart(st.agentCtx, items[i].tc)
 				}
 				go func(item toolExecItem) {
+					defer func() {
+						if r := recover(); r != nil {
+							item.err = fmt.Errorf("tool %q panicked: %v", item.tc.Name, r)
+							item.observation = fmt.Sprintf("error: %s", item.err.Error())
+							item.executed = true
+							item.duration = time.Since(item.stepStart)
+							completed <- item
+						}
+					}()
 					itemCtx := workerCtx
 					if item.approved {
 						itemCtx = tools.WithUserApproval(itemCtx)
 					}
-					item.observation, item.err = e.executeTool(itemCtx, st, step, &item.tc)
+					item.observation, item.err = e.executeToolWithMeta(itemCtx, st, step, &item.tc, item.inputUpdatedBy)
 					item.executed = true
 					item.duration = time.Since(item.stepStart)
 					completed <- item
@@ -751,40 +818,124 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 
 			if parallelBatch {
 				pending := 0
+				runningWorkers := 0
+				busySessions := make(map[string]bool)
+				queuedWorkers := make([]int, 0, len(items))
+				dispatchWorkers := func() {
+					for execCtx.Err() == nil && runningWorkers < workerLimit {
+						chosen := -1
+						for qPos, idx := range queuedWorkers {
+							sk := workerSessionKey[idx]
+							if sk == "" || !busySessions[sk] {
+								chosen = qPos
+								break
+							}
+						}
+						if chosen < 0 {
+							break
+						}
+						idx := queuedWorkers[chosen]
+						queuedWorkers = append(queuedWorkers[:chosen], queuedWorkers[chosen+1:]...)
+						runningWorkers++
+						if sk := workerSessionKey[idx]; sk != "" {
+							busySessions[sk] = true
+						}
+						startItem(idx)
+						pending++
+					}
+				}
+				releaseWorker := func(idx int) {
+					if !isWorker[idx] {
+						return
+					}
+					runningWorkers--
+					if sk := workerSessionKey[idx]; sk != "" {
+						delete(busySessions, sk)
+					}
+				}
+				drainRunningWorkers := func() {
+					execCancel()
+					for runningWorkers > 0 {
+						item := <-completed
+						pending--
+						releaseWorker(item.index)
+					}
+				}
+
 				for i := range items {
 					if items[i].skip {
 						items[i].duration = time.Since(items[i].stepStart)
 						if err := completeItem(&items[i]); err != nil {
+							drainRunningWorkers()
 							return nil, st.agentCtx, err
 						}
 					} else if execCtx.Err() != nil {
 						if err := cancelItem(&items[i]); err != nil {
+							drainRunningWorkers()
 							return nil, st.agentCtx, err
 						}
+					} else if isWorker[i] {
+						queuedWorkers = append(queuedWorkers, i)
 					} else {
 						startItem(i)
 						pending++
 					}
 				}
+				dispatchWorkers()
+
 				for pending > 0 {
 					select {
 					case item := <-completed:
-						if err := acceptItem(item); err != nil {
+						pending--
+						releaseWorker(item.index)
+						if isWorker[item.index] && execCtx.Err() != nil && isWorkerCanceledResult(item.observation, item.err) {
+							if err := cancelItem(&items[item.index]); err != nil {
+								drainRunningWorkers()
+								return nil, st.agentCtx, err
+							}
+						} else if err := acceptItem(item); err != nil {
+							drainRunningWorkers()
 							return nil, st.agentCtx, err
 						}
-						pending--
+						if execCtx.Err() == nil {
+							dispatchWorkers()
+						}
 					case <-execCtx.Done():
-						// Keep all results already returned at the deadline.
+						execCancel()
+						// Keep all results already returned at the deadline (unless a worker
+						// already unwound due to cancellation).
 					drain:
 						for pending > 0 {
 							select {
 							case item := <-completed:
+								pending--
+								releaseWorker(item.index)
+								if isWorker[item.index] && isWorkerCanceledResult(item.observation, item.err) {
+									if err := cancelItem(&items[item.index]); err != nil {
+										drainRunningWorkers()
+										return nil, st.agentCtx, err
+									}
+									continue
+								}
 								if err := acceptItem(item); err != nil {
+									drainRunningWorkers()
 									return nil, st.agentCtx, err
 								}
-								pending--
 							default:
 								break drain
+							}
+						}
+						// Wait for every started spawn/coder worker to finish unwinding so no
+						// goroutine, sub-agent run, coder CLI process or slot outlives the task.
+						for runningWorkers > 0 {
+							item := <-completed
+							pending--
+							releaseWorker(item.index)
+							if !isWorker[item.index] && !items[item.index].processed {
+								if err := acceptItem(item); err != nil {
+									drainRunningWorkers()
+									return nil, st.agentCtx, err
+								}
 							}
 						}
 						for i := range items {
@@ -828,6 +979,22 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 							}
 							break
 						}
+						// Drain a running spawn/coder worker before returning so no goroutine,
+						// sub-agent run, coder CLI process or slot outlives the task.
+						if isWorker[i] {
+							execCancel()
+							item := <-completed
+							if !isWorkerCanceledResult(item.observation, item.err) {
+								if err := acceptItem(item); err != nil {
+									return nil, st.agentCtx, err
+								}
+							} else {
+								if err := cancelItem(&items[i]); err != nil {
+									return nil, st.agentCtx, err
+								}
+							}
+							break
+						}
 						select {
 						case item := <-completed:
 							if err := acceptItem(item); err != nil {
@@ -855,6 +1022,13 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 				observationForModel := item.observation
 				if item.err == nil && isUntrustedTool(tc.Name) {
 					observationForModel = wrapUntrustedToolObservation(tc.Name, item.observation)
+				}
+				if note := e.formatPluginInputUpdateNote(tc, item.inputUpdatedBy, item.executed); note != "" {
+					if strings.TrimSpace(observationForModel) == "" {
+						observationForModel = note
+					} else {
+						observationForModel = strings.TrimRight(observationForModel, "\n") + "\n\n" + note
+					}
 				}
 
 				if strings.TrimSpace(tc.ID) != "" {
@@ -888,6 +1062,7 @@ func (e *Engine) runLoop(ctx context.Context, st *engineLoopState) (final *Final
 						AssistantText:      result.Text,
 						AssistantTextAdded: assistantTextAdded,
 						ToolCall:           toolCalls[approvalIndex],
+						InputUpdatedBy:     approvalInputUpdatedBy,
 						RemainingToolCalls: append([]ToolCall{}, toolCalls[approvalIndex+1:]...),
 					},
 					approvalResult,
@@ -1074,6 +1249,7 @@ func (e *Engine) requestToolApproval(ctx context.Context, st *engineLoopState, s
 		WorkerSeed:              workerSeed,
 		WorkerNameSet:           workerNameSet,
 		WorkerRoleSet:           workerRolesFromContext(ctx).clone(),
+		AgentMaxConcurrency:     taskAgentMaxConcurrency(ctx, e.engineToolsConfig.AgentMaxConcurrency),
 		SessionID:               st.sessionID,
 		RunID:                   st.runID,
 		Model:                   st.model,
@@ -1136,15 +1312,23 @@ func (e *Engine) requestToolApproval(ctx context.Context, st *engineLoopState, s
 
 // executeTool runs the tool. Safe for concurrent use.
 func (e *Engine) executeTool(ctx context.Context, st *engineLoopState, step int, tc *ToolCall) (string, error) {
+	return e.executeToolWithMeta(ctx, st, step, tc, nil)
+}
+
+func (e *Engine) executeToolWithMeta(ctx context.Context, st *engineLoopState, step int, tc *ToolCall, inputUpdatedBy []string) (string, error) {
 	tool, found := e.lookupTool(st, tc.Name)
 	if !found {
 		return e.unknownToolMessage(st, tc.Name), fmt.Errorf("tool not found")
 	}
-	return e.executeFoundTool(ctx, st, step, tc, tool)
+	return e.executeFoundToolWithMeta(ctx, st, step, tc, tool, inputUpdatedBy)
 }
 
 // executeFoundTool runs a tool already found for the call, with the run's context values.
 func (e *Engine) executeFoundTool(ctx context.Context, st *engineLoopState, step int, tc *ToolCall, tool tools.Tool) (string, error) {
+	return e.executeFoundToolWithMeta(ctx, st, step, tc, tool, nil)
+}
+
+func (e *Engine) executeFoundToolWithMeta(ctx context.Context, st *engineLoopState, step int, tc *ToolCall, tool tools.Tool, inputUpdatedBy []string) (string, error) {
 	activityID := toolActivityID(step, tc)
 	toolCtx := withToolActivity(withWorkerScopeRoles(ctx, e.engineToolsConfig.WorkerNameSet, e.engineToolsConfig.workerRoles()), activityID, tc.ParentID)
 	if tc.Name == "spawn" || tc.Name == "coder" {
@@ -1163,6 +1347,7 @@ func (e *Engine) executeFoundTool(ctx context.Context, st *engineLoopState, step
 		ToolName:         strings.TrimSpace(tc.Name),
 		Status:           "running",
 		Args:             toolDisplayArgsSummary(strings.TrimSpace(tc.Name), tc.Params, e.logOpts),
+		InputUpdatedBy:   append([]string(nil), inputUpdatedBy...),
 	})
 	if e.subtaskRunner != nil {
 		toolCtx = WithSubtaskRunnerContext(toolCtx, e.subtaskRunner)
@@ -1185,16 +1370,13 @@ func (e *Engine) executeFoundTool(ctx context.Context, st *engineLoopState, step
 	if len(e.toolEnv) > 0 {
 		toolCtx = shellenv.WithExtraEnv(toolCtx, e.toolEnv)
 	}
-	for _, hooks := range e.toolHooks {
-		if hooks.Before == nil {
-			continue
-		}
-		if refusal := strings.TrimSpace(hooks.Before(toolCtx, *tc)); refusal != "" {
-			return refusal, tools.PreserveObservationError(errToolRefusedByHook)
-		}
+	// A subagent's tool calls also go through the hooks of the run that started it, ahead of any
+	// of its own, so a rule a hook sets holds for the work the run hands on.
+	if toolHooks := e.effectiveToolHooks(ctx); len(toolHooks) > 0 {
+		toolCtx = withInheritedToolHooks(toolCtx, toolHooks)
 	}
 
-	observation, toolErr := tool.Execute(toolCtx, tc.Params)
+	observation, toolErr := tool.Execute(toolCtx, cloneToolParams(tc.Params))
 	if toolErr != nil {
 		if strings.TrimSpace(observation) == "" {
 			observation = fmt.Sprintf("error: %s", toolErr.Error())
@@ -1202,15 +1384,10 @@ func (e *Engine) executeFoundTool(ctx context.Context, st *engineLoopState, step
 			observation = fmt.Sprintf("%s\n\nerror: %s", observation, toolErr.Error())
 		}
 	}
-	for _, hooks := range e.toolHooks {
-		if hooks.After == nil {
-			continue
-		}
-		if note := strings.TrimSpace(hooks.After(toolCtx, *tc, observation, toolErr)); note != "" {
-			observation = strings.TrimRight(observation, "\n") + "\n\n" + note
-			if toolErr != nil && !tools.ShouldPreserveObservationOnError(toolErr) {
-				toolErr = tools.PreserveObservationError(toolErr)
-			}
+	if note := strings.TrimSpace(e.runAfterToolHooks(toolCtx, *tc, tool, observation, toolErr)); note != "" {
+		observation = strings.TrimRight(observation, "\n") + "\n\n" + note
+		if toolErr != nil && !tools.ShouldPreserveObservationOnError(toolErr) {
+			toolErr = tools.PreserveObservationError(toolErr)
 		}
 	}
 	return observation, toolErr
@@ -1573,4 +1750,43 @@ func (e *Engine) runStopHooks(ctx context.Context, st *engineLoopState, fp *Fina
 		}
 	}
 	return strings.Join(reasons, "\n\n")
+}
+
+// agentWorkerTool marks spawn and coder tools so the engine's batch scheduler runs them
+// concurrently under the per-task worker limit without marking them tools.ParallelSafe
+// (which would alter codemode's parallel rules and nested depth-1 sub-agents).
+type agentWorkerTool interface {
+	agentWorkerTool() bool
+}
+
+// coderSessionKeyTool identifies the (coder backend, working directory) session a coder call
+// targets so calls sharing a session serialize in call order.
+type coderSessionKeyTool interface {
+	sessionKey(ctx context.Context, params map[string]any) string
+}
+
+// isWorkerCanceledResult reports whether a spawn/coder tool result failed due to context
+// cancellation or deadline expiry.
+func isWorkerCanceledResult(observation string, err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(observation)
+	if !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var res SubtaskResult
+	if json.Unmarshal([]byte(trimmed), &res) != nil {
+		return false
+	}
+	if strings.TrimSpace(res.Status) != SubtaskStatusFailed {
+		return false
+	}
+	lowerErr := strings.ToLower(strings.TrimSpace(res.Error))
+	return strings.Contains(lowerErr, "context canceled") ||
+		strings.Contains(lowerErr, "context deadline exceeded") ||
+		strings.Contains(lowerErr, "stopped by user")
 }

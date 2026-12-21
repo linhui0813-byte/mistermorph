@@ -15,6 +15,7 @@ function approvalDetailsByID(payload) {
       continue;
     }
     const params = raw?.tool_params;
+    const inputUpdatedBy = textList(raw?.input_updated_by ?? raw?.inputUpdatedBy);
     details.set(approvalRequestID, {
       approvalRequestID,
       status: String(raw?.status || "").trim().toLowerCase(),
@@ -23,6 +24,7 @@ function approvalDetailsByID(payload) {
         ? raw.reasons.map((reason) => String(reason || "").trim()).filter(Boolean)
         : [],
       toolParams: params && typeof params === "object" && !Array.isArray(params) ? params : null,
+      ...(inputUpdatedBy.length > 0 ? { inputUpdatedBy } : {}),
       skillPreview: isPlainObject(raw?.skill_preview) ? raw.skill_preview : null,
       pluginPreview: isPlainObject(raw?.plugin_preview) ? raw.plugin_preview : null,
     });
@@ -257,6 +259,11 @@ function pluginInstallApproval(approval) {
     ),
     // The page the plugin brings to the Console, by its path in the plugin.
     canvas: isPlainObject(preview.canvas) ? String(preview.canvas.entry || "").trim() : "",
+    // Where its page may load audio and video from: an origin, or a setting whose address it is.
+    canvasMedia: (isPlainObject(preview.canvas) && Array.isArray(preview.canvas.media) ? preview.canvas.media : [])
+      .filter(isPlainObject)
+      .map((media) => ({ origin: String(media.origin || "").trim(), config: String(media.config || "").trim() }))
+      .filter((media) => media.origin || media.config),
     configFields: (Array.isArray(preview.config) ? preview.config : []).filter(isPlainObject).map((field) => ({
       key: String(field.key || "").trim(),
       type: String(field.type || "").trim(),

@@ -6,7 +6,7 @@
 // ./corners.ts (controls 8, cards and popovers 12, dialogs 18, switch tracks 6); circles stay round.
 import type { AnimatedValue, Bounds, InputRef, JSX, KeyBindingOptions, Motion, MouseEvent, ScrollRef, ViewRef, ViewStyle } from "nsh";
 import type { ButtonProps as BaseButtonProps, TextViewClasses, TextViewStyles } from "nsh/base";
-import { Canvas, cleanup, computed, context, createAnimatedValue, createMotion, Easing, effect, Image, keymap, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from "nsh";
+import { Canvas, cleanup, computed, context, createAnimatedValue, createMotion, Easing, effect, Image, keymap, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from "nsh";
 import {
   Button as BaseButton,
   Dialog,
@@ -41,6 +41,7 @@ import { FadeText } from "./motion/FadeText";
 import { textEnlarged } from "../lib/stores/index.js";
 import { touchSlop } from "../lib/touchTarget";
 import { headMetaClass, headRowClass, headRowHeight } from "./shared/headRow";
+import { sidePaneOver } from "./shared/sidePaneOver";
 import { markdownClasses } from "./shared/markdownSizes";
 import { BarRoom, glassBarClass, glassBarStyle, underBar } from "./frame/glassBar";
 import { IslandGround, PageBarRoom, PhoneBar, underPageBar } from "./frame/phoneBar";
@@ -826,6 +827,8 @@ export interface TextFieldProps {
   hint?: string;
   /** An error below it, in place of the hint. */
   error?: string;
+  /** Marks the box as wrong, as `error` does, without a line below it: the caller says what is wrong itself. */
+  invalid?: boolean;
   masked?: boolean;
   multiline?: boolean;
   /** Visible lines of a multiline field. */
@@ -918,6 +921,8 @@ export function TextField(props: TextFieldProps) {
   const lines = () => Math.max(1, props.rows ?? (props.multiline ? 3 : 1));
   const size = () => FIELD_SIZES[props.size ?? "md"];
   const reveal = revealWhileKeyboardMoves();
+  // Drawn as wrong: by its own error line, or by the caller's word (`invalid`).
+  const marked = () => Boolean(props.error || props.invalid);
   return (
     <View class={`gap-1 ${props.class ?? ""}`} ref={reveal.ref}>
       <If when={props.label}>
@@ -926,8 +931,10 @@ export function TextField(props: TextFieldProps) {
       <View
         class={`flex-row gap-2 ${CONTROL_CORNERS} border bg-field ${props.multiline ? "items-start" : `items-center ${size().box}`} ${
           props.leadingIcon ? "pl-2.5" : ""
-        } ${props.error ? "border-danger" : "border-input"} ${props.disabled ? "bg-transparent opacity-50" : ""}`}
-        focusWithinStyle={props.error ? undefined : FIELD_FOCUS}
+        } ${marked() ? "border-danger" : "border-input"} ${props.disabled ? "bg-transparent opacity-50" : ""}`}
+        focusWithinStyle={marked() ? undefined : FIELD_FOCUS}
+        // For tests, which cannot read a border's colour: the box, named by whether it is marked.
+        testID={props.testID ? `${props.testID}-fieldbox${marked() ? "-invalid" : ""}` : undefined}
         style={{ transitionProperty: "colors, box-shadow", transitionDuration: 200, transitionTimingFunction: "ease-in-out" }}
         onLayout={props.onBoxLayout}
       >
@@ -3472,6 +3479,14 @@ export function SidePane(props: {
       <OverlayLayerProvider layerId={overlayId}>
         {props.children}
         <SidePaneResizer />
+        {/* What the page shows above the pane and its scrim (shared/sidePaneOver.ts). */}
+        <If when={sidePaneOver()}>
+          {(over) => (
+            <Overlay class="inset-0" style={{ pointerEvents: "box-none" }}>
+              {untracked(() => over()())}
+            </Overlay>
+          )}
+        </If>
       </OverlayLayerProvider>
     </Sheet>
   );
@@ -3482,13 +3497,16 @@ export function SidePane(props: {
 function FabMark(props: { corner: FabMarkCorner; probe: { ref?: (node: ViewRef) => void; onLayout?: () => void } }) {
   const outside = -FAB_MARK.gap;
   const place = props.corner === "start" ? { left: outside, top: outside } : { right: outside, bottom: outside };
+  // Read once: a probe's ref and its layout listener share one state, and a Canvas reads a spread
+  // prop once for each (nsh 0.10), which made two probes of `props.probe`.
+  const probe = untracked(() => props.probe);
   return (
     <Canvas
       accessibilityElementsHidden
       class="absolute"
       style={{ ...place, width: FAB_MARK_SIZE, height: FAB_MARK_SIZE, pointerEvents: "none" }}
       draw={(cx) => drawFabMark(cx, props.corner, String(token("muted-foreground")))}
-      {...props.probe}
+      {...probe}
     />
   );
 }

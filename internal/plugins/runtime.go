@@ -1,10 +1,13 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -166,6 +169,19 @@ func (rt *Runtime) BeginWithSource(log *slog.Logger, key, projectDir, runSource 
 			RunSource:  normalizeRunSource(runSource),
 		},
 	}
+}
+
+// Enabled are the installed plugins that are switched on, as they read now. The plugins are the
+// runtime's own: read them, do not change them.
+func (rt *Runtime) Enabled(log *slog.Logger) []*Plugin {
+	if rt == nil {
+		return nil
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	plugins, _ := rt.current(log)
+	return plugins
 }
 
 // Skills are the plugins' skills, for the prompt's skill list.
@@ -338,12 +354,78 @@ var claudeToolNames = map[string]string{
 	"spawn":      "Task",
 }
 
-func toolPayload(name, id string, params map[string]any) (map[string]any, []string) {
-	claude := claudeToolNames[name]
-	if claude == "" {
-		claude = name
+// Subagent names the subagent a tool call is made by, for the tool hooks: a run's hooks also run
+// around the calls of the subagents it starts.
+type Subagent struct {
+	// ID tells the subagent's run from every other (agent_id in the hook's input).
+	ID string
+	// Type is the role the subagent took, "" without one (agent_type).
+	Type string
+}
+
+type subagentKey struct{}
+
+// WithSubagent marks ctx as a subagent's: the tool hooks run under it say so in their input.
+func WithSubagent(ctx context.Context, sub Subagent) context.Context {
+	return context.WithValue(ctx, subagentKey{}, sub)
+}
+
+// addSubagent says in a tool hook's input which subagent makes the call, when one does.
+func addSubagent(ctx context.Context, input map[string]any) {
+	if sub, ok := ctx.Value(subagentKey{}).(Subagent); ok {
+		input["agent_id"] = sub.ID
+		if sub.Type != "" {
+			input["agent_type"] = sub.Type
+		}
 	}
-	input := make(map[string]any, len(params)+1)
+}
+
+// ToolInputMapper projects canonical tool parameters to hook-facing aliases and canonicalizes
+// PreToolUse updatedInput objects back to the tool's own parameter names.
+type ToolInputMapper struct {
+	ToHookInput  func(canonical map[string]any) map[string]any
+	Canonicalize func(updated map[string]any) (map[string]any, error)
+}
+
+// PreToolResult is the outcome of running all plugins' PreToolUse hooks for one tool call.
+type PreToolResult struct {
+	Refusal   string
+	Updated   bool
+	Params    map[string]any
+	UpdatedBy []string
+}
+
+func clonePluginMap(in map[string]any) map[string]any {
+	if in == nil {
+		return map[string]any{}
+	}
+	if len(in) == 0 {
+		return map[string]any{}
+	}
+	if raw, err := json.Marshal(in); err == nil {
+		var out map[string]any
+		if json.Unmarshal(raw, &out) == nil && out != nil {
+			return out
+		}
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func pluginValuesEqual(a, b any) bool {
+	ra, errA := json.Marshal(a)
+	rb, errB := json.Marshal(b)
+	if errA == nil && errB == nil {
+		return bytes.Equal(ra, rb)
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func defaultToHookInput(name string, params map[string]any) map[string]any {
+	input := make(map[string]any, len(params)+2)
 	for k, v := range params {
 		input[k] = v
 	}
@@ -351,29 +433,132 @@ func toolPayload(name, id string, params map[string]any) (map[string]any, []stri
 	if path, ok := input["path"].(string); ok && input["file_path"] == nil {
 		input["file_path"] = path
 	}
+	// Plugins look for a shell tool's command under command.
+	if name == "bash" || name == "powershell" {
+		if _, exists := input["command"]; !exists {
+			if cmd, ok := input["cmd"].(string); ok {
+				input["command"] = cmd
+			}
+		}
+	}
+	return input
+}
+
+func defaultCanonicalize(name string, updated map[string]any) (map[string]any, error) {
+	if updated == nil {
+		return nil, fmt.Errorf("updatedInput must be a JSON object")
+	}
+	out := clonePluginMap(updated)
+	applyPair := func(alias, canonical string) error {
+		aliasVal, hasAlias := out[alias]
+		if !hasAlias {
+			return nil
+		}
+		if canonicalVal, hasCanonical := out[canonical]; hasCanonical {
+			if !pluginValuesEqual(canonicalVal, aliasVal) {
+				return fmt.Errorf("conflicting alias parameters %q and %q", alias, canonical)
+			}
+			delete(out, alias)
+			return nil
+		}
+		out[canonical] = aliasVal
+		delete(out, alias)
+		return nil
+	}
+	switch name {
+	case "read_file", "write_file":
+		if err := applyPair("file_path", "path"); err != nil {
+			return nil, err
+		}
+	case "bash", "powershell":
+		if err := applyPair("command", "cmd"); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func toolNames(name string) (string, []string) {
+	claude := claudeToolNames[name]
+	if claude == "" {
+		claude = name
+	}
+	return claude, []string{claude, name}
+}
+
+func toolPayload(name, id string, params map[string]any, mappers ...func(map[string]any) map[string]any) (map[string]any, []string) {
+	claude, match := toolNames(name)
+	var input map[string]any
+	if len(mappers) > 0 && mappers[0] != nil {
+		input = mappers[0](params)
+	} else {
+		input = defaultToHookInput(name, params)
+	}
 	payload := map[string]any{"tool_name": claude, "tool_input": input}
 	if id != "" {
 		payload["tool_use_id"] = id
 	}
-	return payload, []string{claude, name}
+	return payload, match
 }
 
-// BeforeTool runs the PreToolUse hooks. A non-empty result refuses the call: it is what the model
-// is told instead of the tool's output.
+// BeforeTool runs the PreToolUse hooks and returns any refusal text. Under a context WithSubagent
+// marked, the call is a subagent's.
 func (r *Run) BeforeTool(ctx context.Context, name, id string, params map[string]any) string {
-	payload, match := toolPayload(name, id, params)
+	return r.BeforeToolInput(ctx, name, id, params, ToolInputMapper{}).Refusal
+}
+
+// BeforeToolInput runs the PreToolUse hooks sequentially across plugins and handlers. Each hook
+// receives the current canonical input projected through mapper.ToHookInput. Any block wins; an
+// invalid updatedInput or alias conflict stops and refuses the call naming the responsible plugin.
+func (r *Run) BeforeToolInput(ctx context.Context, name, id string, params map[string]any, mapper ToolInputMapper) PreToolResult {
+	claude, match := toolNames(name)
+	toHookInput := mapper.ToHookInput
+	if toHookInput == nil {
+		toHookInput = func(p map[string]any) map[string]any { return defaultToHookInput(name, p) }
+	}
+	canonicalize := mapper.Canonicalize
+	if canonicalize == nil {
+		canonicalize = func(p map[string]any) (map[string]any, error) { return defaultCanonicalize(name, p) }
+	}
+
+	current := clonePluginMap(params)
+	updated := false
+	var updatedBy []string
+
 	for _, p := range r.plugins {
-		if out := p.run(ctx, r.log, EventPreToolUse, r.session, match, payload); out.Block {
-			return fmt.Sprintf("The plugin %s refused this %s call: %s", p.Name, name, out.Reason)
+		next, pluginUpdated, refusal := p.runPreTool(ctx, r.log, r.session, name, claude, id, match, current, toHookInput, canonicalize)
+		if refusal != "" {
+			return PreToolResult{Refusal: refusal}
+		}
+		if pluginUpdated {
+			current = next
+			updated = true
+			if len(updatedBy) == 0 || updatedBy[len(updatedBy)-1] != p.Name {
+				updatedBy = append(updatedBy, p.Name)
+			}
 		}
 	}
-	return ""
+	if !updated {
+		return PreToolResult{}
+	}
+	return PreToolResult{
+		Updated:   true,
+		Params:    current,
+		UpdatedBy: updatedBy,
+	}
 }
 
 // AfterTool runs the PostToolUse hooks (PostToolUseFailure for a failed call) and returns what
 // they add to the tool's output for the model; "" for nothing.
 func (r *Run) AfterTool(ctx context.Context, name, id string, params map[string]any, observation string, toolErr error) string {
-	payload, match := toolPayload(name, id, params)
+	return r.AfterToolInput(ctx, name, id, params, ToolInputMapper{}, observation, toolErr)
+}
+
+// AfterToolInput runs the PostToolUse / PostToolUseFailure hooks with the final canonical tool
+// parameters projected through mapper.ToHookInput.
+func (r *Run) AfterToolInput(ctx context.Context, name, id string, params map[string]any, mapper ToolInputMapper, observation string, toolErr error) string {
+	payload, match := toolPayload(name, id, params, mapper.ToHookInput)
+	addSubagent(ctx, payload)
 	event := EventPostToolUse
 	if toolErr != nil {
 		event = EventPostToolUseFailure

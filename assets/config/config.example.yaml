@@ -443,12 +443,22 @@ tools:
   agent_name_set: "scientists"
   # The role set new spawn subagents and coder workers take roles from, in place of
   # agent_name_set (which keeps its value): the id of a role set from the Console's Persona page
-  # ("engineering", "research", "writing", or one of the owner's own). While it is set, spawn and
+  # ("engineering", "research", "writing", one of the owner's own, or "plugin:<name>" for the
+  # agent files of an installed plugin). While it is set, spawn and
   # coder need a `role`: the worker goes by the role's name and reads the role's prompt, and a
-  # subagent runs on the role's model profile unless the call names one. Empty means the name
+  # subagent runs on the role's model profile unless the call names one. A role that lists tools
+  # limits its subagent to them, and is not given to a coder. Empty means the name
   # set. An id that names no set, or a set without roles, reads as empty. May be the same set as
   # avatars.role_set. See docs/agents.md (Roles).
   agent_role_set: ""
+  # Maximum spawn sub-agents and coder workers running at the same time in one top-level task,
+  # shared across both tools (in any mix). Additional calls in one turn wait and start in call
+  # order as running workers finish. A missing value or a value below 1 means 4; 1 runs workers
+  # one at a time. Only the top-level task fans out: a sub-agent's own spawn calls stay one at a
+  # time. A task snapshots this limit when it starts, so changes apply to later tasks. Per-task,
+  # not process-wide: independent Console topics and channel conversations each have their own
+  # limit, bounded by console.max_concurrency / <channel>.max_concurrency.
+  agent_max_concurrency: 4
   contacts_send:
     # Enable contacts_send tool. Awareness runs (heartbeat, cron) see it; ordinary runs
     # (Console, Telegram, Slack, ...) find it with tool_search when tools.tool_search is on.
@@ -780,7 +790,9 @@ console:
   password: "" # or set via MISTER_MORPH_CONSOLE_PASSWORD
   # Bcrypt hash string, e.g. "$2a$..."
   password_hash: "" # or set via MISTER_MORPH_CONSOLE_PASSWORD_HASH
-  # Session TTL for console bearer token (7 days).
+  # Inactivity window for console bearer token sessions (default 168h / 7 days).
+  # Renewed during active use via POST /api/auth/renew; passive polling and open sockets alone
+  # do not extend the session.
   session_ttl: "168h"
   # How the Console's user is addressed: the first question of Setup. One line of 1 to 80
   # characters; white space around it is dropped. It names the user on new Console tasks (their

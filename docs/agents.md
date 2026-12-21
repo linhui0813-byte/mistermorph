@@ -92,7 +92,16 @@ A sub-agent runs on one of two engines. The engine decides who does the work, no
 | Model | The parent's, or a `model_profile` | The CLI's own, on the CLI's account |
 | Sub-agents of its own | Yes, within the depth limit | Whatever the CLI does inside itself |
 
-A **coder session** is topic-level state, like the attached workspace. In a Console conversation the CLI's session is kept, and the next task in that topic picks it up (`--resume`), so the CLI remembers the earlier coding work ([Tools](tools.md)). Each coder run is still an ordinary sub-agent: instructions down, one result up. Outside the Console a session lasts for one run.
+A **coder session** is topic-level state, like the attached workspace, kept per coder and working directory. In a Console conversation each CLI's session per working directory is kept, and the next task in that topic and directory picks it up (`--resume`), so the CLI remembers the earlier coding work ([Tools](tools.md)). Each coder run is still an ordinary sub-agent: instructions down, one result up. Outside the Console a session lasts for one run.
+
+### Concurrency
+
+When a top-level task (depth 0) issues several `spawn` and/or `coder` calls in one turn, they run concurrently up to `tools.agent_max_concurrency` (default `4`), shared across both tools in any mix. Extra calls in the batch wait and start in call order as running workers end; results are always returned to the model in call order on their original tool call IDs, and one worker's failure does not stop the others. Stopping or cancelling the task cancels every running worker, never starts waiting ones, drains all running workers so nothing outlives the task, and gives each unfinished call a cancelled result.
+
+- Missing or `< 1` values of `tools.agent_max_concurrency` fall back to `4`; `1` runs workers one at a time. A task snapshots the limit when it starts.
+- Only the top-level task fans out: a depth 1 sub-agent's own `spawn` calls stay one at a time, and the nesting depth limit (`2`) is unchanged.
+- Same-session `coder` calls (same coder and working directory) in one batch run one after the other in call order, while calls for different coders or different working directories run concurrently.
+- The limit is per top-level task, not process-wide: independent Console topics and channel conversations each have their own worker limit, bounded overall by `console.max_concurrency` or `<channel>.max_concurrency`.
 
 The person can talk to a running `spawn` sub-agent directly ([Messages to running subagents](console.md#messages-to-running-subagents)). The sub-agent reads that as a message from the person, not from its parent.
 
@@ -134,8 +143,13 @@ A role is not a kind of agent. It is an attribute a helper of any kind can carry
 | `use_when` | The agent | One line on what work suits this role. The agent chooses by it |
 | `prompt` | The helper | Instructions added to the helper's own, for as long as it works |
 | `model_profile` | The runtime | Optional. One of `llm.profiles` that can do text |
+| `tools` | The runtime | Optional. The only tools a helper with the role may use, by name (`read_file`, `bash`, ...). Empty limits nothing |
 
-A role carries no tool list and no choice of coder. Those stay with the call that starts the helper.
+A role carries no choice of coder, and adds no tool: the call that starts the helper lists its tools, and a role's `tools` can only take from that list.
+
+- A `spawn` call that asks for a tool outside the role's `tools` is refused and told the list (`spawn` itself is a tool like any other here). The agent sees each role's list beside its "use when" line.
+- A role with `tools` cannot be given to a `coder`: a coding CLI's tools are its own and cannot be limited, so such roles are not offered to `coder`, and a call that names one fails. Start that helper with `spawn`.
+- An avatar (a topic's own agent, a Solo work thread included) is not limited by its role's `tools`: it has the tools its topic has.
 
 A name is only a name. "Orchestrator" is a role like any other if the owner adds it; the runtime gives no name a special meaning.
 
@@ -147,6 +161,7 @@ A **role set** is a named list of roles. It can hold roles for different sorts o
 
 - **Templates** ship with the runtime, embedded in the binary: Engineering Team (Lead, Architect, Builder, Runner, Ops, Reviewer), Research Team and Writing Team. They are in English, and name no model profile, because profiles are the owner's own.
 - **The owner's sets** are made from nothing, or by changing a template. A changed template is saved as the owner's own set under the same name and id; a later runtime's templates never overwrite it. A deleted template stays deleted.
+- **A plugin's set** is made of the agent files of an installed plugin, with the id `plugin:<plugin name>` ([Roles from agent files](plugins.md#roles-from-agent-files)). It is read from the plugin, listed after the others while the plugin is enabled, and cannot be edited or deleted here.
 
 The owner's sets are kept in the agent database (`agent.db`, tables `role_sets` and `roles`). They are listed and edited on the Console's Persona page, in the "Names and roles" panel ([Console](console.md)).
 
@@ -165,18 +180,19 @@ Once a kind is on a role set, whoever starts a helper of that kind must give it 
 
 | Helper | Assigned with | Where `prompt` goes | `model_profile` |
 | --- | --- | --- | --- |
-| A Solo work thread (avatar) | `work_thread`'s `role` | The thread topic's instructions, for every task in it | The thread's model, for every task in it that names no profile of its own |
+| A Solo work thread (avatar) | `work_thread`'s `role` | The thread topic's instructions, for every task in it | Used when neither the task nor the thread itself has a `model_profile` (precedence: task's own profile > thread's assigned `model_profile` > role's `model_profile` > default route) |
 | A `spawn` sub-agent | `spawn`'s `role` | The sub-agent's system prompt | The sub-agent's model, unless the call gives its own `model_profile` |
 | A `coder` sub-agent | `coder`'s `role` | Ahead of the task text; the CLI's system prompt is its own | Ignored: the CLI runs its own model |
 
 - `role` is on a tool only while that kind is on a role set, and is then required. A call with no role, or an `id` the set does not have, fails, and the error lists the roles.
 - The agent sees each role's `id`, `name` and `use_when`, never the `prompt`. That keeps the list short in its context.
-- A role whose `model_profile` the config no longer has, or one that cannot do text, runs on the model the helper would have had without it.
+- For a task in a Solo work thread, the first model profile that applies wins: the task's own profile (for example the composer's choice), the thread's assigned `model_profile` (set when `work_thread` started it), its role's `model_profile`, then the default route. When a thread is given both `role` and `model_profile`, the role still gives the thread its name and prompt while the assigned profile replaces only the role's `model_profile`.
+- A stored profile (whether a role's or a thread's assigned `model_profile`) that the config no longer has, or that can no longer do text, logs a warning and falls back to the next level in that order.
 - An avatar nobody chose a role for takes the set's first role: one a trigger starts (a schedule, a heartbeat, a webhook, a neighbor), and a topic a person opens. Its tasks read that role's prompt, and keep the model their trigger gives them: a role's model profile is for work threads and sub-agents.
-- More work for an existing thread (`work_thread` with `topic_id`) takes no role: the thread keeps who it is.
+- More work for an existing thread (`work_thread` with `topic_id`) takes no role and keeps its assigned `model_profile`: the thread keeps who it is and what model profile it runs on.
 - A task takes the sub-agents' role set as it is when the task starts, and keeps it to its end.
 
-A role's `prompt` is written by the owner, so the helper reads it as instructions ([Trust](#trust)). It adds to the helper's instructions and never to its tools.
+A role's `prompt` is written by the owner, or by the author of a plugin the owner installed and whose set the owner picked, so the helper reads it as instructions ([Trust](#trust)). It adds to the helper's instructions and never to its tools.
 
 ### What is recorded
 
@@ -184,7 +200,7 @@ A helper's record keeps its role where it keeps a name set and a name: the role 
 
 Editing or deleting a set changes nothing a past helper shows: the name is in the record. An avatar reads its role's prompt and model profile from the set as it is now, so an edit reaches the topics already on that role; when the set or the role is gone, the avatar keeps its name and nothing more.
 
-A task paused for approval keeps its role set, with each role's `prompt` and `model_profile`, in its resume state, so it resumes as it started.
+A task paused for approval keeps its role set, with each role's `prompt`, `model_profile` and `tools`, in its resume state, so it resumes as it started.
 
 ## Context
 
