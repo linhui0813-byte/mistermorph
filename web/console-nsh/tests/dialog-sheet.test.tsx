@@ -20,6 +20,8 @@ const GESTURE = { top: 24, right: 0, bottom: 16, left: 0 };
 
 async function openFixture(options: { platform?: Platform; width?: number; safeArea?: SafeArea | null; reducedMotion?: boolean } = {}) {
   const app = await open("./fixtures/dialog-sheet-app.tsx", {
+    // Sample the first visible frame before wall-clock delays can skip it.
+    clock: {},
     width: options.width ?? 390,
     height: HEIGHT,
     locale: "en-US",
