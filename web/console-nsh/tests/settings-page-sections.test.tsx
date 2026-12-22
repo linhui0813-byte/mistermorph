@@ -653,7 +653,8 @@ test("Models: a profile opens in its pane; deleting it asks first and saves", as
   await app.press("id:settings-profile-cheap");
   await app.waitFor("id:settings-profile-pane");
   expect(app.value("id:settings-profile-name")).toBe("cheap");
-  await app.press("id:settings-profile-delete");
+  await app.press("id:settings-profile-pane-menu");
+  await app.press("role:menuitem[Delete profile]");
   await app.waitFor("id:settings-delete-profile");
   await app.press("id:dialog-action-delete");
   await app.waitUntil(() => body !== null);
@@ -868,7 +869,8 @@ const AUDIT_EVENT = JSON.stringify({
     const pane = app.layout("id:audit-pane")!;
     expect(ledger.width).toBeGreaterThanOrEqual(AUDIT_LEDGER_USABLE);
     expect(ledger.x + ledger.width).toBeLessThanOrEqual(width);
-    expect(Math.abs(pane.x + pane.width - width)).toBeLessThan(1);
+    // The event's card sits 12pt in from the window's right edge (the Contacts panel's gap).
+    expect(Math.abs(pane.x + pane.width - (width - 12 - 1))).toBeLessThan(1);
     expect(app.count("id:audit-index")).toBe(0);
     // The event is a drawer over the page at any width: the ledger is as it was, under it.
     expect(Math.abs(ledger.width - before.width)).toBeLessThan(1);

@@ -250,13 +250,8 @@ function pluginInstallApproval(approval) {
     })),
     env: Object.entries(isPlainObject(preview.env) ? preview.env : {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
     skipped: textList(preview.skipped),
-    // Capabilities the plugin requests at its root (falling back to legacy canvas.capabilities).
-    capabilities: Array.from(
-      new Set([
-        ...textList(preview.capabilities),
-        ...(isPlainObject(preview.canvas) ? textList(preview.canvas.capabilities) : []),
-      ]),
-    ),
+    // Only an absent root field permits the legacy fallback.
+    capabilities: Array.from(new Set(textList("capabilities" in preview ? preview.capabilities : preview.canvas?.capabilities))),
     // The page the plugin brings to the Console, by its path in the plugin.
     canvas: isPlainObject(preview.canvas) ? String(preview.canvas.entry || "").trim() : "",
     // Where its page may load audio and video from: an origin, or a setting whose address it is.

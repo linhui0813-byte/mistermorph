@@ -5,9 +5,11 @@ import type { JSX } from "nsh";
 import { batch, cleanup, computed, effect, Image, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { endpointApiFetch } from "../../../lib/core/context.js";
+import { endpointRoutePath } from "../../../lib/core/endpoint-routes.js";
 import { buildConfigUpdate, createConfigDraft } from "../../../lib/core/config-fields.js";
 import { CHANNEL_TRIGGER_CONFIG_GROUPS } from "../../../lib/core/config-field-groups.js";
-import { Button, DropdownMenu, Kicker, MenuIconTrigger, SelectField, SidePane, TextField } from "../../../components/ui";
+import { navigate } from "../../../lib/router";
+import { Button, DropdownMenu, Icon, Kicker, MenuIconTrigger, SelectField, SidePane, SidePaneClose, TextField } from "../../../components/ui";
 import { SCROLLBAR } from "../../../components/motion";
 import {
   ConfigSettingsPanel,
@@ -17,9 +19,11 @@ import {
   type ConfigUpdate,
 } from "../../../components/settings/ConfigSettingsPanel";
 import { EnvManagedField } from "../../../components/settings/EnvManagedField";
+import { PluginConfigSection } from "../../../components/settings/PluginConfigSection";
 import { InSidePane } from "../../../components/settings/SettingFields";
 import { SecretInput } from "../../../components/settings/SecretInput";
 import { WeChatLoginPanel, XLoginPanel } from "../../../components/settings/ChannelLoginPanels";
+import { WorkspaceDirPickerDialog } from "../../../components/shared/WorkspaceDirPickerDialog";
 import { DirtyDot, PaneHead, SettingField, SettingsCard, SettingToggleRow } from "../../../components/settings-page/parts";
 import { copyText } from "../../../lib/platform";
 import { NARROW_PHONE } from "../../../lib/layout";
@@ -154,40 +158,71 @@ function phoneColumns() {
  * the square is 144pt; on phones it is its grid column's width, and the logo, the padding and the
  * corner dots shrink with it. A name too long for the square wraps, and is cut after two lines.
  */
-function ChannelTile(props: { s: SettingsStore; item: { id: string; titleKey: string; configured: boolean; running: boolean; dirty: boolean } }) {
+function ChannelTile(props: {
+  s: SettingsStore;
+  item: {
+    id: string;
+    titleKey: string;
+    title?: string;
+    iconDataUrl?: string;
+    isPlugin?: boolean;
+    configured: boolean;
+    running: boolean;
+    dirty: boolean;
+  };
+}) {
   const s = props.s;
   const hovered = signal(false);
   const active = () => s.openChannel() === props.item.id;
   const lit = () => props.item.configured || hovered();
   const phone = () => isMobile();
+  const label = () => props.item.title || t(props.item.titleKey);
+  const imageSrc = () => (props.item.iconDataUrl ? props.item.iconDataUrl : CHANNEL_LOGOS[props.item.id]);
   return (
     <View class={phone() ? "min-w-0" : ""} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
       <BaseButton
         onPress={() => s.openChannelPane(props.item.id)}
         selected={active()}
-        accessibilityLabel={t(props.item.titleKey)}
+        accessibilityLabel={label()}
         testID={`settings-channel-${props.item.id}`}
         class={`${phone() ? "w-full gap-1.5 p-2" : "size-36 gap-2.5 p-3"} items-center justify-center overflow-hidden ${CARD_CORNERS} border bg-card transition-colors duration-120 focus:outline-2 focus:outline-blue ${
           active() || hovered() ? "border-blue/45" : "border-line"
         }`}
         style={phone() ? { aspectRatio: 1 } : undefined}
       >
-        <Image
-          src={CHANNEL_LOGOS[props.item.id]}
-          accessibilityElementsHidden
-          testID={`settings-channel-${props.item.id}-logo`}
-          class={`overflow-hidden ${lit() ? "" : "grayscale"}`}
-          style={{
-            ...(phone() ? { width: "44%", maxWidth: 44, maxHeight: 44, aspectRatio: 1 } : { width: 44, height: 44 }),
-            opacity: props.item.configured ? 1 : hovered() ? 0.8 : 0.45,
-          }}
-        />
+        <If
+          when={Boolean(imageSrc())}
+          else={
+            <View
+              accessibilityElementsHidden
+              testID={`settings-channel-${props.item.id}-logo`}
+              class="items-center justify-center overflow-hidden"
+              style={{
+                ...(phone() ? { width: "44%", maxWidth: 44, maxHeight: 44, aspectRatio: 1 } : { width: 44, height: 44 }),
+                opacity: props.item.configured ? 1 : hovered() ? 0.8 : 0.45,
+              }}
+            >
+              <Icon name="PhPuzzlePiece" size={28} class={lit() ? "text-foreground" : "text-subtle"} />
+            </View>
+          }
+        >
+          <Image
+            src={imageSrc()}
+            accessibilityElementsHidden
+            testID={`settings-channel-${props.item.id}-logo`}
+            class={`overflow-hidden ${lit() ? "" : "grayscale"}`}
+            style={{
+              ...(phone() ? { width: "44%", maxWidth: 44, maxHeight: 44, aspectRatio: 1 } : { width: 44, height: 44 }),
+              opacity: props.item.configured ? 1 : hovered() ? 0.8 : 0.45,
+            }}
+          />
+        </If>
         <Text
           testID={`settings-channel-${props.item.id}-name`}
           class="max-w-full text-center text-xs text-(--text-xs) leading-(--leading-16-2) text-subtle"
           style={phone() ? { numberOfLines: 2 } : undefined}
         >
-          {t(props.item.titleKey)}
+          {label()}
         </Text>
         <If when={props.item.running}>
           <View
@@ -224,6 +259,15 @@ export function ChannelsSection(props: { s: SettingsStore }) {
           </View>
         )}
       </Each>
+      <View class="flex-row items-center pt-1">
+        <Button
+          variant="outlined"
+          size="xs"
+          label={t("settings_plugins_add")}
+          testID="settings-channels-add-plugin"
+          onPress={() => navigate(endpointRoutePath(s.settingsEndpointRef(), "/settings/plugins"))}
+        />
+      </View>
     </View>
   );
 }
@@ -361,7 +405,13 @@ function ChannelField(props: { s: SettingsStore; channel: string; field: Field }
 }
 
 type WeComCandidate = { id: string; bot: string; organization: string; user: string };
+type BoardAlert = { repo: string; label: string; revision: string; enabled: boolean; reason: string };
 type WeComStatus = {
+  delivery_check?: { state: string; revision: string };
+  factory_boards?: BoardAlert[];
+  task_alerts?: { enabled: boolean; revision: string; reason: string };
+  factory_alerts?: { enabled: boolean; revision: string; reason: string };
+
   connection: string;
   candidate?: WeComCandidate;
   persistent_console?: { enabled: boolean; revision: string; paused?: boolean };
@@ -642,15 +692,114 @@ function WeComPanel(props: { s: SettingsStore }) {
       </View>
     );
   }
+  // Keep the displayed choice tied to the endpoint and the exact pairing revision.
+  const statusEndpoint = signal("");
+  type Source = "factory" | "task";
+  const alertReason = (source: Source) => {
+    const view = status();
+    const a = source === "factory" ? view.factory_alerts : view.task_alerts;
+    if (statusFailed() || statusEndpoint() !== s.settingsEndpointRef()) return "unknown";
+    if (!view.bound) return "unpaired";
+    if (view.bound !== true || !a || typeof a.enabled !== "boolean" ||
+        typeof a.revision !== "string" || !a.revision.trim()) return "unknown";
+    if (["transport", "authorization", "disconnected", "source", "verification", "legacy"].includes(a.reason)) return a.reason;
+    if (source === "task" && a.enabled && a.reason === "full") return "full";
+    if (a.enabled && ["oversized", "awaiting", "uncertain", "rejected", "retrying", "accepted"].includes(a.reason)) return a.reason;
+    if (a.reason !== "ready") return "unknown";
+    if (view.connection !== "ready") return "disconnected";
+    return "ready";
+  };
+  const alertKey = (source: Source) => JSON.stringify([source, statusEndpoint(), status().bound,
+    source === "factory" ? status().factory_alerts : status().task_alerts, alertReason(source)]);
+  function PrivateAlerts(props: { identity: string; source: Source }) {
+    const identity = untracked(() => props.identity);
+    const source = untracked(() => props.source);
+    const view = untracked(status);
+    const a = source === "factory" ? view.factory_alerts : view.task_alerts;
+    const reason = untracked(() => alertReason(source));
+    const enabled = a?.enabled === true;
+    const canChange = () => !busy() && identity === alertKey(source) && status().bound === true &&
+      statusEndpoint() === s.settingsEndpointRef() && typeof a?.revision === "string" && !!a.revision.trim() &&
+      (enabled || reason === "ready");
+    return (
+      <View class="gap-2">
+        <SettingToggleRow testID={"settings-wecom-" + source + "-alerts"} title={t("settings_wecom_" + source + "_alerts")}
+          note={t("settings_wecom_" + source + "_scope")} checked={enabled} disabled={!canChange()}
+          onChange={(checked) => {
+            if (a && canChange() && checked !== enabled) {
+              void control((checked ? "enable_" : "disable_") + source + "_alerts", { [source + "_revision"]: a.revision });
+            }
+          }} />
+        <Text testID={"settings-wecom-" + source + "-status"}>{t("settings_wecom_factory_" + reason)}</Text>
+        <If when={enabled && ["uncertain", "rejected", "source", "oversized", "full"].includes(reason)}>
+          <Text testID={"settings-wecom-" + source + "-recovery"}>{t("settings_wecom_" + source + "_recovery")}</Text>
+        </If>
+      </View>
+    );
+  }
+  const deliveryKey = () => JSON.stringify([statusEndpoint(), status().bound, status().delivery_check]);
+  const currentEndpoint = () => !statusFailed() && statusEndpoint() === s.settingsEndpointRef() && status().bound === true;
+  function DeliveryCheck(props: { identity: string }) {
+    const identity = untracked(() => props.identity);
+    const check = untracked(status).delivery_check!;
+    const receipt = signal("");
+    const valid = () => currentEndpoint() && !busy() && grantsKnown() && status().connection === "ready" &&
+      identity === deliveryKey() && typeof check.revision === "string" && !!check.revision.trim();
+    const state = ["transport", "authorization", "disconnected", "test", "awaiting", "uncertain", "confirm", "verified", "rejected"].includes(check.state) ? check.state : "unknown";
+    return (
+      <View class="gap-2">
+        <Text testID="settings-wecom-check-status">{t("settings_wecom_factory_" + (currentEndpoint() ? state : "unknown"))}</Text>
+        <If when={state === "test"}>
+          <Button variant="outlined" testID="settings-wecom-check-send" label={t("settings_wecom_check_send")} wrap
+            disabled={!valid()} onPress={() => { if (valid()) void control("check_private_delivery", { factory_revision: check.revision }); }} />
+        </If>
+        <If when={state === "confirm"}>
+          <TextField value={receipt()} onChange={(v) => receipt.set(v)} accessibilityLabel={t("settings_wecom_factory_confirm")}
+            testID="settings-wecom-check-code" />
+          <Button variant="outlined" testID="settings-wecom-check-confirm" label={t("settings_wecom_check_confirm")} wrap
+            disabled={!valid() || !/^[0-9]{6}$/.test(receipt())} onPress={() => {
+              if (valid() && /^[0-9]{6}$/.test(receipt())) void control("confirm_private_delivery", { factory_revision: check.revision, check_code: receipt() });
+            }} />
+        </If>
+      </View>
+    );
+  }
+  const boards = () => Array.isArray(status().factory_boards) ? status().factory_boards!.filter(b =>
+    b && typeof b.repo === "string" && /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9.-]{0,99}$/.test(b.repo) && typeof b.label === "string") : [];
+  const boardKey = (board: BoardAlert) => JSON.stringify([deliveryKey(), board]);
+  function BoardAlerts(props: { board: BoardAlert }) {
+    const board = untracked(() => props.board);
+    const identity = untracked(() => boardKey(board));
+    const enabled = board.enabled === true;
+    const reason = ["transport", "authorization", "disconnected", "source", "verification", "legacy", "ready", "awaiting", "accepted", "uncertain", "rejected", "full", "retrying", "oversized"].includes(board.reason) ? board.reason : "unknown";
+    const valid = () => currentEndpoint() && typeof board.revision === "string" && !!board.revision.trim() &&
+      typeof board.enabled === "boolean" && boards().filter(b => b.repo === board.repo).length === 1 &&
+      boards().some(b => boardKey(b) === identity);
+    const canChange = () => !busy() && valid() && (enabled || (grantsKnown() && status().connection === "ready" &&
+      status().delivery_check?.state === "verified" && (reason === "ready" || reason === "source")));
+    return (
+      <View class="gap-2">
+        <SettingToggleRow testID={"settings-wecom-board-" + board.repo.split("/")[1]} title={t("settings_wecom_factory_alerts") + " · " + board.label}
+          note={board.repo + " · " + t("settings_wecom_board_scope")} checked={enabled} disabled={!canChange()}
+          onChange={(checked) => {
+            if (canChange() && checked !== enabled) void control(checked ? "enable_board_alerts" : "disable_board_alerts", { board_repo: board.repo, factory_revision: board.revision });
+          }} />
+        <Text>{t("settings_wecom_factory_" + (valid() ? reason : "unknown"))}</Text>
+        <If when={enabled && ["uncertain", "rejected", "full", "source"].includes(reason)}><Text testID={"settings-wecom-board-recovery-" + board.repo.split("/")[1]}>{t("settings_wecom_factory_recovery")}</Text></If>
+      </View>
+    );
+  }
   let refreshVersion = 0;
 
   async function refresh() {
     const version = ++refreshVersion;
     try {
-      const result = await endpointApiFetch(s.settingsEndpointRef(), "/settings/wecom");
+      const endpoint = s.settingsEndpointRef();
+      const result = await endpointApiFetch(endpoint, "/settings/wecom");
       if (version !== refreshVersion) return;
       const view = result as WeComStatus;
       if (!view || typeof view.connection !== "string") throw new Error("missing WeCom status");
+      statusEndpoint.set(endpoint);
       status.set(view);
       statusFailed.set(false);
       if (view.connection !== "unpaired" || !grantsKnown()) {
@@ -669,7 +818,7 @@ function WeComPanel(props: { s: SettingsStore }) {
 
   async function control(action: string, fields: Record<string, unknown> = {}) {
     if (busy()) return;
-    if ((statusFailed() || !grantsKnown()) && ["pair", "confirm", "approve", "enable_persistent_console"].includes(action)) return;
+    if ((statusFailed() || !grantsKnown()) && ["pair", "confirm", "approve", "enable_persistent_console", "enable_task_alerts", "enable_factory_alerts", "check_private_delivery", "confirm_private_delivery", "enable_board_alerts"].includes(action)) return;
     busy.set(true);
     code.set("");
     copied.set(false);
@@ -685,6 +834,7 @@ function WeComPanel(props: { s: SettingsStore }) {
     } catch (err) {
       console.warn("WeCom control failed:", action, (err as Error)?.message || err);
       errorText.set((err as Error)?.message || t("settings_wecom_control_error"));
+      if (action.endsWith("_alerts") || action.endsWith("_delivery")) await refresh();
     } finally {
       busy.set(false);
     }
@@ -837,6 +987,20 @@ function WeComPanel(props: { s: SettingsStore }) {
       <Each of={memoryKey() ? [memoryKey()] : []} key={(identity) => identity}>
         {(identity) => <MemoryForm identity={identity()} />}
       </Each>
+      <Each of={status().delivery_check ? [deliveryKey()] : []} key={(identity) => identity}>
+        {(identity) => <DeliveryCheck identity={identity()} />}
+      </Each>
+      <Each of={boards()} key={(board) => boardKey(board)}>
+        {(board) => <BoardAlerts board={board()} />}
+      </Each>
+      <Each of={status().delivery_check && !status().factory_alerts ? [] : [alertKey("factory")]} key={(identity) => identity}>
+        {(identity) => <PrivateAlerts source="factory" identity={identity()} />}
+      </Each>
+      <Each of={[alertKey("task")]} key={(identity) => identity}>
+        {(identity) => <PrivateAlerts source="task" identity={identity()} />}
+      </Each>
+      <Button testID="settings-wecom-factory-refresh" variant="outlined" label={t("setup_action_refresh")} wrap
+        disabled={busy()} onPress={() => void refresh()} />
       <Each of={status().approvals || []} key={(approval) => approval.id}>
         {(approval) => (
           <SettingsCard title={t("settings_wecom_approval") + " · " + approval().tool}>
@@ -976,17 +1140,57 @@ function WeComPanel(props: { s: SettingsStore }) {
 function ChannelPaneBody(props: { s: SettingsStore; wecomConfig: WeComConfigState }) {
   const s = props.s;
   const managed = () => s.channelManagedItem(s.openChannel());
+  const pluginItem = () => s.openPluginChannel();
+  const dirPickerOpen = signal(false);
+  const dirPickerTarget = signal<{ initial: string; apply: (dir: string) => void } | null>(null);
   // The pane's forms take one field per row; the provider is here because the body is built
   // before the frame around it.
   return (
     <InSidePane.Provider value={true}>
     <View class="gap-4">
+      <If when={pluginItem()}>
+        {(plugin) => (
+          <View class="gap-4" testID={`settings-channel-plugin-${plugin().channel?.id || plugin().name}`}>
+            <If when={Boolean(plugin().description)}>
+              <Text class="text-xs text-(--text-xs) leading-(--leading-18) text-muted-foreground">{plugin().description}</Text>
+            </If>
+            <If when={plugin().enabled === false}>
+              <View class="border-b border-line-soft pb-2">
+                <SettingToggleRow
+                  first
+                  title={plugin().name}
+                  note={t("settings_plugins_title")}
+                  checked={plugin().enabled !== false}
+                  disabled={s.pluginChannelWorking() || s.consoleLoading() || s.consoleSaving()}
+                  onChange={(checked) => void s.setPluginChannelEnabled(plugin().name, checked)}
+                  testID="settings-channel-plugin-enable"
+                />
+              </View>
+            </If>
+            <If when={(plugin().config_fields?.length || 0) > 0}>
+              <PluginConfigSection
+                pluginName={plugin().name}
+                fields={plugin().config_fields || []}
+                values={plugin().config}
+                secrets={plugin().config_secrets}
+                disabled={s.pluginChannelWorking() || s.consoleLoading() || s.consoleSaving()}
+                error={s.pluginChannelConfigError()}
+                onBrowsePath={(_key, current, apply) => {
+                  dirPickerTarget.set({ initial: current, apply });
+                  dirPickerOpen.set(true);
+                }}
+                onSave={(name, payload) => s.savePluginChannelConfig(name, payload)}
+              />
+            </If>
+          </View>
+        )}
+      </If>
       <If when={s.openChannel() === "wecom"}>
         <View class="min-w-0" testID="settings-channel-wecom-config">
           <WeComConfigPanel s={s} state={props.wecomConfig} />
         </View>
       </If>
-      <Each of={s.openChannel() ? [s.openChannel()] : []} key={(id) => id}>
+      <Each of={s.openChannel() && !pluginItem() ? [s.openChannel()] : []} key={(id) => id}>
         {(id) => (
           <View class="gap-4">
             <Each of={CHANNEL_FIELDS[id()]?.fields || []}>{(field) => <ChannelField s={s} channel={untracked(id)} field={field()} />}</Each>
@@ -1018,8 +1222,8 @@ function ChannelPaneBody(props: { s: SettingsStore; wecomConfig: WeComConfigStat
             <SettingToggleRow
               first
               title={t("settings_channel_run_in_console")}
-              note={t(item().noteKey)}
-              checked={!!s.state.managedRuntimes[s.openChannel()]}
+              note={item().noteKey ? t(item().noteKey) : undefined}
+              checked={s.isManagedRuntimeEnabled(s.openChannel())}
               disabled={s.consoleLoading() || s.consoleSaving()}
               onChange={(checked) => s.setManagedRuntimeEnabled(untracked(s.openChannel), checked)}
               testID="settings-channel-run-in-console"
@@ -1027,6 +1231,25 @@ function ChannelPaneBody(props: { s: SettingsStore; wecomConfig: WeComConfigStat
           </View>
         )}
       </If>
+      <WorkspaceDirPickerDialog
+        open={dirPickerOpen()}
+        endpointRef={s.settingsEndpointRef()}
+        initialDir={dirPickerTarget()?.initial || ""}
+        onClose={() => {
+          batch(() => {
+            dirPickerOpen.set(false);
+            dirPickerTarget.set(null);
+          });
+        }}
+        onConfirm={(dir) => {
+          const target = untracked(dirPickerTarget);
+          batch(() => {
+            dirPickerOpen.set(false);
+            dirPickerTarget.set(null);
+          });
+          target?.apply(dir);
+        }}
+      />
     </View>
     </InSidePane.Provider>
   );
@@ -1045,7 +1268,7 @@ function ChannelPaneHeader(props: { s: SettingsStore }) {
             items={s.channelActionMenuItems(id())}
             testID="settings-channel-menu"
           />
-          <Button variant="plain" size="xs" iconOnly icon="PhX" title={t("settings_channel_close")} onPress={() => s.closeChannelPane()} testID="settings-channel-close" />
+          <SidePaneClose title={t("settings_channel_close")} onPress={() => s.closeChannelPane()} testID="settings-channel-close" />
         </>
       }
     />
@@ -1059,7 +1282,7 @@ export function ChannelPane(props: { s: SettingsStore }) {
   const open = () => Boolean(s.openChannel());
   const frame = (body: JSX.Element) => (
     <InSidePane.Provider value={true}>
-    <View class="flex-1" testID="settings-channel-pane" accessibilityLabel={t(s.openChannelTitleKey())}>
+    <View class="flex-1" testID="settings-channel-pane" accessibilityLabel={s.openChannelLabel()}>
       <ChannelPaneHeader s={s} />
       <Scroll class="flex-1" contentClass={`gap-4 px-4 pt-4 ${s.saveBarVisible() ? "pb-[88px]" : "pb-6"}`} scrollbar={SCROLLBAR}>
         {body}
@@ -1068,7 +1291,7 @@ export function ChannelPane(props: { s: SettingsStore }) {
     </InSidePane.Provider>
   );
   return (
-    <SidePane open={open()} onClose={() => s.closeChannelPane()} label={t(s.openChannelTitleKey())}>
+    <SidePane open={open()} onClose={() => s.closeChannelPane()} label={s.openChannelLabel()}>
       {frame(<ChannelPaneBody s={s} wecomConfig={wecomConfig} />)}
     </SidePane>
   );

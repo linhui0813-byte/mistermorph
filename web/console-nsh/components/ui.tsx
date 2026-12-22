@@ -4,7 +4,7 @@
 // The look follows the Vue console's ui-kit: hairlines, a dark blue primary, quiet plain buttons,
 // mono caps for labels, and red only for what is destructive. Corners are the continuous scale of
 // ./corners.ts (controls 8, cards and popovers 12, dialogs 18, switch tracks 6); circles stay round.
-import type { AnimatedValue, Bounds, InputRef, JSX, KeyBindingOptions, Motion, MouseEvent, ScrollRef, ViewRef, ViewStyle } from "nsh";
+import type { AnimatedValue, Bounds, ImageAsset, InputRef, JSX, KeyBindingOptions, Motion, MouseEvent, ScrollRef, ViewRef, ViewStyle } from "nsh";
 import type { ButtonProps as BaseButtonProps, TextViewClasses, TextViewStyles } from "nsh/base";
 import { Canvas, cleanup, computed, context, createAnimatedValue, createMotion, Easing, effect, Image, keymap, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from "nsh";
 import {
@@ -41,7 +41,7 @@ import { FadeText } from "./motion/FadeText";
 import { textEnlarged } from "../lib/stores/index.js";
 import { touchSlop } from "../lib/touchTarget";
 import { headMetaClass, headRowClass, headRowHeight } from "./shared/headRow";
-import { sidePaneOver } from "./shared/sidePaneOver";
+import { openSidePanes, sidePaneOver } from "./shared/sidePaneOver";
 import { markdownClasses } from "./shared/markdownSizes";
 import { BarRoom, glassBarClass, glassBarStyle, underBar } from "./frame/glassBar";
 import { IslandGround, PageBarRoom, PhoneBar, underPageBar } from "./frame/phoneBar";
@@ -64,7 +64,7 @@ import { MobileBarSpacer, mobileBarRoom } from "./frame/mobileBar";
 import { boundsFrame, createPartProbe, type PartFrame, type PartLayoutListener } from "./shared/partProbe";
 import type { ScrollMemory } from "../lib/scrollMemory";
 import { isMobile, rightSheetPopupStyle } from "../lib/shell";
-import { SidePaneResizer, sidePaneWidth } from "./shared/sidePaneWidth";
+import { SIDE_PANE_INSET, SidePaneResizer, sidePaneWidth } from "./shared/sidePaneWidth";
 import { DIALOG_SHEET_WIDTH, dialogIsSheet, mobilePopups, popupSheets } from "../lib/layout";
 import { shortcutsEligible } from "../lib/shortcutPolicy";
 
@@ -75,7 +75,10 @@ type TokenName = Parameters<typeof token>[0];
 
 /* ---------- icons and marks ---------- */
 
-/** A Phosphor icon (regular weight, or its fill weight with `filled` where there is one), tinted with a theme token. */
+/**
+ * A Phosphor icon (regular weight, or its fill weight with `filled` where there is one), tinted with a theme token.
+ * Given `filled` (true or false), the two weights cross-fade when it changes (`FadeIcon`).
+ */
 export function Icon(props: {
   name: IconName;
   size?: number;
@@ -86,19 +89,82 @@ export function Icon(props: {
   /** Its frame in its parent as it lays out (layout probes in tests). */
   onLayout?: (event: { bounds: { origin: { x: number; y: number }; size: { width: number; height: number } } }) => void;
 }) {
+  const size = () => props.size ?? 16;
+  if (untracked(() => props.filled === undefined)) {
+    return (
+      <Image
+        src={ICONS[props.name]}
+        class={`overflow-hidden ${props.class ?? ""}`}
+        testID={props.testID}
+        onLayout={props.onLayout}
+        accessibilityElementsHidden
+        style={{ width: size(), height: size(), tintColor: cachedToken(props.color ?? "foreground") }}
+      />
+    );
+  }
   return (
-    <Image
-      src={(props.filled && FILLED_ICONS[props.name]) || ICONS[props.name]}
+    <FadeIcon
+      outline={ICONS[props.name]}
+      fill={FILLED_ICONS[props.name] || ICONS[props.name]}
+      filled={!!props.filled}
+      size={size()}
+      color={props.color ?? "foreground"}
+      class={props.class}
+      testID={props.testID}
+      onLayout={props.onLayout}
+    />
+  );
+}
+
+/**
+ * An icon's two weights stacked (`outline` and `fill`, image assets), cross-fading when `filled`
+ * changes: the outline fades, the fill fades in as it grows from 0.8 (and shrinks back as it goes),
+ * on the sidebar band's glide, so the mark settles in rather than flicking over. Each weight keeps
+ * the colour it was last shown in, so the one fading out keeps its own and the colour changes with
+ * the shape. `Icon` with `filled` draws one; a list whose icons are not Phosphor names (a topic's)
+ * uses it directly.
+ */
+export function FadeIcon(props: {
+  outline: ImageAsset;
+  fill: ImageAsset;
+  filled: boolean;
+  size: number;
+  color: TokenName;
+  class?: string;
+  testID?: string;
+  onLayout?: (event: { bounds: { origin: { x: number; y: number }; size: { width: number; height: number } } }) => void;
+}) {
+  const outlineColor = signal<TokenName>(untracked(() => props.color));
+  const filledColor = signal<TokenName>(untracked(() => props.color));
+  effect(() => {
+    const color = props.color;
+    if (props.filled) filledColor.set(color);
+    else outlineColor.set(color);
+  });
+  const layer = (shown: boolean, color: TokenName, grows: boolean) => ({
+    position: "absolute" as const,
+    left: 0,
+    top: 0,
+    width: props.size,
+    height: props.size,
+    tintColor: cachedToken(color),
+    opacity: shown ? 1 : 0,
+    scale: grows && !shown ? 0.8 : 1,
+    transitionProperty: "opacity, transform",
+    transitionDuration: motionMs(240),
+    transitionTimingFunction: "cubic-bezier(0.3, 0.7, 0.2, 1)" as const,
+  });
+  return (
+    <View
       class={`overflow-hidden ${props.class ?? ""}`}
       testID={props.testID}
       onLayout={props.onLayout}
       accessibilityElementsHidden
-      style={{
-        width: props.size ?? 16,
-        height: props.size ?? 16,
-        tintColor: cachedToken(props.color ?? "foreground"),
-      }}
-    />
+      style={{ width: props.size, height: props.size, pointerEvents: "none" }}
+    >
+      <Image src={props.outline} class="overflow-hidden" style={layer(!props.filled, outlineColor(), false)} testID={props.testID && `${props.testID}-outline`} />
+      <Image src={props.fill} class="overflow-hidden" style={layer(props.filled, filledColor(), true)} testID={props.testID && `${props.testID}-fill`} />
+    </View>
   );
 }
 
@@ -3465,6 +3531,21 @@ export function SidePane(props: {
   children?: JSX.Element;
 }) {
   const overlayId = trackOverlayLayer(() => props.open);
+  // Counted while open, so the Settings page's save bar goes above whichever pane is open.
+  let counted = false;
+  const count = (on: boolean) => {
+    if (on === counted) return;
+    counted = on;
+    openSidePanes.update((n) => n + (on ? 1 : -1));
+  };
+  effect(() => {
+    const on = !!props.open;
+    untracked(() => count(on));
+  });
+  cleanup(() => count(false));
+  // On a wide window the pane is the Contacts panel's card: floating paper with the popups'
+  // corners, 12pt off the window's top, right and bottom. On a phone it is the drawer, edge to edge.
+  const card = () => !isMobile();
   return (
     <Sheet
       open={props.open}
@@ -3473,11 +3554,19 @@ export function SidePane(props: {
         if (!open) props.onClose();
       }}
       backdropClass="bg-scrim"
-      popupClass={`relative h-full border-l border-line bg-card ${props.class ?? ""}`}
-      popupStyle={{ ...rightSheetPopupStyle(), width: sidePaneWidth() }}
+      popupClass={card() ? `relative h-full ${props.class ?? ""}` : `relative h-full border-l border-line bg-card ${props.class ?? ""}`}
+      popupStyle={
+        card()
+          ? { ...rightSheetPopupStyle({ top: SIDE_PANE_INSET, right: SIDE_PANE_INSET, bottom: SIDE_PANE_INSET }), width: sidePaneWidth() + SIDE_PANE_INSET }
+          : { ...rightSheetPopupStyle(), width: sidePaneWidth() }
+      }
     >
       <OverlayLayerProvider layerId={overlayId}>
-        {props.children}
+        <If when={card()} else={props.children}>
+          <View class={`flex-1 overflow-hidden ${CONTINUOUS} border border-line-faint bg-dialog`} style={{ borderRadius: POPUP_RADIUS, boxShadow: elev3() }}>
+            {props.children}
+          </View>
+        </If>
         <SidePaneResizer />
         {/* What the page shows above the pane and its scrim (shared/sidePaneOver.ts). */}
         <If when={sidePaneOver()}>
@@ -3490,6 +3579,14 @@ export function SidePane(props: {
       </OverlayLayerProvider>
     </Sheet>
   );
+}
+
+/**
+ * A side pane's close button: the Contacts panel's red round one, last in the pane's head
+ * (PaneHead's actions), where it sits in the card's top right corner.
+ */
+export function SidePaneClose(props: { title: string; onPress: () => void; testID?: string }) {
+  return <CircleButton title={props.title} icon="PhX" iconColor="danger" size="sm" variant="close" class="ml-1" onPress={props.onPress} testID={props.testID} />;
 }
 
 /** One of the Fab's registration marks (fabMark.ts): a single muted hairline stroke on a canvas

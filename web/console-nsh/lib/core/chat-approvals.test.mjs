@@ -160,6 +160,12 @@ test("pluginInstallApproval reads the preview and refuses what the tool would re
   assert.deepEqual(card.hooks, [{ event: "Stop", matcher: "", command: "run stop" }]);
   assert.deepEqual(card.env, [{ name: "A", value: "1" }]);
   assert.equal(card.canvas, "canvas/index.html");
+  const legacy = { ...preview, canvas: { ...preview.canvas, capabilities: ["workspace"] } };
+  const capabilities = (root) => pluginInstallApproval({ ...detail, pluginPreview: { ...legacy, ...root } }).capabilities;
+  assert.deepEqual(capabilities({}), ["workspace"]);
+  assert.deepEqual(capabilities({ capabilities: [] }), []);
+  assert.deepEqual(capabilities({ capabilities: null }), []);
+  assert.deepEqual(capabilities({ capabilities: ["voice"] }), ["voice"]);
   assert.deepEqual(card.canvasCommands, [{ name: "pin", command: "run pin" }]);
   assert.deepEqual(card.canvasMedia, [{ origin: "https://cdn.example.com", config: "" }, { origin: "", config: "service" }]);
   assert.equal(pluginInstallApproval({ toolName: "plugin_install", toolParams, pluginPreview: { ...preview, canvas: undefined } }).canvas, "");

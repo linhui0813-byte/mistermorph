@@ -21,7 +21,8 @@ import { CARD_CORNERS } from "../../components/corners";
 import { SettingsSaveRegistryContext } from "../../components/settings/ConfigSettingsPanel";
 import { SettingsCanBrowsePaths } from "../../components/settings/SettingFields";
 import { SecretPicker } from "../../components/settings/SecretInput";
-import { createPaneTarget, PaneOutlet } from "../../components/settings/PaneTarget";
+import { createPaneTarget, PaneOutlet, PaneSavesContext } from "../../components/settings/PaneTarget";
+import { openSidePanes } from "../../components/shared/sidePaneOver";
 import { SettingsSaveBar, SettingsRestartBanner } from "../../components/settings-page/SaveBar";
 import { createRevealRegistry, findRow, RevealContext } from "../../components/settings-page/reveal";
 import {
@@ -144,10 +145,12 @@ function SectionItem(props: {
         props.selected ? "hover:bg-blue/4" : "hover:bg-hover-soft"
       }`}
     >
+      {/* The section shown: its icon filled, in its title's ink (as the sidebar's page is). */}
       <Icon
         name={props.item.icon}
         size={18}
-        color={props.selected ? "blue" : hovered() ? "subtle" : "muted-foreground"}
+        filled={props.selected}
+        color={props.selected ? "foreground" : hovered() ? "subtle" : "muted-foreground"}
       />
       <Text class={`flex-1 ${listTitleSize(props.mobile)} ${props.mobile ? "leading-(--leading-20-8)" : "leading-(--leading-18-2)"} tracking-tight text-foreground line-clamp-2`}>{props.item.title}</Text>
     </BaseButton>
@@ -544,6 +547,7 @@ export function SettingsPage() {
 
   return (
     <SettingsSaveRegistryContext.Provider value={s.saveRegistry}>
+    <PaneSavesContext.Provider value={s.paneSaves}>
       <SettingsCanBrowsePaths.Provider value={() => s.canBrowsePaths()}>
         <SecretPicker.Provider value={{ enabled: () => s.secretRevealLocal() }}>
           <RevealContext.Provider value={reveal}>
@@ -622,7 +626,7 @@ export function SettingsPage() {
                   saving={s.sectionSaving()}
                   busy={s.sectionSaveBusy()}
                   onSave={() => void s.saveSection()}
-                  overSheet={Boolean(s.openChannel() || s.openedProfile() || s.roleSets.opened())}
+                  overSheet={openSidePanes() > 0}
                 />
               </View>
               <SettingsDialogs s={s} />
@@ -639,6 +643,7 @@ export function SettingsPage() {
           </RevealContext.Provider>
         </SecretPicker.Provider>
       </SettingsCanBrowsePaths.Provider>
+    </PaneSavesContext.Provider>
     </SettingsSaveRegistryContext.Provider>
   );
 }

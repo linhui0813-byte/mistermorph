@@ -18,6 +18,10 @@ import {
 } from "../../lib/core/context.js";
 import { modelVendorMeta } from "../../lib/core/model-vendor.js";
 import { useNotice } from "../../lib/core/notices.js";
+import { endpointRoutePath } from "../../lib/core/endpoint-routes.js";
+import { navigate } from "../../lib/router";
+import type { PluginItem } from "../../components/settings/PluginsPanel";
+import type { PluginConfigSavePayload } from "../../components/settings/PluginConfigSection";
 import { captureUnsavedScopes, mergeConfigUpdates, restoreUnsavedScopes } from "../../lib/core/settings-save.js";
 import {
   clearCodexLLMFields,
@@ -67,6 +71,7 @@ import {
 import { modelPickerItemsFromPayload } from "../../lib/core/setup-picker.js";
 import { modelIDsFromPayload, withConfigRecords } from "../../lib/core/provider-models.js";
 import { createProviderModelFill } from "../../components/settings/providerModelFill";
+import type { PaneSave, PaneSaves } from "../../components/settings/PaneTarget";
 import { reactiveRecord } from "../../lib/stores/reactive-record.js";
 import { DEFAULT_WORKER_NAME_SET, normalizeWorkerNameSet, WORKER_NAME_SETS } from "../../lib/core/worker-identity.js";
 import { DEFAULT_AVATAR_NAME_SET } from "../../lib/core/avatar-identity.js";
@@ -569,6 +574,32 @@ export function createSettingsStore() {
   const consoleConfigValues = signal<Record<string, any>>({});
   const consoleFieldStates = signal<Record<string, any>>({});
   const consoleEndpoints = signal<any[]>([]);
+  const consoleRelayStatus = signal<{
+    enabled: boolean;
+    state: string;
+    endpoint_id: string;
+    endpoint_url: string;
+    instance_id: string;
+    error: string;
+  }>({
+    enabled: false,
+    state: "disabled",
+    endpoint_id: "",
+    endpoint_url: "",
+    instance_id: "",
+    error: "",
+  });
+  const normalizeRelayStatus = (raw: any) => {
+    const r = obj(raw);
+    return {
+      enabled: r.enabled === true,
+      state: trimText(r.state) || "disabled",
+      endpoint_id: trimText(r.endpoint_id),
+      endpoint_url: trimText(r.endpoint_url),
+      instance_id: trimText(r.instance_id),
+      error: trimText(r.error),
+    };
+  };
   const consoleEndpointErrorOpen = signal(false);
   const consoleEndpointError = signal("");
   const consoleEndpointErrorTitle = signal("");
@@ -587,6 +618,11 @@ export function createSettingsStore() {
   const consoleEnvManaged = signal<Record<string, any>>({});
   const consoleSecretFields = signal<Record<string, any>>({});
   const consoleSecretDirty = signal<Set<string>>(new Set());
+  const channelPlugins = signal<PluginItem[]>([]);
+  const pluginManagedRuntimes = signal<Record<string, boolean>>({});
+  const loadedPluginManagedRuntimes = signal<Record<string, boolean>>({});
+  const pluginChannelConfigError = signal("");
+  const pluginChannelWorking = signal(false);
   const loadedConsole: Record<string, ReturnType<typeof signal<string>>> = {};
   for (const scope of ["runtimes", "telegram", "slack", "line", "lark", "mixin", "discord", "whatsapp", "bluesky", "x", "guard"]) {
     loadedConsole[scope] = signal("");
@@ -1058,7 +1094,7 @@ export function createSettingsStore() {
       // In Skills and Plugins each change is its own request: no draft, no save bar.
       { id: "skills", group: "capabilities", icon: "PhMagicWand", title: t("skills_title"), meta: t("settings_section_skills_meta"), saveKind: "" },
       { id: "mcp", group: "capabilities", icon: "PhPlugsConnected", title: t("settings_mcp_title"), meta: t("settings_section_mcp_meta"), saveKind: "agent" },
-      { id: "plugins", group: "capabilities", icon: "PhCube", title: t("settings_plugins_title"), meta: t("settings_section_plugins_meta"), saveKind: "" },
+      { id: "plugins", group: "capabilities", icon: "PhPuzzlePiece", title: t("settings_plugins_title"), meta: t("settings_section_plugins_meta"), saveKind: "" },
     ];
     if (isConsole) {
       items.push({ id: "channels", group: "capabilities", icon: "PhChats", title: t("settings_console_channels_title"), saveKind: "console" });
@@ -1107,6 +1143,23 @@ export function createSettingsStore() {
   const canBrowsePaths = computed(
     () => settingsEndpointRef() === LOCAL_CONSOLE_ENDPOINT_REF && isDesktop() && !onRemoteServer() && hasFeature("pickDirectory"),
   );
+
+  /* --- what panes hand the save bar (components/settings/PaneTarget.tsx usePaneSave) --- */
+  const paneSaveEntries = signal<Map<string, PaneSave>>(new Map());
+  const paneSaves: PaneSaves = {
+    register(entry) {
+      paneSaveEntries.update((map) => new Map(map).set(entry.key, entry));
+    },
+    unregister(key) {
+      paneSaveEntries.update((map) => {
+        if (!map.has(key)) return map;
+        const next = new Map(map);
+        next.delete(key);
+        return next;
+      });
+    },
+    barShown: () => saveBarVisible(),
+  };
 
   /* --- the save registry (ConfigSettingsPanel with a saveScope) --- */
   const saveRegistryEntries = signal<Map<string, SaveRegistryEntry>>(new Map());
@@ -1207,20 +1260,62 @@ export function createSettingsStore() {
       trimText(channelState(kind)?.[field]) !== "" || consoleSecretField(kind, field)?.configured === true || consoleFieldEnvManaged(kind, field)
     );
   }
+  function isPluginChannelId(id: string) {
+    return String(id || "").startsWith("plugin:");
+  }
+  function findPluginChannel(id: string): PluginItem | null {
+    if (!isPluginChannelId(id)) return null;
+    const channelId = id.slice("plugin:".length);
+    return channelPlugins().find((p) => p?.channel?.id === channelId) || null;
+  }
+  const openPluginChannel = computed(() => findPluginChannel(openChannel()));
   function channelManagedItem(id: string) {
+    if (isPluginChannelId(id)) {
+      const p = findPluginChannel(id);
+      return p ? { id, titleKey: "", noteKey: "" } : null;
+    }
     return MANAGED_RUNTIME_ITEMS.find((item) => item.id === id) || null;
   }
-  const channelTiles = computed(() =>
-    CHANNEL_ITEMS.map((item) => {
+  function isManagedRuntimeEnabled(id: string) {
+    if (isPluginChannelId(id)) return !!pluginManagedRuntimes()[id];
+    return !!(state.managedRuntimes as Record<string, boolean>)[id];
+  }
+  const channelTiles = computed(() => {
+    const builtIn = CHANNEL_ITEMS.map((item) => {
       const configured = item.required.every((field) => channelFieldSet(item.id, field));
       return {
         ...item,
+        title: "",
+        iconDataUrl: "",
+        isPlugin: false,
         configured,
         running: configured && !!channelManagedItem(item.id) && !!state.managedRuntimes[item.id],
         dirty: !!consoleDirtyOf[item.id]?.(),
       };
-    }),
-  );
+    });
+    const pluginItems = channelPlugins()
+      .filter((p) => Boolean(p?.channel?.id))
+      .map((p) => {
+        const ch = p.channel!;
+        const id = `plugin:${ch.id}`;
+        const missing = Array.isArray(p.config_missing) ? p.config_missing : [];
+        const configured = p.enabled !== false && !p.error && !p.channel_problem && missing.length === 0;
+        const runtimeEnabled = !!pluginManagedRuntimes()[id];
+        const loadedEnabled = !!loadedPluginManagedRuntimes()[id];
+        return {
+          id,
+          titleKey: "",
+          title: trimText(ch.title) || p.name,
+          iconDataUrl: trimText(ch.icon_data_url),
+          isPlugin: true,
+          required: [] as string[],
+          configured,
+          running: configured && runtimeEnabled,
+          dirty: runtimeEnabled !== loadedEnabled,
+        };
+      });
+    return [...builtIn, ...pluginItems];
+  });
   // Configured channels first, then the ones not set up; an empty group is not shown.
   const channelGroups = computed(() =>
     [
@@ -1244,6 +1339,11 @@ export function createSettingsStore() {
   const openChannelTitleKey = computed(
     () => CHANNEL_ITEMS.find((item) => item.id === openChannel())?.titleKey || "settings_console_channels_title",
   );
+  const openChannelLabel = computed(() => {
+    const p = openPluginChannel();
+    if (p) return trimText(p.channel?.title) || p.name;
+    return t(openChannelTitleKey());
+  });
   // Closing keeps the draft: it stays in the save bar, and the tile shows it is unsaved.
   function openChannelPane(id: string) {
     openChannel.update((current) => (current === id ? "" : id));
@@ -1541,6 +1641,9 @@ export function createSettingsStore() {
         // One request for all of the section's console targets.
         save: () => saveConsoleSettings(targets, { notify: false }),
       });
+    }
+    for (const entry of paneSaveEntries().values()) {
+      if (entry.dirty()) units.push({ key: `pane:${entry.key}`, label: entry.label(), save: entry.save });
     }
     for (const scope of ["console", "agent", "system"]) {
       const panels = [...saveRegistryEntries().values()].filter((entry) => entry.scope === scope && entry.dirty());
@@ -2431,6 +2534,19 @@ export function createSettingsStore() {
     { id: "duplicate", label: t("settings_agent_profile_duplicate"), disabled: duplicateProfileDisabled(), onSelect: () => duplicateProfile() },
   ]);
   function channelActionMenuItems(channel: string) {
+    if (isPluginChannelId(channel)) {
+      return [
+        {
+          id: "plugins",
+          label: t("settings_plugins_title"),
+          disabled: consoleLoading() || consoleSaving(),
+          onSelect: () => {
+            closeChannelPane();
+            navigate(endpointRoutePath(untracked(settingsEndpointRef), "/settings/plugins"));
+          },
+        },
+      ];
+    }
     return [
       {
         id: "advanced",
@@ -2823,10 +2939,10 @@ export function createSettingsStore() {
 
   /* --- MCP --- */
 
-  async function saveMCPServers(servers: any[]) {
-    if (untracked(agentSettingsReadOnly)) return;
+  async function saveMCPServers(servers: any[], options: { notify?: boolean } = {}) {
+    if (untracked(agentSettingsReadOnly)) return false;
     state.mcp.servers = Array.isArray(servers) ? servers : [];
-    await saveAgentSettings("mcp");
+    return saveAgentSettings("mcp", options);
   }
 
   /* --- console: load, apply, reset --- */
@@ -2852,7 +2968,16 @@ export function createSettingsStore() {
   function applyConsolePayload(data: any, { savedScopes = null as string[] | null } = {}) {
     const secretKeys = new Set(untracked(consoleSecretDirty));
     const unsaved = Array.isArray(savedScopes) ? captureUnsavedScopes(CONSOLE_DRAFT_SCOPES, savedScopes, secretKeys as any) : [];
+    const preservePluginRuntimes =
+      Array.isArray(savedScopes) && !savedScopes.includes("runtimes") && !!untracked(consoleDirtyOf.runtimes);
+    const preservedPluginMap = preservePluginRuntimes ? { ...untracked(pluginManagedRuntimes) } : null;
     const values = Array.isArray(data?.managed_runtimes) ? data.managed_runtimes : [];
+    const nextPluginRuntimes: Record<string, boolean> = {};
+    for (const entry of values) {
+      if (typeof entry === "string" && isPluginChannelId(entry)) {
+        nextPluginRuntimes[entry] = true;
+      }
+    }
     const telegram = obj(data?.telegram);
     const slack = obj(data?.slack);
     const line = obj(data?.line);
@@ -2874,8 +2999,11 @@ export function createSettingsStore() {
       consoleConfigValues.set(obj(data?.config_values));
       consoleFieldStates.set(obj(data?.field_states));
       consoleEndpoints.set(Array.isArray(data?.endpoints) ? data.endpoints : []);
+      consoleRelayStatus.set(normalizeRelayStatus(data?.relay_status));
       authProfiles.set(Array.isArray(data?.auth_profiles) ? data.auth_profiles : []);
       for (const item of MANAGED_RUNTIME_ITEMS) state.managedRuntimes[item.id] = values.includes(item.id);
+      loadedPluginManagedRuntimes.set({ ...nextPluginRuntimes });
+      pluginManagedRuntimes.set(preservedPluginMap || { ...nextPluginRuntimes });
       state.telegram.bot_token = str(telegram.bot_token);
       state.telegram.allowed_chat_ids_text = formatConfigList(telegram.allowed_chat_ids);
       state.telegram.group_trigger_mode = normalizeConsoleGroupTriggerMode(telegram.group_trigger_mode);
@@ -2930,6 +3058,10 @@ export function createSettingsStore() {
       consoleSaving.set(false);
       consoleSavingTarget.set("");
       Object.assign(state.managedRuntimes, MANAGED_RUNTIME_DEFAULTS);
+      pluginManagedRuntimes.set({});
+      loadedPluginManagedRuntimes.set({});
+      channelPlugins.set([]);
+      pluginChannelConfigError.set("");
       for (const kind of Object.keys(EMPTY_CHANNELS) as (keyof typeof EMPTY_CHANNELS)[]) {
         Object.assign((state as any)[kind], EMPTY_CHANNELS[kind]());
       }
@@ -2940,6 +3072,7 @@ export function createSettingsStore() {
       consoleConfigValues.set({});
       consoleFieldStates.set({});
       consoleEndpoints.set([]);
+      consoleRelayStatus.set(normalizeRelayStatus(null));
       authProfiles.set([]);
       clearLoadedConsoleSnapshots();
     });
@@ -2955,11 +3088,71 @@ export function createSettingsStore() {
     });
   }
 
+  let channelPluginsSeq = 0;
+  async function loadChannelPlugins() {
+    if (!untracked(selectedEndpointIsConsole)) return;
+    const seq = ++channelPluginsSeq;
+    const target = currentRef();
+    try {
+      const payload: any = await endpointApiFetch(target, "/settings/plugins");
+      if (seq !== channelPluginsSeq || target !== currentRef()) return;
+      const all: PluginItem[] = Array.isArray(payload?.items) ? payload.items : [];
+      channelPlugins.set(all.filter((item) => Boolean(item?.channel?.id)));
+    } catch {
+      if (seq === channelPluginsSeq && target === currentRef()) {
+        channelPlugins.set([]);
+      }
+    }
+  }
+
+  async function savePluginChannelConfig(pluginName: string, payload: PluginConfigSavePayload): Promise<boolean> {
+    const target = currentRef();
+    pluginChannelConfigError.set("");
+    try {
+      const res: any = await endpointApiFetch(target, "/settings/plugins/config", {
+        method: "POST",
+        body: { name: pluginName, values: payload.values, secrets: payload.secrets },
+      });
+      if (target === currentRef() && Array.isArray(res?.items)) {
+        channelPlugins.set((res.items as PluginItem[]).filter((item) => Boolean(item?.channel?.id)));
+      }
+      return true;
+    } catch (err: any) {
+      if (target === currentRef()) pluginChannelConfigError.set(String(err?.message || err));
+      return false;
+    }
+  }
+
+  async function setPluginChannelEnabled(pluginName: string, enabled: boolean): Promise<boolean> {
+    if (untracked(pluginChannelWorking)) return false;
+    const target = currentRef();
+    batch(() => {
+      pluginChannelWorking.set(true);
+      pluginChannelConfigError.set("");
+    });
+    try {
+      const res: any = await endpointApiFetch(target, "/settings/plugins/enable", {
+        method: "POST",
+        body: { name: pluginName, enabled },
+      });
+      if (target === currentRef() && Array.isArray(res?.items)) {
+        channelPlugins.set((res.items as PluginItem[]).filter((item) => Boolean(item?.channel?.id)));
+      }
+      return true;
+    } catch (err: any) {
+      if (target === currentRef()) pluginChannelConfigError.set(String(err?.message || err));
+      return false;
+    } finally {
+      pluginChannelWorking.set(false);
+    }
+  }
+
   async function loadConsoleSettings() {
     if (!untracked(selectedEndpointIsConsole)) return;
     const requestSeq = ++consoleSettingsRequestSeq;
     const target = currentRef();
     consoleLoading.set(true);
+    void loadChannelPlugins();
     try {
       const data: any = await endpointApiFetch(target, "/settings/console");
       if (!isCurrentConsole(requestSeq, target)) return;
@@ -2971,6 +3164,18 @@ export function createSettingsStore() {
       if (isCurrentConsole(requestSeq, target)) notice.error(e?.message || t("msg_load_failed"));
     } finally {
       if (isCurrentConsole(requestSeq, target)) consoleLoading.set(false);
+    }
+  }
+
+  async function refreshConsoleRelayStatus() {
+    if (!untracked(selectedEndpointIsConsole)) return;
+    const target = currentRef();
+    try {
+      const data: any = await endpointApiFetch(target, "/settings/console/relay-status");
+      if (target !== currentRef()) return;
+      consoleRelayStatus.set(normalizeRelayStatus(data));
+    } catch {
+      // Transient poll failure; next refresh or page load will try again.
     }
   }
 
@@ -3193,12 +3398,20 @@ export function createSettingsStore() {
   }
 
   function setManagedRuntimeEnabled(id: string, value: boolean) {
+    if (isPluginChannelId(id)) {
+      pluginManagedRuntimes.update((prev) => ({ ...prev, [id]: !!value }));
+      return;
+    }
     if (!Object.prototype.hasOwnProperty.call(state.managedRuntimes, id)) return;
     state.managedRuntimes[id] = !!value;
   }
 
   function enabledManagedRuntimes() {
-    return MANAGED_RUNTIME_ITEMS.filter((item) => state.managedRuntimes[item.id]).map((item) => item.id);
+    const builtIn = MANAGED_RUNTIME_ITEMS.filter((item) => state.managedRuntimes[item.id]).map((item) => item.id);
+    const plugins = Object.keys(pluginManagedRuntimes())
+      .filter((id) => isPluginChannelId(id) && pluginManagedRuntimes()[id])
+      .sort();
+    return [...builtIn, ...plugins];
   }
 
   function buildConsoleSavePayload(target = "all") {
@@ -3329,7 +3542,7 @@ export function createSettingsStore() {
     }
   }
 
-  async function saveConsoleCollection(target: string, values: unknown, onComplete?: (error?: string) => void) {
+  async function saveConsoleCollection(target: string, values: unknown, onComplete?: (error?: string) => void, { notify = true } = {}) {
     if (untracked(consoleSaving)) return;
     const ref = currentRef();
     batch(() => {
@@ -3345,7 +3558,7 @@ export function createSettingsStore() {
       applyConsolePayload(payload, { savedScopes: [] });
       onComplete?.();
       if (target === "endpoints") await loadEndpoints().catch((error: Error) => console.warn("settings: endpoints", error?.message));
-      notice.success(settingsSavedMessage(payload));
+      if (notify) notice.success(settingsSavedMessage(payload));
     } catch (e: any) {
       if (ref !== currentRef()) return;
       if (target === "endpoints") {
@@ -3565,6 +3778,9 @@ export function createSettingsStore() {
         } else if (scope === "console") {
           consoleConfigValues.set(values);
           consoleFieldStates.set(fieldStates);
+          if (payload && "relay_status" in payload) {
+            consoleRelayStatus.set(normalizeRelayStatus(payload.relay_status));
+          }
         } else {
           systemConfigValues.set(values);
           systemFieldStates.set(fieldStates);
@@ -3617,7 +3833,10 @@ export function createSettingsStore() {
         return;
       }
       if (["channels", "runtimes", "security", "automation", "console"].includes(sectionID)) {
-        if (selectedEndpointIsConsole() && !consoleSettingsLoaded() && !consoleLoading()) void loadConsoleSettings();
+        if (selectedEndpointIsConsole()) {
+          if (!consoleSettingsLoaded() && !consoleLoading()) void loadConsoleSettings();
+          else if (sectionID === "channels") void loadChannelPlugins();
+        }
         return;
       }
       if (sectionID === "system") {
@@ -3743,6 +3962,7 @@ export function createSettingsStore() {
     discardSettingsDrafts,
     // save bar
     saveRegistry,
+    paneSaves,
     sectionSaveUnits,
     sectionSaving,
     sectionSaveFailed,
@@ -3897,6 +4117,7 @@ export function createSettingsStore() {
     consoleConfigValues,
     consoleFieldStates,
     consoleEndpoints,
+    consoleRelayStatus,
     consoleSettingsLoaded,
     consoleEndpointErrorOpen,
     consoleEndpointError,
@@ -3906,6 +4127,7 @@ export function createSettingsStore() {
     consolePasswordConfigured,
     consoleDirtyOf,
     loadConsoleSettings,
+    refreshConsoleRelayStatus,
     saveConsoleSettings,
     saveConsoleCollection,
     reloadConsoleSettingsAfterLogin,
@@ -3921,9 +4143,17 @@ export function createSettingsStore() {
     channelGroups,
     channelTriggerHiddenPaths,
     channelManagedItem,
+    isManagedRuntimeEnabled,
     channelActionMenuItems,
     openChannel,
     openChannelTitleKey,
+    openChannelLabel,
+    openPluginChannel,
+    pluginChannelConfigError,
+    pluginChannelWorking,
+    loadChannelPlugins,
+    savePluginChannelConfig,
+    setPluginChannelEnabled,
     openChannelPane,
     closeChannelPane,
     xLoginReady,

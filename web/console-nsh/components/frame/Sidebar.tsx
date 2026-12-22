@@ -18,6 +18,7 @@ import {
   sidebarCollapsed,
   sidebarDragWidth,
   sidebarShowsCollapsed,
+  SIDEBAR_WIDTH,
   sidebarWidth,
   startSidebarDrag,
   switchEndpoint,
@@ -25,6 +26,7 @@ import {
 } from "../../lib/shell";
 import { createSlidingSelection } from "../motion/SlidingSelection";
 import { BandEdge } from "../motion/Sag";
+import { RADIUS } from "../corners";
 import { Icon, Tip, TipButton, type IconName } from "../ui";
 import defaultEndpointProfileImage from "../../assets/images/app_logo_current.svg";
 import { AgentSwitcher } from "./AgentSwitcher";
@@ -73,10 +75,17 @@ export function NavLink(props: {
       style={{ transitionProperty: "colors", transitionDuration: 160, transitionTimingFunction: "ease" }}
       hoverStyle={{ transitionDelay: 60 }}
     >
-      <Icon name={props.item.icon as IconName} size={props.mobile ? 16 : 14} color={props.mobile ? (active() ? "foreground" : "muted-foreground") : active() ? "mainnav-icon" : "mainnav-muted"} />
+      {/* The page's icon is filled, in its title's ink (as the phone bar's current slot is). */}
+      <Icon
+        name={props.item.icon as IconName}
+        size={props.mobile ? 16 : 14}
+        filled={active()}
+        color={props.mobile ? (active() ? "foreground" : "muted-foreground") : active() ? "mainnav-foreground" : "mainnav-muted"}
+      />
       <If when={!props.collapsed}>
         <Text
-          class={`flex-1 text-sm text-(--text-sm) font-medium leading-(--leading-16-8) ${
+          // Regular weight in the sidebar, the page's row too (its filled icon and band mark it).
+          class={`flex-1 text-sm text-(--text-sm) ${props.mobile ? "font-medium" : "font-normal"} leading-(--leading-16-8) ${
             props.mobile ? (active() ? "text-foreground" : "text-subtle") : active() ? "text-mainnav-foreground" : "text-mainnav-subtle"
           }`}
           style={{ numberOfLines: 1 }}
@@ -127,7 +136,14 @@ export function NavList(props: {
         {(item) => (
           <If
             when={!item().separator}
-            else={<View class={`h-px ${props.mobile ? "bg-line-soft" : "bg-mainnav-line"} ${props.collapsed ? "ml-2.5 my-3" : props.mobile ? "my-2" : "ml-3.5 my-3"}`} />}
+            else={
+              // A straight line. In the sidebar it stops at the edge's line (the list's right side is
+              // the sidebar's), so where they meet the translucent line is painted once.
+              <View
+                class={`h-px ${props.mobile ? "bg-line-soft my-2" : `bg-mainnav-line my-3 mr-px ${props.collapsed ? "ml-2.5" : "ml-3.5"}`}`}
+                testID={`${props.testPrefix ?? "nav"}-separator`}
+              />
+            }
           >
             <If when={BeforeRuntime && !props.collapsed && item().pagePath === "/settings"}>
               {BeforeRuntime?.({
@@ -209,6 +225,8 @@ function SidebarEdge() {
 
 /** A navigation row's height in the sidebar (NavLink's `min-h-[42px]`). */
 const NAV_ROW = 42;
+/** The agent switcher's trigger's height (AgentSwitcher's `h-14`), the top of the sidebar its tint covers. */
+const SWITCHER_TRIGGER = 56;
 
 export function Sidebar() {
   const { personaProfileImageURL, personaName } = usePersonaSummary();
@@ -221,6 +239,8 @@ export function Sidebar() {
   const listTop = signal(0);
   const listHeight = signal(0);
   const scrollY = signal(0);
+  // The switcher's hover and open tint, which the edge's drawing carries on outside its top bend.
+  const switcherLit = signal(false);
   const edgeCenter = () => {
     const row = rowCenter();
     if (row === null) return null;
@@ -235,13 +255,21 @@ export function Sidebar() {
       testID="sidebar"
     >
       {/* The sidebar's fill, its right edge and the active row's band are one drawing, so the band
-          reaches the edge and flares into it. */}
+          reaches the edge and flares into it. The edge bends into the window's top and bottom
+          around the page's outermost corners (the card radius), which the drawing reaches over:
+          the page reads as a rounded sheet beside the sidebar (docs/console/corners.md, rule 4).
+          The drawing is as wide as the sidebar gets and hangs on its right side, so a fold moves
+          it with the edge and never resizes it (BandEdge `span`, which places it). */}
       <BandEdge
         center={edgeCenter}
         band={{ size: NAV_ROW, color: String(token("mainnav-selection")) }}
         fill={String(token("mainnav"))}
         line={String(token("mainnav-line"))}
-        class="absolute inset-0"
+        overhang={RADIUS.card}
+        corner={RADIUS.card}
+        span={SIDEBAR_WIDTH}
+        cap={{ size: SWITCHER_TRIGGER, color: String(token("mainnav-hover")), lit: switcherLit }}
+        testID="sidebar-edge-drawing"
       />
       <AgentSwitcher
         items={endpointItems()}
@@ -252,6 +280,7 @@ export function Sidebar() {
         compact={collapsed()}
         onChange={(item) => switchEndpoint(item.value)}
         onOverview={goOverview}
+        onLit={(lit) => switcherLit.set(lit)}
       />
       <View
         class="flex-1"
@@ -260,7 +289,13 @@ export function Sidebar() {
           listHeight.set(bounds.size.height);
         }}
       >
-        <EdgeScroll class="flex-1" onScroll={(event) => scrollY.set(event.offset.y)}>
+        <EdgeScroll
+          class="flex-1"
+          onScroll={(event) => scrollY.set(event.offset.y)}
+          // The edge's drawing follows the list (the band): told of every frame's scroll.
+          scrollEventThrottle={16}
+          testID="sidebar-list"
+        >
           <NavList
             items={navItems()}
             collapsed={collapsed()}
