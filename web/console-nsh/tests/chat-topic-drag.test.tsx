@@ -206,6 +206,8 @@ test("a drop that fails to save says why and keeps the topic's tags", async () =
 test("on a touch phone a drag on a topic scrolls the list and tags nothing", async () => {
   const { app, calls } = await openConsole({
     platform: "android",
+    // Keep a slow first frame from turning this swipe into a 450 ms long press.
+    clock: true,
     location: "/e/default/chat",
     kv: TAG_VIEW,
     api: {
