@@ -6,23 +6,46 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/quailyquaily/mistermorph/internal/configutil"
 	"github.com/quailyquaily/mistermorph/internal/onboardingcheck"
 	"github.com/quailyquaily/mistermorph/internal/secref"
+	"github.com/quailyquaily/mistermorph/internal/startupprofile"
 	"github.com/quailyquaily/mistermorph/internal/statepaths"
 	"github.com/spf13/cobra"
 )
 
 func runRootPreflight(cmd *cobra.Command, _ []string) error {
-	if store := secref.NewOSStore(); store != nil && shouldCheckOSSecretStore(cmd) {
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
+	ctx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		ctx = cmd.Context()
+	}
+	if cmd != nil {
+		if enabled, err := cmd.Flags().GetBool("profile-startup"); err == nil && enabled {
+			prof := startupprofile.FromContext(ctx)
+			if prof == nil {
+				prof = startupprofile.New(startupprofile.ProcessStart(), cmd.ErrOrStderr())
+				prof.RecordBootSpan("cli.init")
+				ctx = startupprofile.WithContext(ctx, prof)
+				cmd.SetContext(ctx)
+			}
 		}
-		if err := secref.CheckOSStore(ctx, store); err != nil {
+	}
+	if store := secref.NewOSStore(); store != nil && shouldCheckOSSecretStore(cmd) {
+		span := startupprofile.StartContext(ctx, "preflight.os_secret_store")
+		err := secref.CheckOSStore(ctx, store)
+		span.End(startupprofile.KV("ok", err == nil))
+		if err != nil {
 			slog.Warn("os_secret_store_unavailable", "error", err)
 		}
 	}
-	if err := loadRootConfig(cmd); err != nil {
+	if cmd != nil && isConsoleRepairCommand(cmd) {
+		ctx = configutil.WithSecretResolver(ctx, secref.NewResolver(nil))
+		cmd.SetContext(ctx)
+	}
+	cfgSpan := startupprofile.StartContext(ctx, "preflight.root_config")
+	err := loadRootConfig(cmd)
+	cfgSpan.End(startupprofile.KV("ok", err == nil))
+	if err != nil {
 		if !isConsoleRepairCommand(cmd) {
 			return err
 		}
@@ -39,7 +62,7 @@ func shouldCheckOSSecretStore(cmd *cobra.Command) bool {
 		return false
 	}
 	switch cmd.CommandPath() {
-	case "morph", "morph run", "morph chat", "morph telegram", "morph slack", "morph line", "morph lark", "morph mixin", "morph discord", "morph wechat", "morph whatsapp", "morph bluesky", "morph x", "morph console", "morph console serve":
+	case "morph", "morph run", "morph chat", "morph telegram", "morph slack", "morph line", "morph lark", "morph mixin", "morph discord", "morph wechat", "morph whatsapp", "morph bluesky", "morph x", "morph plugins channel", "morph console", "morph console serve":
 		return true
 	default:
 		return false
@@ -55,7 +78,7 @@ func shouldRunRuntimeFilePreflight(cmd *cobra.Command) bool {
 		return false
 	}
 	switch cmd.CommandPath() {
-	case "morph run", "morph telegram", "morph slack", "morph line", "morph lark", "morph mixin", "morph discord", "morph wechat", "morph whatsapp", "morph bluesky", "morph x":
+	case "morph run", "morph telegram", "morph slack", "morph line", "morph lark", "morph mixin", "morph discord", "morph wechat", "morph whatsapp", "morph bluesky", "morph x", "morph plugins channel":
 		return true
 	default:
 		return false

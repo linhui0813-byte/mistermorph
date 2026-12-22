@@ -22,6 +22,7 @@ import (
 	discordruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/discord"
 	larkruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/lark"
 	mixinruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/mixin"
+	"github.com/quailyquaily/mistermorph/internal/channelruntime/pluginchannel"
 	slackruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/slack"
 	telegramruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/telegram"
 	wechatruntime "github.com/quailyquaily/mistermorph/internal/channelruntime/wechat"
@@ -34,8 +35,10 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/llmutil"
 	"github.com/quailyquaily/mistermorph/internal/logutil"
 	"github.com/quailyquaily/mistermorph/internal/pathutil"
+	"github.com/quailyquaily/mistermorph/internal/plugins"
 	"github.com/quailyquaily/mistermorph/internal/runtimepaths"
 	"github.com/quailyquaily/mistermorph/internal/skillsutil"
+	"github.com/quailyquaily/mistermorph/internal/startupprofile"
 	"github.com/quailyquaily/mistermorph/internal/toolsutil"
 	"github.com/quailyquaily/mistermorph/internal/topiccontext"
 	"github.com/quailyquaily/mistermorph/internal/xlogin"
@@ -45,16 +48,25 @@ import (
 )
 
 const (
-	managedRuntimeTelegram = "telegram"
-	managedRuntimeSlack    = "slack"
-	managedRuntimeLark     = "lark"
-	managedRuntimeMixin    = "mixin"
-	managedRuntimeDiscord  = "discord"
-	managedRuntimeWeChat   = "wechat"
-	managedRuntimeWhatsApp = "whatsapp"
-	managedRuntimeBluesky  = "bluesky"
-	managedRuntimeX        = "x"
+	managedRuntimeTelegram     = "telegram"
+	managedRuntimeSlack        = "slack"
+	managedRuntimeLark         = "lark"
+	managedRuntimeMixin        = "mixin"
+	managedRuntimeDiscord      = "discord"
+	managedRuntimeWeChat       = "wechat"
+	managedRuntimeWhatsApp     = "whatsapp"
+	managedRuntimeBluesky      = "bluesky"
+	managedRuntimeX            = "x"
+	managedRuntimePluginPrefix = "plugin:"
 )
+
+func parsePluginManagedRuntimeKind(kind string) (string, bool) {
+	channelID, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(kind)), managedRuntimePluginPrefix)
+	if !ok || !plugins.ValidChannelID(channelID) {
+		return "", false
+	}
+	return channelID, true
+}
 
 type managedRuntimeSupervisor struct {
 	agentLink       *agentlink.Node
@@ -106,7 +118,9 @@ func normalizeManagedRuntimeKinds(raw []string) ([]string, error) {
 		switch kind {
 		case managedRuntimeTelegram, managedRuntimeSlack, managedRuntimeLark, managedRuntimeMixin, managedRuntimeDiscord, managedRuntimeWeChat, managedRuntimeWhatsApp, managedRuntimeBluesky, managedRuntimeX, "wecom":
 		default:
-			return nil, fmt.Errorf("unsupported console.managed_runtimes entry %q", item)
+			if _, ok := parsePluginManagedRuntimeKind(kind); !ok {
+				return nil, fmt.Errorf("unsupported console.managed_runtimes entry %q", item)
+			}
 		}
 		if seen[kind] {
 			continue
@@ -138,7 +152,11 @@ func (s *managedRuntimeSupervisor) Start(ctx context.Context, onFatal func(error
 	s.parentCtx = ctx
 	s.onFatal = onFatal
 	if s.pendingPrepared == nil && s.configReader != nil {
-		prepared, err := s.prepareReloadLocked(s.configReader)
+		var sharedMCP *consoleSharedMCPHost
+		if s.localRuntime != nil {
+			sharedMCP = s.localRuntime.currentSharedMCP()
+		}
+		prepared, err := s.prepareReloadLocked(ctx, s.configReader, sharedMCP)
 		if err != nil {
 			s.mu.Unlock()
 			return err
@@ -151,10 +169,22 @@ func (s *managedRuntimeSupervisor) Start(ctx context.Context, onFatal func(error
 }
 
 func (s *managedRuntimeSupervisor) ReloadConfig(reader *viper.Viper) error {
+	return s.ReloadConfigWithContext(context.Background(), reader)
+}
+
+func (s *managedRuntimeSupervisor) ReloadConfigWithContext(ctx context.Context, reader *viper.Viper) error {
+	var sharedMCP *consoleSharedMCPHost
+	if s != nil && s.localRuntime != nil {
+		sharedMCP = s.localRuntime.currentSharedMCP()
+	}
+	return s.ReloadConfigWithMCP(ctx, reader, sharedMCP)
+}
+
+func (s *managedRuntimeSupervisor) ReloadConfigWithMCP(ctx context.Context, reader *viper.Viper, sharedMCP *consoleSharedMCPHost) error {
 	if s == nil {
 		return nil
 	}
-	prepared, err := s.PrepareReload(reader)
+	prepared, err := s.PrepareReloadWithMCP(ctx, reader, sharedMCP)
 	if err != nil {
 		return err
 	}
@@ -162,15 +192,23 @@ func (s *managedRuntimeSupervisor) ReloadConfig(reader *viper.Viper) error {
 }
 
 func (s *managedRuntimeSupervisor) PrepareReload(reader *viper.Viper) (*managedRuntimePrepared, error) {
+	return s.PrepareReloadWithContext(context.Background(), reader)
+}
+
+func (s *managedRuntimeSupervisor) PrepareReloadWithContext(ctx context.Context, reader *viper.Viper) (*managedRuntimePrepared, error) {
+	return s.PrepareReloadWithMCP(ctx, reader, nil)
+}
+
+func (s *managedRuntimeSupervisor) PrepareReloadWithMCP(ctx context.Context, reader *viper.Viper, sharedMCP *consoleSharedMCPHost) (*managedRuntimePrepared, error) {
 	if s == nil {
 		return &managedRuntimePrepared{}, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.prepareReloadLocked(reader)
+	return s.prepareReloadLocked(ctx, reader, sharedMCP)
 }
 
-func (s *managedRuntimeSupervisor) prepareReloadLocked(reader *viper.Viper) (*managedRuntimePrepared, error) {
+func (s *managedRuntimeSupervisor) prepareReloadLocked(ctx context.Context, reader *viper.Viper, sharedMCP *consoleSharedMCPHost) (*managedRuntimePrepared, error) {
 	if reader == nil {
 		return nil, fmt.Errorf("managed runtime config reader is required")
 	}
@@ -181,6 +219,12 @@ func (s *managedRuntimeSupervisor) prepareReloadLocked(reader *viper.Viper) (*ma
 	prepared := &managedRuntimePrepared{
 		reader: reader,
 	}
+	var batchOwnedMCP *consoleSharedMCPHost
+	defer func() {
+		if batchOwnedMCP != nil {
+			_ = batchOwnedMCP.release()
+		}
+	}()
 	for _, kind := range kinds {
 		if kind == "wecom" {
 			prepared.kinds = append(prepared.kinds, kind)
@@ -190,10 +234,17 @@ func (s *managedRuntimeSupervisor) prepareReloadLocked(reader *viper.Viper) (*ma
 			s.logger().Warn("managed_runtime_channel_disabled", "channel", kind, "missing", field, "hint", hint)
 			continue
 		}
-		run, cleanup, tasks, err := s.buildRuntime(kind, reader)
+		chSpan := startupprofile.StartContext(ctx, "managed_runtime.build", startupprofile.KV("channel", kind))
+		run, cleanup, tasks, usedMCP, err := s.buildRuntime(ctx, kind, reader, sharedMCP)
+		chSpan.End(startupprofile.KV("ok", err == nil))
 		if err != nil {
 			prepared.cleanup()
 			return nil, err
+		}
+		if sharedMCP == nil && usedMCP != nil {
+			if batchOwnedMCP = usedMCP.acquire(); batchOwnedMCP != nil {
+				sharedMCP = batchOwnedMCP
+			}
 		}
 		if run == nil {
 			if cleanup != nil {
@@ -356,6 +407,10 @@ func stopManagedRuntimeExecution(active *managedRuntimeExecution, localRuntime *
 				localRuntime.discordConnected.Store(false)
 			case managedRuntimeWeChat, managedRuntimeWhatsApp, managedRuntimeBluesky, managedRuntimeX:
 				localRuntime.SetAccountDMStatus(kind, "")
+			default:
+				if channelID, ok := parsePluginManagedRuntimeKind(kind); ok {
+					localRuntime.SetAccountDMStatus(channelID, "")
+				}
 			}
 		}
 	}
@@ -370,20 +425,20 @@ func (s *managedRuntimeSupervisor) jobTriggers(deps depsutil.CommonDependencies)
 	return jobtriggers.New(deps.RuntimeToolsConfig.JobManage.CronPath, s.localRuntime.runCron, s.logger())
 }
 
-func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper) (func(context.Context) error, func(), daemonruntime.TaskReader, error) {
+func (s *managedRuntimeSupervisor) buildRuntime(ctx context.Context, kind string, reader *viper.Viper, sharedMCP *consoleSharedMCPHost) (func(context.Context) error, func(), daemonruntime.TaskReader, *consoleSharedMCPHost, error) {
 	if reader == nil {
-		return nil, nil, nil, fmt.Errorf("managed runtime config reader is required")
+		return nil, nil, nil, nil, fmt.Errorf("managed runtime config reader is required")
 	}
 	runtimeValues, err := llmutil.RuntimeValuesFromReader(reader)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	switch kind {
 	case managedRuntimeTelegram:
 		botToken := strings.TrimSpace(reader.GetString("telegram.bot_token"))
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		cfg := channelopts.TelegramConfigFromReader(reader)
 		runOpts, err := channelopts.BuildTelegramRunOptions(cfg, channelopts.TelegramInput{
@@ -393,16 +448,17 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		})
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runOpts.Server.Listen = ""
 		runOpts.Server.AuthToken = ""
+		runOpts.Server.Relay = daemonruntime.RelayOptions{}
 		runOpts.Server.Poke = nil
 		runOpts.JobTriggers = s.jobTriggers(deps)
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.Server.MaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := telegramruntime.Dependencies{
 			CommonDependencies: deps,
@@ -415,13 +471,13 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		}
 		return func(ctx context.Context) error {
 			return telegramruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeSlack:
 		botToken := strings.TrimSpace(reader.GetString("slack.bot_token"))
 		appToken := strings.TrimSpace(reader.GetString("slack.app_token"))
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		cfg := channelopts.SlackConfigFromReader(reader)
 		runOpts := channelopts.BuildSlackRunOptions(cfg, channelopts.SlackInput{
@@ -432,12 +488,13 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		})
 		runOpts.Server.Listen = ""
 		runOpts.Server.AuthToken = ""
+		runOpts.Server.Relay = daemonruntime.RelayOptions{}
 		runOpts.Server.Poke = nil
 		runOpts.JobTriggers = s.jobTriggers(deps)
 		taskStore, err := newManagedRuntimeTaskStore(kind, runOpts.Server.MaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runOpts.TaskStore = taskStore
 		runtimeDeps := slackruntime.Dependencies{
@@ -451,13 +508,13 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		}
 		return func(ctx context.Context) error {
 			return slackruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeLark:
 		appID := strings.TrimSpace(reader.GetString("lark.app_id"))
 		appSecret := strings.TrimSpace(reader.GetString("lark.app_secret"))
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		cfg := channelopts.LarkConfigFromReader(reader)
 		runOpts := channelopts.BuildLarkRunOptions(cfg, channelopts.LarkInput{
@@ -468,10 +525,11 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		})
 		runOpts.ServerListen = ""
 		runOpts.ServerAuthToken = ""
+		runOpts.ServerRelay = daemonruntime.RelayOptions{}
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.ServerMaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := larkruntime.Dependencies{
 			CommonDependencies: deps,
@@ -484,12 +542,12 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		}
 		return func(ctx context.Context) error {
 			return larkruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeMixin:
 		keystoreFile := pathutil.ResolveConfigRelativePath(reader.GetString("mixin.keystore_file"), reader.GetString("config"))
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		cfg := channelopts.MixinConfigFromReader(reader)
 		runOpts := channelopts.BuildMixinRunOptions(cfg, channelopts.MixinInput{
@@ -498,6 +556,7 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		})
 		runOpts.ServerListen = ""
 		runOpts.ServerAuthToken = ""
+		runOpts.ServerRelay = daemonruntime.RelayOptions{}
 		runOpts.OnConnectionChange = func(connected bool) {
 			if s.localRuntime != nil {
 				s.localRuntime.mixinConnected.Store(connected)
@@ -506,7 +565,7 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.ServerMaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := mixinruntime.Dependencies{
 			CommonDependencies: deps,
@@ -519,11 +578,11 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		}
 		return func(ctx context.Context) error {
 			return mixinruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeDiscord:
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		cfg := channelopts.DiscordConfigFromReader(reader)
 		runOpts := channelopts.BuildDiscordRunOptions(cfg, channelopts.DiscordInput{
@@ -532,6 +591,7 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		})
 		runOpts.ServerListen = ""
 		runOpts.ServerAuthToken = ""
+		runOpts.ServerRelay = daemonruntime.RelayOptions{}
 		runOpts.OnConnectionChange = func(connected bool) {
 			if s.localRuntime != nil {
 				s.localRuntime.discordConnected.Store(connected)
@@ -540,7 +600,7 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.ServerMaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := discordruntime.Dependencies{
 			CommonDependencies: deps,
@@ -553,86 +613,177 @@ func (s *managedRuntimeSupervisor) buildRuntime(kind string, reader *viper.Viper
 		}
 		return func(ctx context.Context) error {
 			return discordruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeWeChat:
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runOpts := channelopts.BuildWeChatRunOptions(channelopts.WeChatConfigFromReader(reader), "console", s.inspectPrompt, s.inspectRequest)
 		runOpts.ServerListen = ""
 		runOpts.ServerAuthToken = ""
+		runOpts.ServerRelay = daemonruntime.RelayOptions{}
 		runOpts.OnStatusChange = s.accountDMStatusFunc(kind)
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.ServerMaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := s.accountDMDependencies(deps, runtimeValues, reader)
 		return func(ctx context.Context) error {
 			s.accountDMStatusFunc(kind)(wechatruntime.StatusConnecting)
 			return wechatruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeWhatsApp:
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runOpts := channelopts.BuildWhatsAppRunOptions(channelopts.WhatsAppConfigFromReader(reader), "console", s.inspectPrompt, s.inspectRequest)
 		runOpts.ServerListen = ""
 		runOpts.ServerAuthToken = ""
+		runOpts.ServerRelay = daemonruntime.RelayOptions{}
 		runOpts.OnStatusChange = s.accountDMStatusFunc(kind)
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.ServerMaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := s.accountDMDependencies(deps, runtimeValues, reader)
 		return func(ctx context.Context) error {
 			s.accountDMStatusFunc(kind)(whatsappruntime.StatusConnecting)
 			return whatsappruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeBluesky:
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runOpts := channelopts.BuildBlueskyRunOptions(channelopts.BlueskyConfigFromReader(reader), "console", s.inspectPrompt, s.inspectRequest)
 		runOpts.ServerListen = ""
 		runOpts.ServerAuthToken = ""
+		runOpts.ServerRelay = daemonruntime.RelayOptions{}
 		runOpts.OnStatusChange = s.accountDMStatusFunc(kind)
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.ServerMaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := s.accountDMDependencies(deps, runtimeValues, reader)
 		return func(ctx context.Context) error {
 			s.accountDMStatusFunc(kind)(blueskyruntime.StatusConnecting)
 			return blueskyruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	case managedRuntimeX:
-		deps, cleanup, err := buildManagedRuntimeDepsFromReader(s.logger(), reader)
+		deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runOpts := channelopts.BuildXRunOptions(channelopts.XConfigFromReader(reader), "console", s.inspectPrompt, s.inspectRequest)
 		runOpts.ServerListen = ""
 		runOpts.ServerAuthToken = ""
+		runOpts.ServerRelay = daemonruntime.RelayOptions{}
 		runOpts.OnStatusChange = s.accountDMStatusFunc(kind)
 		runOpts.TaskStore, err = newManagedRuntimeTaskStore(kind, runOpts.ServerMaxQueue, deps)
 		if err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		runtimeDeps := s.accountDMDependencies(deps, runtimeValues, reader)
 		return func(ctx context.Context) error {
 			s.accountDMStatusFunc(kind)(xruntime.StatusConnecting)
 			return xruntime.Run(ctx, runtimeDeps, runOpts)
-		}, cleanup, runOpts.TaskStore, nil
+		}, cleanup, runOpts.TaskStore, usedMCP, nil
 	default:
-		return nil, nil, nil, fmt.Errorf("unsupported managed runtime %q", kind)
+		if channelID, ok := parsePluginManagedRuntimeKind(kind); ok {
+			return s.buildPluginChannelRuntime(ctx, kind, channelID, runtimeValues, reader, sharedMCP)
+		}
+		return nil, nil, nil, nil, fmt.Errorf("unsupported managed runtime %q", kind)
 	}
+}
+
+func resolveManagedPluginChannel(stateDir, channelID string) (*plugins.Plugin, map[string]any, []string, string, string, error) {
+	store := plugins.NewStore(pathutil.ResolveStateDir(stateDir))
+	records, err := store.List()
+	if err != nil {
+		return nil, nil, nil, "plugin store", err.Error(), err
+	}
+	for _, rec := range records {
+		p, loadErr := store.Load(rec)
+		if loadErr != nil || p.Channel == nil || p.Channel.ID != channelID {
+			continue
+		}
+		if !rec.Enabled {
+			return nil, nil, nil, "plugin disabled", fmt.Sprintf("enable plugin %q in Settings > Plugins", rec.Name), nil
+		}
+		values, secrets, missing, cfgErr := store.ResolveRuntimeConfig(context.Background(), p)
+		if cfgErr != nil {
+			return nil, nil, nil, "plugin config", cfgErr.Error(), cfgErr
+		}
+		if len(missing) > 0 {
+			return nil, nil, nil, strings.Join(missing, ","), fmt.Sprintf("configure %s in Settings > Channels", strings.Join(missing, ", ")), nil
+		}
+		return p, values, secrets, "", "", nil
+	}
+	return nil, nil, nil, "plugin:" + channelID, fmt.Sprintf("install a channel plugin providing %q", channelID), nil
+}
+
+func (s *managedRuntimeSupervisor) buildPluginChannelRuntime(ctx context.Context, kind, channelID string, runtimeValues llmutil.RuntimeValues, reader *viper.Viper, sharedMCP *consoleSharedMCPHost) (func(context.Context) error, func(), daemonruntime.TaskReader, *consoleSharedMCPHost, error) {
+	plugin, values, secrets, missingField, _, err := resolveManagedPluginChannel(reader.GetString("file_state_dir"), channelID)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if plugin == nil || missingField != "" {
+		return nil, nil, nil, nil, nil
+	}
+	deps, cleanup, usedMCP, err := buildManagedRuntimeDepsWithSharedMCP(ctx, s.logger(), reader, sharedMCP)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	baseCfg := channelopts.DiscordConfigFromReader(reader)
+	effMode := ""
+	if mode, ok := values["group_trigger_mode"].(string); ok {
+		effMode = strings.TrimSpace(mode)
+	}
+	taskStore, err := newManagedRuntimeTaskStore(kind, baseCfg.ServerMaxQueue, deps)
+	if err != nil {
+		cleanup()
+		return nil, nil, nil, nil, err
+	}
+	statusFn := s.accountDMStatusFunc(channelID)
+	runOpts := pluginchannel.RunOptions{
+		Plugin:                        plugin,
+		Config:                        values,
+		RedactSecrets:                 secrets,
+		GroupTriggerMode:              effMode,
+		AddressingConfidenceThreshold: baseCfg.DefaultAddressingConfidenceThreshold,
+		AddressingInterjectThreshold:  baseCfg.DefaultAddressingInterjectThreshold,
+		TaskTimeout:                   baseCfg.GlobalTaskTimeout,
+		MaxConcurrency:                baseCfg.MaxConcurrency,
+		FileCacheDir:                  baseCfg.FileCacheDir,
+		BusMaxInFlight:                baseCfg.BusMaxInFlight,
+		AgentLimits:                   baseCfg.AgentLimits,
+		EngineToolsConfig:             baseCfg.EngineToolsConfig,
+		InspectPrompt:                 s.inspectPrompt,
+		InspectRequest:                s.inspectRequest,
+		TaskStore:                     taskStore,
+		OnStatusChange: func(st pluginchannel.StatusReport) {
+			statusFn(st.State)
+		},
+	}
+	runtimeDeps := pluginchannel.Dependencies{
+		CommonDependencies: deps,
+		HandleModelCommand: func(text string) (string, bool, error) {
+			return llmselect.ExecuteCommandText(runtimeValues, llmselect.ProcessStore(), text)
+		},
+		HandleSkillCommand: func(currentLoaded []string) (string, error) {
+			return skillsutil.RenderSkillStatus(skillsutil.SkillsConfigFromReader(reader), currentLoaded)
+		},
+	}
+	return func(ctx context.Context) error {
+		statusFn("connecting")
+		return pluginchannel.Run(ctx, runtimeDeps, runOpts)
+	}, cleanup, taskStore, usedMCP, nil
 }
 
 func managedRuntimeMissingCredential(kind string, reader *viper.Viper) (string, string, bool) {
@@ -688,6 +839,16 @@ func managedRuntimeMissingCredential(kind string, reader *viper.Viper) (string, 
 		if !xlogin.Configured(reader.GetString("file_state_dir"), reader.GetString("x.refresh_token")) {
 			return "x login", "log in from Settings > Channels > X, or run `morph x login`", true
 		}
+	default:
+		if channelID, ok := parsePluginManagedRuntimeKind(kind); ok {
+			plugin, _, _, field, hint, err := resolveManagedPluginChannel(reader.GetString("file_state_dir"), channelID)
+			if err != nil || plugin == nil || field != "" {
+				if field == "" {
+					field = kind
+				}
+				return field, hint, true
+			}
+		}
 	}
 	return "", "", false
 }
@@ -738,6 +899,13 @@ func newManagedRuntimeTaskStore(kind string, maxItems int, deps depsutil.CommonD
 			JournalDir:         deps.RuntimePaths.JournalDir,
 		})
 	default:
+		if channelID, ok := parsePluginManagedRuntimeKind(kind); ok {
+			return daemonruntime.NewTaskViewForTarget(channelID, maxItems, daemonruntime.TaskViewConfig{
+				PersistenceTargets: deps.TaskPersistenceTargets,
+				TasksDir:           deps.RuntimePaths.TasksDir,
+				JournalDir:         deps.RuntimePaths.JournalDir,
+			})
+		}
 		return nil, fmt.Errorf("unsupported managed runtime %q", kind)
 	}
 }
@@ -774,31 +942,44 @@ func (s *managedRuntimeSupervisor) currentGenerationCallbacks(generation uint64)
 }
 
 func buildManagedRuntimeDepsFromReader(logger *slog.Logger, reader *viper.Viper) (depsutil.CommonDependencies, func(), error) {
+	return buildManagedRuntimeDepsWithContext(context.Background(), logger, reader)
+}
+
+func buildManagedRuntimeDepsWithContext(ctx context.Context, logger *slog.Logger, reader *viper.Viper) (depsutil.CommonDependencies, func(), error) {
+	deps, cleanup, _, err := buildManagedRuntimeDepsWithSharedMCP(ctx, logger, reader, nil)
+	return deps, cleanup, err
+}
+
+func buildManagedRuntimeDepsWithSharedMCP(
+	ctx context.Context,
+	logger *slog.Logger,
+	reader *viper.Viper,
+	sharedMCP *consoleSharedMCPHost,
+) (depsutil.CommonDependencies, func(), *consoleSharedMCPHost, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	if reader == nil {
-		return depsutil.CommonDependencies{}, nil, fmt.Errorf("managed runtime config reader is required")
+		return depsutil.CommonDependencies{}, nil, nil, fmt.Errorf("managed runtime config reader is required")
 	}
 	runtimeValues, err := llmutil.RuntimeValuesFromReader(reader)
 	if err != nil {
-		return depsutil.CommonDependencies{}, nil, err
+		return depsutil.CommonDependencies{}, nil, nil, err
 	}
 	staticRegistryConfig, err := toolsutil.StaticRegistryConfigFromReader(reader)
 	if err != nil {
-		return depsutil.CommonDependencies{}, nil, err
+		return depsutil.CommonDependencies{}, nil, nil, err
 	}
 	logOpts := logutil.LogOptionsFromConfig(logutil.LogOptionsConfigFromReader(reader))
-	baseRegistry, awarenessRegistry, mcpHost, err := buildConsoleRegistriesFromReader(context.Background(), logger, reader)
+	baseRegistry, awarenessRegistry, ownedMCP, err := buildConsoleRegistriesWithSharedMCP(ctx, logger, reader, sharedMCP)
 	if err != nil {
-		return depsutil.CommonDependencies{}, nil, err
+		return depsutil.CommonDependencies{}, nil, nil, err
 	}
+	mcpHost := ownedMCP.rawHost()
 	guardSnapshot, err := guard.SnapshotFromReader(reader)
 	if err != nil {
-		if mcpHost != nil {
-			_ = mcpHost.Close()
-		}
-		return depsutil.CommonDependencies{}, nil, err
+		_ = ownedMCP.release()
+		return depsutil.CommonDependencies{}, nil, nil, err
 	}
 	paths := runtimepaths.FromReader(reader)
 	deps := depsutil.CommonDependencies{
@@ -893,8 +1074,6 @@ func buildManagedRuntimeDepsFromReader(logger *slog.Logger, reader *viper.Viper)
 		},
 	}
 	return deps, func() {
-		if mcpHost != nil {
-			_ = mcpHost.Close()
-		}
-	}, nil
+		_ = ownedMCP.release()
+	}, ownedMCP, nil
 }

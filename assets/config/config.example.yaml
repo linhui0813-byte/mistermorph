@@ -657,7 +657,7 @@ mcp:
   #   enable: true
   #   type: "http"
   #   url: "https://mcp.example.com/mcp"
-  #   headers:                   # custom HTTP headers (e.g. auth); values support ${ENV_VAR}
+  #   headers:                   # custom HTTP headers (e.g. auth); values support ${ENV_VAR} and {{console_topic_id}} / {{topic_id}} / {{runtime}} / {{run_id}}
   #     Authorization: "Bearer ${MCP_REMOTE_TOKEN}"
   #   allowed_tools: ["search"]
 
@@ -774,6 +774,21 @@ server:
   listen: "" # e.g. "127.0.0.1:8790"
   # Max queued tasks (in-memory).
   max_queue: 100
+  # Outbound relay tunnel: exposes this Morph's /runtime API through a self-hosted `morph relay serve`
+  # instance at <url>/e/<endpoint_id>/runtime without opening an inbound port. Requires server.auth_token.
+  relay:
+    enabled: false
+    url: "" # e.g. "https://relay.example.com"
+    # Shared registration token accepted by `morph relay serve`. Prefer MISTER_MORPH_SERVER_RELAY_TOKEN.
+    token: ""
+    # Optional endpoint slug (1-64 chars of A-Z, a-z, 0-9, '-' or '_'). Defaults to this Morph's instance_id.
+    endpoint_id: ""
+
+# Stateless relay server settings (`morph relay serve`).
+relay:
+  listen: "127.0.0.1:9090"
+  # Shared registration token required from connecting runtimes. Prefer MISTER_MORPH_RELAY_TOKEN.
+  token: ""
 
 # Console mode (`morph console serve`).
 console:
@@ -809,8 +824,9 @@ console:
   # Managed runtimes are merged into Console itself:
   # - they do not appear as separate endpoints
   # - they do not run their own heartbeat
-  # Supported values today: telegram, slack, lark, mixin, discord, wechat, whatsapp
-  managed_runtimes: [] # e.g. ["telegram", "slack", "lark", "mixin", "discord", "wechat", "whatsapp"]
+  # Supported values today: telegram, slack, lark, mixin, discord, wecom, wechat, whatsapp, bluesky, x,
+  # or "plugin:<channel_id>" for an installed JS channel plugin (e.g. "plugin:discord_js", "plugin:x_js").
+  managed_runtimes: [] # e.g. ["telegram", "slack", "discord", "plugin:discord_js"]
   # Console always includes one built-in local runtime endpoint in-process.
   # Additional external runtime endpoints shown in Console endpoint selector.
   # Use ${ENV_VAR} syntax in auth_token to reference environment variables.
