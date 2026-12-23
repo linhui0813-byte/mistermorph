@@ -18,13 +18,14 @@ const SERVER = {
   download: { status: "available", os: "android", url: "https://downloads.example/ordinary.apk" },
   installable: true,
 };
-const shellSays = (app: App, text: string) => app.shows(`id:settings-update-shell-state >> text:${text}`);
+const shellSays = (app: App, text: string) => app.shows(`id:settings-update-head >> text:${text}`);
 const nativeCalls = (app: App, action: "check" | "install") => app.host.calls().filter((call) => call.name === `morph.hui.${action}`);
 
 function noFallback(app: App) {
   expect(app.count("id:settings-update-shell-download")).toBe(0);
   expect(app.count("id:settings-update-shell-open-releases")).toBe(0);
   expect(app.count("id:settings-update-server-download")).toBe(0);
+  expect(app.count("id:settings-update-server-open-releases")).toBe(0);
   expect(app.texts()).not.toContain("Download for Android");
   expect(app.openedUrls()).toEqual([]);
 }
@@ -46,19 +47,25 @@ async function openHui(options: { enabled?: boolean; check?: unknown; install?: 
       "POST /settings/auto-update/check": options.server ?? { body: SERVER },
     },
   });
-  await fixture.app.waitFor("Installed: v0.3.180 · Android app");
+  await fixture.app.waitFor("id:settings-update-shell-state >> text:v0.3.180");
+  if (options.enabled !== false) expect(fixture.app.shows("id:settings-update-shell >> text:Android app")).toBe(true);
   return fixture;
 }
 
 test("Hui checks natively and hands off just the offer from the tapped button; the server keeps its own notes", async () => {
   const { app, calls } = await openHui();
+  await app.waitFor("id:settings-update-server-state >> text:v0.9.0");
+  expect(calls.filter((call) => call.path === "/settings/auto-update/check")).toHaveLength(0);
   expect(nativeCalls(app, "check")).toHaveLength(0);
   expect(app.count(INSTALL)).toBe(0);
   await app.press(CHECK);
   await app.waitFor(ACTION);
-  await app.waitFor("Server · v1.0.0");
-  expect(app.count("id:settings-update-note")).toBe(1);
-  expect(app.count("id:settings-update-server-open-releases")).toBe(1);
+  await app.waitFor("Core · v1.0.0");
+  expect(app.count("id:settings-update-note-entry")).toBe(1);
+  expect(app.count("id:settings-update-all-releases")).toBe(1);
+  expect(app.shows("id:settings-update-notes >> text:Server changes")).toBe(true);
+  expect(app.shows("id:settings-update-shell-state >> text:→ v0.3.190")).toBe(true);
+  expect(app.shows("id:settings-update-server-state >> text:→ v1.0.0")).toBe(true);
   expect(app.count(`label:${ACTION}`)).toBe(1);
   expect(nativeCalls(app, "check").map((call) => call.data)).toEqual([{}]);
   const requests = calls.filter((call) => call.path === "/settings/auto-update/check");
@@ -70,7 +77,7 @@ test("Hui checks natively and hands off just the offer from the tapped button; t
   await app.waitUntil(() => shellSays(app, "Not checked yet"));
   expect(nativeCalls(app, "install").map((call) => call.data)).toEqual([{ token: OFFER.token }]);
   expect(app.count(INSTALL)).toBe(0);
-  expect(app.texts()).toContain("Installed: v0.3.180 · Android app");
+  expect(app.shows("id:settings-update-shell-state >> text:v0.3.180")).toBe(true);
   noFallback(app);
 });
 
@@ -113,9 +120,9 @@ test("pending, current, failed or disabled Hui checks never offer the server's A
   expect(nativeCalls(app, "install")).toHaveLength(0);
 
   const disabled = await openHui({ enabled: false });
-  await disabled.app.waitFor("Installed: v0.9.0");
+  await disabled.app.waitFor("id:settings-update-server-state >> text:v0.9.0");
   await disabled.app.press(CHECK);
-  await disabled.app.waitFor("Server · v1.0.0");
+  await disabled.app.waitFor("Core · v1.0.0");
   expect(shellSays(disabled.app, "Update checks aren't available for this app.")).toBe(true);
   expect(nativeCalls(disabled.app, "check")).toHaveLength(0);
   expect(disabled.calls.some((call) => call.query.has("download_os"))).toBe(false);
@@ -196,8 +203,8 @@ test("a slow server lookup or check cannot block Hui retries or overwrite the ne
   await app.press(CHECK);
   await app.waitFor(ACTION);
   expect(calls.filter((call) => call.path === "/settings/auto-update/check")).toHaveLength(1);
-  await app.waitFor("Installed: v0.9.0");
-  await app.waitFor("Installed: v0.9.0 · Pro");
+  await app.waitFor("id:settings-update-server-state >> text:v0.9.0");
+  await app.waitFor("id:settings-update-server-state >> text:v0.9.0 · Pro");
   expect(app.count(INSTALL)).toBe(1);
   noFallback(app);
 });

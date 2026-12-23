@@ -199,6 +199,7 @@ export const TOOL_ADVANCED_CONFIG_GROUPS = {
       { path: "tools.codemode.timeout", label: "Script timeout", type: "string", duration: true, editor: "duration" },
       { path: "tools.codemode.max_tool_calls", label: "Maximum tool calls per script", type: "int" },
       { path: "tools.codemode.max_parallel_calls", label: "Maximum parallel calls", type: "int" },
+      { path: "tools.codemode.max_memory_bytes", label: "Script memory limit", type: "int", editor: "bytes", note: "Most memory one script's JavaScript may keep (default 64 MiB); a script that passes it stops. Approximate, and not a cap on process memory: tool results and the tools' own memory are not counted. Applies to runs that start after saving." },
     ],
   }],
   url_fetch: [{
@@ -395,6 +396,8 @@ export const SYSTEM_CONFIG_GROUPS = [
   {
     id: "logging",
     title: "Logging",
+    // Two short selects: one row on a phone too.
+    paired: true,
     fields: [
       { path: "logging.level", label: "Level", type: "select", options: LOGGING_LEVEL_OPTIONS },
       { path: "logging.format", label: "Format", type: "select", options: ["text", "json"] },
