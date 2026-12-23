@@ -1,3 +1,4 @@
+import { allowConsoleLogin, bindDevice, deviceGeneration, deviceLoginBlocked, protectMobileSession, resumeDevice, trustEligible } from "../deviceAccess";
 import { currentLocale, localeState, translate } from "../i18n";
 import { formatShortTimestamp } from "./time-format.js";
 import { authState, authValid, endpointState } from "../stores";
@@ -22,6 +23,7 @@ function configureApiBase() {
   BASE_PATH = normalizeBasePath(hostBasePath());
   const origin = String(hostOrigin() || "").replace(/\/+$/, "");
   API_BASE = `${origin}${joinBasePath(BASE_PATH, "/api")}`;
+  bindDevice(API_BASE);
   ORIGIN = origin;
   WS_BASE = origin.replace(/^http(s?):/i, "ws$1:");
 }
@@ -72,7 +74,7 @@ function onAuthExpired(handler) {
 function handleUnauthorized(pathname, sentToken) {
   // A request of a session before this one (the person has logged in again since): its rejection
   // says nothing about the session there is now.
-  if (sentToken !== authState.token) return;
+  if (!sentToken || sentToken !== authState.token) return;
   authState.clear();
   sessionActivity.markBaseline("");
   // The console no longer takes this session: what it answered before goes with it.
@@ -83,7 +85,9 @@ function handleUnauthorized(pathname, sentToken) {
 }
 
 const sessionActivity = createSessionActivityTracker({
-  getAuth: () => authState,
+  // Device access has an absolute deadline. The expiry path obtains a
+  // signed replacement; gestures cannot slide it with a bearer alone.
+  getAuth: () => authState.device ? null : authState,
   isVisible,
   applyExpiry: (token, expiresAt) => authState.applyExpiry(token, expiresAt),
   renew: () => apiFetch("/auth/renew", { method: "POST", body: {} }),
@@ -114,6 +118,14 @@ function endSessionLogout() {
 }
 
 async function apiFetch(pathname, options = {}) {
+  // Cover both typed-password and password-free paths, including keyboard
+  // submit. Nothing may rebind the API or install a fence before dispatch.
+  if (pathname === "/auth/login" && protectMobileSession()) {
+    const generation = deviceGeneration();
+    if (!(await allowConsoleLogin(API_BASE)) || generation !== deviceGeneration() || deviceLoginBlocked()) {
+      throw networkFailure(new Error("Verify the trusted Console first"));
+    }
+  }
   const method = options.method || "GET";
   const headers = { ...(options.headers || {}) };
   const sentToken = authState.token;
@@ -128,6 +140,9 @@ async function apiFetch(pathname, options = {}) {
 
   // What fails here is typed (./request-error.js): no answer at all is `kind: "network"`, an answer
   // that is not a success `kind: "http"` with its `status`.
+  const requestBase = API_BASE;
+  const controller = pathname.startsWith("/auth/") ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 18000) : undefined;
   let resp;
   let raw;
   try {
@@ -135,12 +150,17 @@ async function apiFetch(pathname, options = {}) {
       method,
       headers,
       body,
+      redirect: "error",
+      signal: controller?.signal,
       cache: "no-store",
     });
     raw = await resp.text();
   } catch (cause) {
     throw networkFailure(cause);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
+  if (requestBase !== API_BASE || (!options.noAuth && sentToken && sentToken !== authState.token && resp.ok)) throw networkFailure(new Error("Session changed"));
   const parsed = raw ? safeJSON(raw, { error: raw }) : {};
   if (!resp.ok) {
     if (resp.status === 401 && !options.noAuth && resp.headers.get("X-MisterMorph-Proxy-Upstream") !== "1") {
@@ -177,6 +197,7 @@ async function apiFetchBlob(pathname, options = {}) {
   const resp = await fetch(`${API_BASE}${pathname}`, {
     method,
     headers,
+    redirect: "error",
     cache: options.cache || "no-store",
   });
   if (!resp.ok) {
@@ -189,7 +210,9 @@ async function apiFetchBlob(pathname, options = {}) {
     err.status = resp.status;
     throw err;
   }
-  return resp.blob();
+  const blob = await resp.blob();
+  if (sentToken && sentToken !== authState.token) throw networkFailure(new Error("Session changed"));
+  return blob;
 }
 
 async function fetchConsoleAuthConfig() {
@@ -201,14 +224,44 @@ async function fetchConsoleAuthConfig() {
  * Log in; without it (the router, the login page opening) a user who logged out by hand stays
  * logged out (`authState.loggedOut()`).
  */
-async function ensureConsoleSession({ manual = false } = {}) {
-  if (authValid.value) {
+async function ensureConsoleSession({ manual = false, checkTrusted = false } = {}) {
+  if (authValid.value && Date.parse(authState.expiresAt) > Date.now()) {
     return true;
   }
-  if (!manual && authState.loggedOut()) {
+  if (!manual && !checkTrusted && authState.loggedOut()) {
     return false;
   }
+  const generation = deviceGeneration();
+  if (trustEligible() && (checkTrusted || !authState.loggedOut())) {
+    const reply = await resumeDevice().catch(() => null);
+    if (generation !== deviceGeneration() || (!checkTrusted && authState.loggedOut())) return false;
+    if (authState.token && authValid.value) return true;
+    if (reply?.status === "ok" && reply.account === "console" && reply.access_token && Date.parse(reply.expires_at) > Date.now()) {
+      deviceLoginBlocked.set(false);
+      authState.device = true;
+      authState.token = reply.access_token;
+      authState.expiresAt = reply.expires_at;
+      authState.account = "console";
+      authState.save();
+      sessionActivity.markBaseline(authState.token);
+      return true;
+    }
+    // Only the native absence of a local identity may fall through. In
+    // particular, 401/403, 404/405 and 503 do not identify the server.
+    if (reply?.status !== "none" || deviceLoginBlocked()) {
+      deviceLoginBlocked.set(true);
+      authState.clear(); cacheClear();
+      if (reply?.status === "rejected") authState.markLoggedOut();
+      if (["rejected", "unsupported", "mismatch", "none"].includes(reply?.status)) return false;
+      throw networkFailure(new Error("Device check unavailable"));
+    }
+  }
+  // A deliberate recheck must never fall back to ordinary login.
+  if (checkTrusted || deviceLoginBlocked()) return false;
+  if (protectMobileSession() && !trustEligible() && !(await allowConsoleLogin(API_BASE))) return false;
+  if (generation !== deviceGeneration()) return false;
   const authConfig = await fetchConsoleAuthConfig();
+  if (generation !== deviceGeneration()) return false;
   if (authConfig?.password_required !== false) {
     return false;
   }
@@ -217,6 +270,7 @@ async function ensureConsoleSession({ manual = false } = {}) {
     body: {},
     noAuth: true,
   });
+  if (generation !== deviceGeneration()) return false;
   authState.token = typeof body.access_token === "string" ? body.access_token : "";
   authState.expiresAt = typeof body.expires_at === "string" ? body.expires_at : "";
   authState.account = typeof body.account === "string" ? body.account : "console";
@@ -559,6 +613,7 @@ export {
   beginSessionLogout,
   endSessionLogout,
   ensureConsoleSession,
+  fetchConsoleAuthConfig,
   loadEndpoints,
   ensureEndpointsLoaded,
   runtimeApiFetch,

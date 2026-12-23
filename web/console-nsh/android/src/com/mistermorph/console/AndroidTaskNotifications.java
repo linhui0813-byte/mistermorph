@@ -89,15 +89,50 @@ final class AndroidTaskNotifications implements TaskNotifier.Platform {
         });
     }
 
+    // Never leave a legacy plaintext token for the watcher to migrate after
+    // a logout. The next verified session will supply its own configuration.
+    static void forgetCredentials(Context context) throws java.io.IOException {
+        TaskNotifier watcher = notifier(context);
+        synchronized (watcher) {
+            watcher.abort();
+            SharedPreferences prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+            if (!prefs.edit().remove(TaskNotifier.TOKEN).remove(TaskNotifier.API).commit()) throw new java.io.IOException();
+            try { AndroidDeviceTrust.save(context,"notify","",null); }
+            catch (Exception failure) { throw new java.io.IOException(); }
+        }
+    }
+
+    private boolean unlocked() {
+        return !HuiReleases.PACKAGE.equals(context.getPackageName()) || AndroidDeviceTrust.unlocked(context);
+    }
+
     /* ---------- TaskNotifier.Platform ---------- */
 
     @Override
     public String get(String key) {
+        if (key.equals(TaskNotifier.TOKEN) && HuiReleases.PACKAGE.equals(context.getPackageName())) {
+            if (!unlocked()) return null;
+            try {
+                String api = preferences.getString(TaskNotifier.API, "");
+                String old = preferences.getString(key, null);
+                if (old != null) {
+                    AndroidDeviceTrust.save(context,"notify",api,old);
+                    preferences.edit().remove(key).commit();
+                }
+                return AndroidDeviceTrust.load(context,"notify",api);
+            } catch (Exception unavailable) { return null; }
+        }
         return preferences.getString(key, null);
     }
 
     @Override
     public void put(String key, String value) {
+        if (key.equals(TaskNotifier.TOKEN) && HuiReleases.PACKAGE.equals(context.getPackageName())) {
+            preferences.edit().remove(key).commit();
+            try { AndroidDeviceTrust.save(context,"notify",preferences.getString(TaskNotifier.API,""),value); }
+            catch (Exception unavailable) { preferences.edit().remove(TaskNotifier.API).commit(); }
+            return;
+        }
         if (value == null) preferences.edit().remove(key).apply();
         else preferences.edit().putString(key, value).apply();
     }
@@ -109,7 +144,7 @@ final class AndroidTaskNotifications implements TaskNotifier.Platform {
 
     @Override
     public boolean canNotify() {
-        return allowed(context);
+        return unlocked() && allowed(context);
     }
 
     /** The logo's line colour (design/brand), which tints the small icon in the shade. */
@@ -124,6 +159,7 @@ final class AndroidTaskNotifications implements TaskNotifier.Platform {
 
     @Override
     public void post(String tag, String title, String body, String topicID) {
+        if (!canNotify()) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
         String name = get(TaskNotifier.TEXT_CHANNEL);
@@ -135,6 +171,7 @@ final class AndroidTaskNotifications implements TaskNotifier.Platform {
         PendingIntent pressed = PendingIntent.getActivity(context, tag.hashCode(), open,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(context, CHANNEL)
+            .setVisibility(HuiReleases.PACKAGE.equals(context.getPackageName()) ? Notification.VISIBILITY_SECRET : Notification.VISIBILITY_PRIVATE)
             .setSmallIcon(smallIcon())
             .setColor(LINE)
             .setContentTitle(title)

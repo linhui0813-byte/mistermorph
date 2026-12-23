@@ -36,6 +36,11 @@ async function openHui(options: { enabled?: boolean; check?: unknown; install?: 
     location: "/e/default/settings/system",
     host: {
       "morph.shell.info": { version: "0.3.180", build: "3180", huiUpdates: options.enabled ?? true },
+      // The updater runs on a signed-in Hui phone with no saved pairing.
+      "morph.device.support": { storage: true, trust: true },
+      "morph.device.identity": { status: "none" },
+      "morph.device.load": { status: "none" },
+      "morph.device.save": true,
       "morph.hui.check": options.check ?? OFFER,
       "morph.hui.install": options.install ?? { status: "confirmation" },
     },

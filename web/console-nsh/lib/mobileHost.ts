@@ -1,3 +1,4 @@
+import { deviceCall, probeDevice, protectMobileSession, secureHui } from "./deviceAccess";
 // The `morph.*` host contract (lib/platform.ts) answered inside the app, for the phone apps.
 //
 // On the web, host.js answers it around the page; in the desktop app the GPUI shell does. A packaged
@@ -106,7 +107,7 @@ export function parseServer(raw: string): { origin: string; basePath: string; ad
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  if (!url.hostname) return null;
+  if (!url.hostname || url.username || url.password) return null;
   let basePath = url.pathname.replace(/\/+/g, "/").replace(/\/+$/, "");
   if (basePath === "") basePath = "/";
   const origin = `${url.protocol}//${url.host}`;
@@ -419,6 +420,7 @@ async function save(data: Record<string, unknown>): Promise<"saved" | "cancelled
   throw new Error("The file could not be saved.");
 }
 
+const AUTH_KEY = "mistermorph_console_auth_v1";
 async function bootData() {
   const keys = await Storage.keys().catch(() => [] as string[]);
   const values: Record<string, string> = {};
@@ -429,12 +431,26 @@ async function bootData() {
   kv = values;
   location = kv[LOCATION_KEY] || "/";
   const server = parseServer(kv[SERVER_KEY] || "");
+  const shell = await probeShell();
+  await probeDevice(server ? `${server.address}/api` : "", !!shell && "huiUpdates" in shell);
+  if (protectMobileSession() && !secureHui()) delete kv[AUTH_KEY];
+  if (secureHui()) {
+    const old = kv[AUTH_KEY];
+    delete kv[AUTH_KEY];
+    const stored = await deviceCall("load").catch(() => null);
+    if (typeof stored?.value === "string") kv[AUTH_KEY] = stored.value;
+    // Upgrade the one existing ordinary session only at the originally saved
+    // server. Never copy a bearer to a newly entered address or enroll it.
+    if (old && server && stored?.status === "none" && !kv.mistermorph_console_logged_out_v1) {
+      if (await deviceCall("save", { value: old }).catch(() => false) === true) kv[AUTH_KEY] = old;
+    }
+    if (old && (kv[AUTH_KEY] || kv.mistermorph_console_logged_out_v1)) await Storage.removeItem(AUTH_KEY);
+  }
   nativeVoice = await probeVoice();
   nativeLevel = await probeLevel();
   nativeAudio = await probeAudio();
   nativeNotify = await probeNotify();
   nativeSave = await probeSave();
-  const shell = await probeShell();
   nativeKeyboard = await askKeyboard();
   if (nativeKeyboard) {
     // A keyboard was connected or taken away while the app runs.
@@ -511,6 +527,13 @@ function kvSet(data: { area?: string; key?: string; value?: string | null }) {
     if (value === null || value === undefined) delete session[key];
     else session[key] = String(value);
     return null;
+  }
+  if (key === AUTH_KEY && protectMobileSession()) {
+    if (value == null) delete kv[key]; else kv[key] = value;
+    if (!secureHui()) return value == null ? Storage.removeItem(key) : null;
+    return deviceCall(value == null ? "clear" : "save", value == null ? {} : { value }).then((done) => {
+      if (done === true || value == null) return Storage.removeItem(key);
+    });
   }
   if (value === null || value === undefined) {
     delete kv[key];
@@ -597,7 +620,7 @@ async function upload(data: {
     form.append(data.field, file, file.name);
     body = form;
   }
-  const response = await fetch(data.url, { method: data.method || "POST", headers: data.headers ?? {}, body });
+  const response = await fetch(data.url, { redirect: "error", method: data.method || "POST", headers: data.headers ?? {}, body });
   // fetch reports no upload progress here: the whole file at once, when it is sent.
   emit("morph.file.progress", { id: data.id, loaded: file.size, total: file.size });
   return { ok: response.ok, status: response.status, statusText: response.statusText, body: await response.text() };

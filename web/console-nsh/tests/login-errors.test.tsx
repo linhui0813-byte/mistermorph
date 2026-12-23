@@ -195,7 +195,7 @@ test("without a password typed, a console that cannot be reached is still the se
   expect(app.texts().includes("Please enter password")).toBe(false);
 });
 
-test("logging in again clears what was said, typing a password only the password's line, and a changed server the server's", async () => {
+test("logging in again clears what was said, typing a password only the password's line, and switching servers clears the password", async () => {
   let answer: "offline" | "wrong" = "offline";
   const { app } = await openLogin({
     diagnosis: { kind: "dns" },
@@ -223,7 +223,7 @@ test("logging in again clears what was said, typing a password only the password
   await app.waitFor("id:login-password-error", { state: "gone" });
   expect(passwordMarked(app)).toBe(false);
 
-  // A server error again, then another server: nothing of the last one stays, and the password does.
+  // A server error again, then another server: the draft password must not travel to a different server.
   answer = "offline";
   await app.press("id:login-submit");
   await app.waitFor("id:login-server-error");
@@ -236,7 +236,7 @@ test("logging in again clears what was said, typing a password only the password
   await app.waitFor("id:login-server >> text:http://192.168.1.20:9080");
   expect(app.count("id:login-server-error")).toBe(0);
   expect(app.count("id:login-password-error")).toBe(0);
-  expect(app.value("id:login-password")).toBe("onetwo3");
+  expect(app.value("id:login-password")).toBe("");
 });
 
 test("closing the server dialog without saving keeps what was said of the server", async () => {

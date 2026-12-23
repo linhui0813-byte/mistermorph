@@ -51,6 +51,7 @@ public final class MorphApplication extends Application implements Application.A
     private final Map<Activity, Attached> attached = new WeakHashMap<>();
     private TaskNotifier notifier;
     private AndroidHuiUpdates huiUpdates;
+    private AndroidDeviceTrust deviceTrust;
 
     private static final class Attached {
         final VoiceController voice;
@@ -79,6 +80,7 @@ public final class MorphApplication extends Application implements Application.A
     @Override
     public void onCreate() {
         super.onCreate();
+        if (HuiReleases.PACKAGE.equals(getPackageName()) && Build.VERSION.SDK_INT >= 28) deviceTrust = new AndroidDeviceTrust(this);
         if (AndroidHuiUpdates.enabled(this)) huiUpdates = new AndroidHuiUpdates(this);
         AndroidVoicePlatform.clearLeftovers(this);
         notifier = AndroidTaskNotifications.notifier(this);
@@ -129,6 +131,7 @@ public final class MorphApplication extends Application implements Application.A
         });
         view.handle("morph.shell.info", (data, reply) -> reply.resolve(shellInfo()));
         if (huiUpdates != null) huiUpdates.attach(activity, view);
+        if (deviceTrust != null) deviceTrust.attach(activity, view);
         view.handle("morph.notify.state", (data, reply) -> reply.resolve(AndroidTaskNotifications.state(activity)));
         view.handle("morph.notify.request", (data, reply) -> AndroidTaskNotifications.request(activity, reply::resolve));
         view.handle("morph.notify.configure", (data, reply) -> {

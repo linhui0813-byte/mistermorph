@@ -369,7 +369,7 @@ export function PluginsPanel(props: PluginsPanelProps) {
       await previewArchive(async ({ url, headers }) => {
         const form = new FormData();
         form.append("file", file, entry.name);
-        const response = await fetch(url, { method: "POST", headers, body: form });
+        const response = await fetch(url, { redirect: "error", method: "POST", headers, body: form });
         return { ok: response.ok, status: response.status, statusText: response.statusText, body: await response.text() };
       });
       return;

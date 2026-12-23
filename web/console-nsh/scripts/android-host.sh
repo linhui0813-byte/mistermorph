@@ -126,6 +126,7 @@ EOF
       find "$tests" -name '*.java'
     } | sort >"$work/sources"
     "${java_home_bin}javac" -encoding UTF-8 -d "$work/classes" @"$work/sources"
+    "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.DeviceProofTest
     "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.HuiUpdaterTest "$work"
     "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.VoiceControllerTest
     "${java_home_bin}java" -cp "$work/classes" com.mistermorph.console.TaskNotifierTest

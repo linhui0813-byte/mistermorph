@@ -1,3 +1,4 @@
+import { allowConsoleLogin, deviceLoginBlocked, deviceRetryNeeded, deviceCall, deviceGeneration, forgetDevice, invalidateDevice, localRemovalError, protectMobileSession, removalWarning, warnRemoval, secureHui, trustEligible } from "../../lib/deviceAccess";
 // The login page: the console's password, then on to setup or the page that sent us here.
 // Without a password the console logs in by itself and this page only passes through, except after
 // the user logged out by hand: then it stays until Log in is pressed, which needs no password there.
@@ -16,7 +17,7 @@
 // line and 20 above the button. Nothing has a fixed height: an error pushes what follows down, the
 // page scrolls, and the error is scrolled to when it appears.
 import type { InputRef, ViewRef } from "nsh";
-import { effect, Image, reduceMotion, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import { cleanup, effect, Image, reduceMotion, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 // The brand's 128px drawing (design/brand/icons/aojashin/icon-circle-128.svg): the logo here is
 // 48pt, 96 device pixels on most screens, where the app's 64px drawing looks coarse.
 import loginLogo from "../../assets/images/app_logo_128.svg";
@@ -31,6 +32,7 @@ import {
   authState,
   endpointState,
   ensureConsoleSession,
+  fetchConsoleAuthConfig,
   loadEndpoints,
   markSessionBaseline,
   translate as t,
@@ -42,6 +44,7 @@ import { consoleSetupTargetEndpointRef, resolveConsoleSetupStage, setupEntryStag
 import { textScale } from "../../lib/stores/fontSizeStore.js";
 import { awaitingConnectionChoice, canChooseServer, diagnoseConnection, hasFeature, isMobile, origin, serverAddress } from "../../lib/platform";
 import { currentRoute, locationOf, navigate } from "../../lib/router";
+import { forgetSession } from "../../lib/logout";
 import { ServerDialog } from "./ServerDialog";
 
 /** A field's label on the card: mono caps, as the section's title. */
@@ -98,6 +101,42 @@ export function watchLoginLayout(watcher: ((part: string, frame: Frame) => void)
 
 export function LoginPage() {
   const password = signal("");
+  const offer = signal(false);
+  const trust = signal(false);
+  const retry = deviceRetryNeeded;
+  const message = signal(currentRoute().query.clearFailed ? localRemovalError : "");
+  async function checkOffer() {
+    const generation = deviceGeneration();
+    if (!trustEligible()) return;
+    const config = await fetchConsoleAuthConfig().catch(() => null);
+    if (generation === deviceGeneration()) offer.set(config?.password_required === true && config?.device_trust === true);
+  }
+  async function reconnect() {
+    if (busy()) return;
+    busy.set(true);
+    try {
+      if (deviceLoginBlocked() && authState.loggedOut()) {
+        // User-initiated retry after rejection. Never clear the logout marker
+        // until a fresh signed proof actually succeeds.
+        if (!(await ensureConsoleSession({ checkTrusted: true }))) return;
+      }
+      await navigate(currentRoute().query.redirect || "/", { replace: true, force: true });
+    } catch {
+      retry.set(true);
+    } finally { busy.set(false); }
+  }
+  async function forgetHere() {
+    if (busy()) return;
+    busy.set(true);
+    authState.markLoggedOut(); authState.clear();
+    forgetSession();
+    password.set(""); clearFault();
+    const removal = await forgetDevice(true);
+    trust.set(false); retry.set(false);
+    if (removal !== "blocked") void checkOffer();
+    message.set(removal === "blocked" ? localRemovalError : removalWarning() ? "Removed from this phone only." : "Device forgotten.");
+    busy.set(false);
+  }
   const busy = signal(false);
   // What the last login failed of, until it is cleared (see the top of the file).
   const fault = signal<LoginFault | null>(null);
@@ -129,6 +168,17 @@ export function LoginPage() {
   // The phone app has no server of its own, and the desktop app may use a remote one instead of its
   // own: the user chooses it in a dialog.
   const serverOpen = signal(false);
+  let delay = 2500;
+  // Only retry validation. Never resubmit a password or a previous user action.
+  effect(() => {
+    if (!secureHui() || !retry() || busy() || password() || serverOpen() || authState.loggedOut()) return;
+    const timer = setTimeout(() => {
+      delay = Math.min(delay * 2, 30000);
+      void reconnect();
+    }, delay);
+    cleanup(() => clearTimeout(timer));
+  });
+
   // The desktop app's first launch came here for a remote server (ConnectionChoicePage.tsx): no
   // local core runs and no address is saved yet, so there is no server to log in to. The dialog
   // takes the address, and Back goes to the choice again.
@@ -155,6 +205,10 @@ export function LoginPage() {
     const offline = error instanceof ApiError && error.kind === "network";
     const diagnosis = offline ? connectionDiagnosis(await diagnoseConnection(apiURL("/auth/config"))) : null;
     const found = classifyLoginFailure(error, diagnosis);
+    if (secureHui() && found.field !== "password") {
+      // Detailed server/proxy text can reflect submitted credentials.
+      found.detail = "";
+    }
     detailsOpen.set(false);
     if (found.field === "password") {
       fault.set({ field: "password", reason: found.reason as PasswordReason });
@@ -188,7 +242,7 @@ export function LoginPage() {
   }
 
   async function submit() {
-    if (busy()) return;
+    if (busy() || deviceLoginBlocked()) return;
     if ((isMobile() && !serverAddress()) || choosing()) {
       serverOpen.set(true);
       return;
@@ -209,6 +263,7 @@ export function LoginPage() {
         busy.set(false);
       }
     }
+    if (deviceLoginBlocked()) return;
     if (!password().trim()) {
       fault.set({ field: "password", reason: "required" });
       focusPassword();
@@ -217,15 +272,54 @@ export function LoginPage() {
     busy.set(true);
     clearFault();
     try {
-      const body = await apiFetch("/auth/login", { method: "POST", body: { password: password() }, noAuth: true });
+      invalidateDevice();
+      const generation = deviceGeneration();
+      const enroll = offer() && trust() && trustEligible();
+      const prepared = enroll ? await deviceCall("prepare") : null;
+      const key = prepared?.key;
+      if (generation !== deviceGeneration()) { busy.set(false); return; }
+      if (prepared?.status === "existing") deviceLoginBlocked.set(true);
+      if (enroll && !key) {
+        message.set("Could not prepare a secure key. Forget the previous device or sign in without trust.");
+        busy.set(false); return;
+      }
+      const extra = enroll ? { device_key: key, device_scope: apiURL("") } : {};
+      const body = await apiFetch("/auth/login", { method: "POST", body: { password: password(), ...extra }, noAuth: true });
+      if (generation !== deviceGeneration()) { busy.set(false); return; }
+      password.set("");
+      if (!body.access_token || (body.account && body.account !== "console")) throw new Error("Unexpected login response");
+      if (enroll) {
+        const committed = body.account === "console" && body.device_id && body.server_key &&
+          await deviceCall("commit", { key, id: body.device_id, pin: body.server_key }).catch(() => false) === true;
+        if (!committed) {
+          authState.markLoggedOut(); authState.clear();
+          const logout = await apiFetch("/auth/logout", { method: "POST", noAuth: true, headers: { Authorization: `Bearer ${body.access_token}` } }).catch(() => null);
+          if (!logout?.ok) await warnRemoval();
+          await forgetDevice(false);
+          message.set("Could not save device trust. Please sign in again.");
+          busy.set(false); return;
+        }
+      } else if (protectMobileSession()) {
+        // The request guard already required an empty pairing slot. Clear
+        // residual ordinary credentials before adopting the new session.
+        authState.markLoggedOut(); authState.clear();
+        if (await forgetDevice(true) === "blocked") {
+          await apiFetch("/auth/logout", { method: "POST", noAuth: true, headers: { Authorization: `Bearer ${body.access_token}` } }).catch(() => {});
+          message.set(localRemovalError);
+          busy.set(false); return;
+        }
+      }
+      authState.device = enroll;
       authState.token = body.access_token || "";
       authState.expiresAt = body.expires_at || "";
       authState.account = "console";
       authState.save();
       markSessionBaseline(authState.token);
-      await finishLogin();
+      if (secureHui()) await navigate(currentRoute().query.redirect || "/", { replace: true, force: true });
+      else await finishLogin();
     } catch (e) {
-      await failed(e);
+      if (deviceLoginBlocked()) password.set("");
+      else await failed(e);
       busy.set(false);
       return;
     }
@@ -239,21 +333,26 @@ export function LoginPage() {
       serverOpen.set(true);
       return;
     }
-    if (stay()) {
-      focusPassword();
-      return;
-    }
+    if (deviceLoginBlocked()) return;
     busy.set(true);
     try {
-      if (await ensureConsoleSession()) {
-        await finishLogin();
+      if (retry() || stay() || authState.loggedOut()) {
+        if (protectMobileSession() && !(await allowConsoleLogin(apiURL("")))) return;
+        void checkOffer();
+        focusPassword();
+        return;
       }
-    } catch (e) {
-      console.warn("automatic login failed", (e as Error)?.message);
+      void checkOffer();
+      if (await ensureConsoleSession()) {
+        if (secureHui()) await navigate(currentRoute().query.redirect || "/", { replace: true, force: true });
+        else await finishLogin();
+      }
+    } catch {
+      retry.set(true);
     } finally {
       busy.set(false);
     }
-    if (!authState.token) focusPassword();
+    if (!authState.token && !deviceLoginBlocked()) focusPassword();
   }
 
   // Vue: centred, 24/16 padding and 10vh under it; on phones (<=480) it sits 12vh from the top.
@@ -427,8 +526,30 @@ export function LoginPage() {
                   </View>
                 </If>
               </View>
+              <If when={deviceLoginBlocked() && !retry()}>
+                <View class="mt-3 gap-2" testID="device-server-mismatch">
+                  <Text role="alert" class="text-sm text-danger">Can’t verify the trusted Console. Password sign-in is blocked. Check the tunnel and retry, or forget this device before signing in again.</Text>
+                  <Button variant="outlined" label="Check trusted server" testID="device-check-server" disabled={busy()} onPress={() => void reconnect()} />
+                </View>
+              </If>
+              <If when={retry()}>
+                <View class="mt-3 gap-2">
+                  <Text role="alert" class="text-sm text-subtle">{deviceLoginBlocked() ? "Can’t verify the trusted Console. Password sign-in is blocked. Check the connection and retry." : "Can’t verify your session. Check the connection and retry."}</Text>
+                  <Button variant="outlined" label="Retry connection" testID="session-retry" disabled={busy()} onPress={() => void reconnect()} />
+                </View>
+              </If>
+              <If when={offer() && !deviceLoginBlocked()}>
+                <View class="mt-3 gap-2">
+                  <Button variant="outlined" label={trust() ? "✓ Trust this device" : "Trust this device"} disabled={busy()} testID="trust-device" onPress={() => trust.set(!trust())} />
+                  <Text class="text-xs text-subtle">{trust() ? "On · Anyone who unlocks this phone can sign in. Log out to forget it." : "Off · Only turn on for your personal phone."}</Text>
+                </View>
+              </If>
+              <If when={secureHui() && (retry() || Boolean(message()) || removalWarning() || deviceLoginBlocked())}>
+                <Button variant="plain" label="Forget this device" testID="device-forget" disabled={busy()} onPress={() => void forgetHere()} />
+              </If>
+              <If when={message()}><Text class="text-sm text-subtle">{message()}</Text></If>
               <View class="mt-5" onLayout={probe ? (event) => probe("submit", event.bounds) : undefined}>
-                <Button variant="primary" size="md" block label={t("login_button")} loading={busy()} testID="login-submit" onPress={() => void submit()} />
+                <Button variant="primary" size="md" block label={t("login_button")} loading={busy()} disabled={deviceLoginBlocked()} testID="login-submit" onPress={() => void submit()} />
               </View>
             </View>
           </ObserveSection>
@@ -470,6 +591,9 @@ export function LoginPage() {
           onClose={() => serverOpen.set(false)}
           onSaved={() => {
             serverOpen.set(false);
+            if (server() !== serverOf()) {
+              password.set(""); trust.set(false); offer.set(false); retry.set(false); message.set("");
+            }
             server.set(serverOf());
             // Another server (or the same one, looked at again): what was said of the last one is over.
             if (serverFault()) clearFault();

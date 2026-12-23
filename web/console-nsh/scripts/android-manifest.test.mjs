@@ -243,3 +243,13 @@ test("only a standalone Hui APK can request an update, through a private session
     assert.doesNotMatch(other, /REQUEST_INSTALL_PACKAGES|HuiInstallReceiver/);
   }
 });
+
+test("Hui never backs up device credentials, including an inherited backup opt-in", () => {
+  const hui = NSH_MANIFEST.replace('package="com.mistermorph.console"', 'package="com.mistermorph.console.hui"');
+  for (const input of [hui, hui.replace('<application ', '<application android:allowBackup="true" ')]) {
+    const out = patchManifest(input,"apk");
+    assert.match(out,/android:allowBackup="false"/);
+    assert.doesNotMatch(out,/android:allowBackup="true"/);
+    assert.equal(patchManifest(out,"apk"),out);
+  }
+});

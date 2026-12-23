@@ -117,6 +117,7 @@ final class MultipartUpload {
             tail = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
         }
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
         connection = conn;
         try {
             if (aborted) throw new IOException("aborted");

@@ -56,6 +56,7 @@ export function patchManifest(xml, format, store = "") {
   // Only build-hui-android.sh's standalone APK. Bundles (including Play review installs)
   // and ordinary Android get neither the permission nor the session callback.
   if (format === "apk" && store === "" && /<manifest\b[^>]*\spackage\s*=\s*(["'])com\.mistermorph\.console\.hui\1/.test(out)) {
+    out = out.replace(/<application\b[^>]*>/, (tag) => tag.replace(/\s+android:allowBackup\s*=\s*(?:"[^"]*"|'[^']*')/g, "").replace(/>$/, ' android:allowBackup="false">'));
     if (!out.includes(REQUEST_INSTALL)) {
       out = out.replace(/<application\b/, '<uses-permission android:name="' + REQUEST_INSTALL + '" />\n    <application');
     }

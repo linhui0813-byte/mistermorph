@@ -10,9 +10,15 @@ const AUTH_STORAGE_KEY = "mistermorph_console_auth_v1";
 const LOGGED_OUT_KEY = "mistermorph_console_logged_out_v1";
 
 const authState = reactiveRecord(
-  { token: "", expiresAt: "", account: "console" },
+  { token: "", expiresAt: "", account: "console", device: false },
   {
     save() {
+      if (this.device) {
+        // The non-exportable device key is the only persistent login.
+        localStore.removeItem(AUTH_STORAGE_KEY);
+        localStore.removeItem(LOGGED_OUT_KEY);
+        return;
+      }
       localStore.setItem(
         AUTH_STORAGE_KEY,
         JSON.stringify({ token: this.token, expiresAt: this.expiresAt, account: this.account }),
@@ -29,6 +35,7 @@ const authState = reactiveRecord(
       return localStore.getItem(LOGGED_OUT_KEY) === "1";
     },
     clearInMemory() {
+      this.device = false;
       this.token = "";
       this.expiresAt = "";
       this.account = "console";
@@ -72,6 +79,7 @@ const authState = reactiveRecord(
      * Returns "cleared" | "renewed" | "switched" | "unchanged".
      */
     syncFromStorage() {
+      if (this.device) return "unchanged";
       const raw = localStore.getItem(AUTH_STORAGE_KEY);
       if (!raw) {
         if (this.token || this.expiresAt) {
@@ -112,6 +120,7 @@ const authState = reactiveRecord(
       return extended ? "renewed" : "unchanged";
     },
     hydrate() {
+      if (this.loggedOut()) return;
       const raw = localStore.getItem(AUTH_STORAGE_KEY);
       if (!raw) {
         return;

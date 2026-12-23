@@ -1,6 +1,6 @@
 // The entry: read the host's boot data, restore the session and the language, start the router,
 // then mount the frame. Page logic lives in pages/, shared state in lib/.
-import { effect, keyboardFrame, mount, platform, safeArea, token, untracked, View } from "nsh";
+import { effect, keyboardFrame, mount, platform, safeArea, token, untracked, Text, View } from "nsh";
 import "./lib/pageFrame";
 import "./assets/fonts/ibm-plex-sans-latin-400-normal.woff2";
 import "./assets/fonts/ibm-plex-sans-latin-400-italic.woff2";
@@ -10,6 +10,8 @@ import "./assets/fonts/ibm-plex-mono-latin-400-normal.woff2";
 import "./assets/fonts/ibm-plex-mono-latin-500-normal.woff2";
 import { Scrollbar } from "nsh/base";
 import { SCROLLBAR } from "./components/motion/ScrollEdges";
+import { acknowledgeRemoval, removalWarning } from "./lib/deviceAccess";
+import { Button } from "./components/ui";
 import { Shell } from "./components/Shell";
 import { authState, configureApiBase, endpointState, localeState } from "./lib/core/context.js";
 import { chatModeState, composerModeState, fontSizeState, themeState, voiceVisualState } from "./lib/stores/index.js";
@@ -17,7 +19,7 @@ import { currentLocale } from "./lib/i18n/index.js";
 import { installSystemNotifications } from "./lib/core/system-notifications.js";
 import { startCache } from "./lib/cache";
 import { boot, isMobile, reportFrontendReady, setDocumentLanguage, setThemeColor, startVisibilityTracking } from "./lib/platform";
-import { route, router, startRouter } from "./lib/router";
+import { route, router, sessionCovered, startRouter } from "./lib/router";
 import { inShellless, inStandalone, startShell, systemInsets } from "./lib/shell";
 import { iosFrameInsets } from "./lib/systemInsets";
 import { incognitoBarShown } from "./components/frame/IncognitoBar";
@@ -76,7 +78,13 @@ function App() {
     // On Android the surface also runs under the status and navigation bars: the frame keeps the
     // pages out from under them.
     <View class={`flex-1 ${incognitoBarShown() ? "bg-foreground" : "bg-paper"}`} style={frameStyle()} testID={frameTestID()} {...swipeBack}>
-      <If when={route()}>
+      <If when={route() && !sessionCovered()}>
+        <If when={removalWarning()}>
+          <View class="gap-1 px-4 py-2 bg-card" testID="device-removal-warning">
+            <Text role="alert" class="text-sm text-foreground">Could not confirm removal. On another signed-in Console, open Settings → General → Trusted devices and revoke this phone on the original server.</Text>
+            <Button variant="outlined" label="Dismiss warning" testID="device-removal-ack" onPress={() => void acknowledgeRemoval().catch(() => {})} />
+          </View>
+        </If>
         <Shell shellless={inShellless()} standalone={inStandalone()}>
           <PageView />
         </Shell>

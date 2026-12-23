@@ -27,6 +27,8 @@ public final class TaskNotifierTest {
     private static final List<String> failures = new ArrayList<>();
 
     public static void main(String[] args) throws Exception {
+        run("locked before poll: no token read or request", TaskNotifierTest::locked);
+        run("lock during a title request: no private notification", TaskNotifierTest::lockDuringTitle);
         run("JSON answers are read", TaskNotifierTest::json);
         run("away: a chat completion is told once, with its topic's name and status", TaskNotifierTest::toldOnce);
         run("the leaving is where the watch starts; the cursor follows", TaskNotifierTest::cursor);
@@ -92,6 +94,7 @@ public final class TaskNotifierTest {
         final Map<String, String> saved;
         volatile long now = 1_000_000;
         volatile boolean allowed = true;
+        int tokenReads;
         final List<Posted> posted = Collections.synchronizedList(new ArrayList<>());
         final List<Long> scheduled = Collections.synchronizedList(new ArrayList<>());
 
@@ -105,6 +108,7 @@ public final class TaskNotifierTest {
 
         @Override
         public String get(String key) {
+            if (TaskNotifier.TOKEN.equals(key)) tokenReads++;
             return saved.get(key);
         }
 
@@ -374,6 +378,30 @@ public final class TaskNotifierTest {
             notifier.background();
             equal(platform.lastScheduled(), TaskNotifier.STOP, "leaving signed out watches nothing");
             equal(server.requests.size(), 0, "nothing asked signed out");
+        }
+    }
+
+    static void locked() throws Exception {
+        try (FakeServer server = new FakeServer()) {
+            FakePlatform platform = new FakePlatform();
+            TaskNotifier notifier = away(platform, server);
+            platform.allowed = false;
+            int reads = platform.tokenReads;
+            equal(notifier.poll(0), TaskNotifier.Next.STOP, "locked");
+            equal(platform.tokenReads, reads, "must gate the credential before loading");
+            equal(server.requests.size(), 0, "no poll");
+            equal(platform.saved.get(TaskNotifier.TOKEN), "token-1", "not a logout");
+        }
+    }
+
+    static void lockDuringTitle() throws Exception {
+        try (FakeServer server = new FakeServer()) {
+            FakePlatform platform = new FakePlatform();
+            TaskNotifier notifier = away(platform, server);
+            server.onTitle = () -> platform.allowed = false;
+            server.answer(200, page(1, 0, event("late", "topic-1", "done")));
+            notifier.poll(0);
+            equal(platform.posted.size(), 0, "locked after request");
         }
     }
 

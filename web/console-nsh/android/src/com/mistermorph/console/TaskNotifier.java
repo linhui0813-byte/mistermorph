@@ -133,7 +133,7 @@ final class TaskNotifier {
     /** The app left the front: watch from now, if there is a session and notifications are allowed. */
     synchronized void background() {
         foreground = false;
-        if (!configured() || !platform.canNotify()) {
+        if (!platform.canNotify() || !configured()) {
             stopWatching();
             return;
         }
@@ -216,10 +216,10 @@ final class TaskNotifier {
         String token;
         String query;
         synchronized (this) {
-            if (foreground) return Next.STOP;
+            if (foreground || !platform.canNotify()) return Next.STOP;
             if (!configured()) return stopped();
             long away = awayFor();
-            if (away < 0 || away > WATCH_LIMIT_MS || !platform.canNotify()) return stopped();
+            if (away < 0 || away > WATCH_LIMIT_MS) return stopped();
             api = value(API);
             token = value(TOKEN);
             StringBuilder q = new StringBuilder("?wait=").append(Math.max(0, waitSeconds)).append("&since_ms=").append(away);
@@ -237,6 +237,7 @@ final class TaskNotifier {
         List<Map<?, ?>> fresh = new ArrayList<>();
         boolean active;
         synchronized (this) {
+            if (foreground || !platform.canNotify()) return Next.STOP;
             // Configured anew while asking: ask again with the new settings.
             if (!token.equals(value(TOKEN)) || !api.equals(value(API))) return Next.AGAIN;
             if (response.status == 401 || response.status == 403) {
@@ -286,7 +287,7 @@ final class TaskNotifier {
         if (!claim(id)) return;
         if (foreground || !platform.canNotify()) return;
         String title = topicTitle(api, token, topicID);
-        if (foreground) return;
+        if (foreground || !platform.canNotify() || !token.equals(value(TOKEN)) || !api.equals(value(API))) return;
         String body = value("done".equals(status) ? TEXT_DONE : TEXT_FAILED);
         if (body.isEmpty()) body = "done".equals(status) ? "Task finished" : "Task failed";
         try {
@@ -407,11 +408,13 @@ final class TaskNotifier {
 
     private Response get(String address, String token, int timeoutMs) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(address).openConnection();
+        conn.setInstanceFollowRedirects(false);
         connection = conn;
         try {
             conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, timeoutMs));
             conn.setReadTimeout(timeoutMs);
             conn.setUseCaches(false);
+            if (foreground || !platform.canNotify() || token.isEmpty() || !token.equals(value(TOKEN))) throw new IOException();
             conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("Accept", "application/json");
             int status = conn.getResponseCode();
