@@ -177,15 +177,15 @@ test("a phone comes back from a thread to Solo with the workspace sheet shut, by
   await app.press("id:chat-back");
   await app.waitFor("text:Solo answers here.");
   expect(sheetShown(app)).toBe(false);
-  // Back persisted the dismissal. Entering Solo also resets the preference, even when hidden.
-  expect(panelKept(app)).toEqual(["false", "false"]);
+  // Back already persisted the dismissal. Solo keeps it closed without another write.
+  expect(panelKept(app)).toEqual(["false"]);
   // The sheet still opens over Solo, and stays until it is closed.
   await app.waitFor("id:chat-back", { state: "gone" });
   await app.press("id:chat-workspace-toggle");
   await app.waitFor("id:chat-workspace-panel");
   await app.wait(400);
   expect(sheetShown(app)).toBe(true);
-  expect(panelKept(app)).toEqual(["false", "false", "true"]);
+  expect(panelKept(app)).toEqual(["false", "true"]);
 });
 
 test("a phone coming back to Solo keeps the panel as shut also when it was not open", async () => {
