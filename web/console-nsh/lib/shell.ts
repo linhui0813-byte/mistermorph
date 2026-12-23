@@ -427,7 +427,7 @@ export function goOverview() {
 }
 
 function preloadSharedResources() {
-  if (inShellless() || inSetup() || !authValid.value) return;
+  if (!route() || inShellless() || inSetup() || !authValid.value) return;
   const endpointRef = String(endpointState.selectedRef || "").trim();
   if (!endpointRef) return;
   const contacts = useContactsStore();
@@ -441,7 +441,7 @@ function preloadSharedResources() {
 }
 
 async function refreshEndpointsAndPreload() {
-  if (!inShellless() && authValid.value) {
+  if (route() && !inShellless() && authValid.value) {
     if (endpointState.items.length > 0) {
       endpointState.ensureEndpointSelection();
     } else {

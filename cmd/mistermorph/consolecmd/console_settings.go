@@ -598,6 +598,12 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "WeCom revocation could not be confirmed")
 		return
 	}
+	if req.NewPassword != nil || req.ClearPassword || devicePasswordChanged(snapshot.Data, serialized) {
+		if err := s.disableDevices(); err != nil {
+			writeError(w, 503, "device revocation unavailable")
+			return
+		}
+	}
 	if err := configstore.WriteFileBy(configPath, serialized, configstore.ByConsole); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

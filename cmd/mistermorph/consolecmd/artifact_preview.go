@@ -31,6 +31,7 @@ type artifactPreviewRenewRequest struct {
 }
 
 type artifactPreviewTicket struct {
+	Parent      string `json:"-"`
 	EndpointRef string
 	DirName     string
 	TopicID     string
@@ -146,6 +147,7 @@ func (s *server) handleArtifactPreviewTicket(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	item.Parent = s.ticketParent(r)
 	ticket, expiresAt, err := s.artifactPreviews.Create(item, artifactPreviewTicketTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create preview ticket")
@@ -179,7 +181,7 @@ func (s *server) handleArtifactPreviewTicketRenew(w http.ResponseWriter, r *http
 		return
 	}
 	item, expiresAt, ok := s.artifactPreviews.Renew(ticket, artifactPreviewTicketTTL)
-	if !ok {
+	if !ok || !s.parentActive(item.Parent) {
 		writeError(w, http.StatusUnauthorized, "preview ticket expired")
 		return
 	}
@@ -242,7 +244,7 @@ func (s *server) handleArtifactPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, ok := s.artifactPreviews.Validate(ticket)
-	if !ok {
+	if !ok || !s.parentActive(item.Parent) {
 		writeError(w, http.StatusUnauthorized, "preview ticket expired")
 		return
 	}

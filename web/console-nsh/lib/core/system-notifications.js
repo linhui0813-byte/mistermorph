@@ -1,3 +1,4 @@
+import { secureHui, verifiedAccess } from "../deviceAccess";
 import { effect, untracked } from "nsh";
 
 import {
@@ -86,6 +87,9 @@ export async function showSystemNotification(event, host = systemNotificationHos
 }
 
 // router is { push(path) }: what a pressed task notification navigates with.
+function usableSession() {
+  return authValid.value && (!secureHui() || verifiedAccess() === authState.token);
+}
 export function installSystemNotifications(router) {
   if (installed) {
     return;
@@ -100,7 +104,7 @@ export function installSystemNotifications(router) {
       onOpened: onNotificationOpened,
       api: () => API_BASE,
       token: () => authState.token,
-      signedIn: () => authValid.value,
+      signedIn: usableSession,
       language: () => localeState.lang,
       translate,
       topicExists: async (topicID) => Boolean(await localTopic(topicID)),
@@ -108,7 +112,7 @@ export function installSystemNotifications(router) {
     });
   }
   effect(() => {
-    const valid = authValid.value;
+    const valid = usableSession();
     untracked(() => {
       if (valid) {
         void connectNotificationSocket(router);
@@ -120,7 +124,7 @@ export function installSystemNotifications(router) {
 }
 
 async function connectNotificationSocket(router) {
-  if (!authValid.value || activeSocket) {
+  if (!usableSession() || activeSocket) {
     return;
   }
   clearReconnectTimer();

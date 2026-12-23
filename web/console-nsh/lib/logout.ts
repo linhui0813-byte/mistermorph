@@ -1,3 +1,4 @@
+import { forgetDevice, secureHui } from "./deviceAccess";
 // Logging out of the console, from wherever a page offers it (Settings › General, the UI component
 // gallery's header): the console ends the session, and this device forgets it and what it was
 // shown, then shows the login page in place of the page it left. Only the session and the router:
@@ -8,7 +9,7 @@ import { invalidateResource } from "./core/resources.js";
 import { forgetKeptComposerDrafts } from "./composerDrafts";
 import { useContactsStore } from "./stores/contactsStore.js";
 import { usePersonaStore } from "./stores/personaStore.js";
-import { navigate } from "./router";
+import { navigate, sessionCovered } from "./router";
 
 /**
  * The session is over (logged out, or the phone app pointed at another server): nothing it was
@@ -31,11 +32,17 @@ export function forgetSession() {
  */
 export async function logOut(): Promise<void> {
   beginSessionLogout();
+  authState.markLoggedOut();
+  const wasTrusted = authState.device;
+  const forgetting = forgetDevice(wasTrusted);
+  const logout = wasTrusted ? null : apiFetch("/auth/logout", { method: "POST", noAuth: true, headers: { Authorization: `Bearer ${authState.token}` } });
+  if (secureHui()) { sessionCovered.set(true); authState.clear(); }
   try {
-    await apiFetch("/auth/logout", { method: "POST" });
+    if (logout) await logout;
   } catch (error) {
-    console.warn("logout:", (error as Error)?.message || error);
+    // An ordinary offline logout still ends all local access.
   } finally {
+    const blocked = (await forgetting) === "blocked";
     authState.clear();
     markSessionBaseline("");
     // Logged out by hand: the login page stays, even for a console without a password.
@@ -43,7 +50,7 @@ export async function logOut(): Promise<void> {
     endSessionLogout();
     // Logged out: nothing this account was shown stays on the device.
     forgetSession();
-    await navigate("/login", { replace: true, force: true });
+    await navigate(blocked ? "/login?clearFailed=1" : "/login", { replace: true, force: true });
   }
 }
 

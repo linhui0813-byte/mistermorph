@@ -196,6 +196,10 @@ func (s *server) handleNotificationEvents(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if !s.parentActive(s.ticketParent(r)) {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, page)
 }

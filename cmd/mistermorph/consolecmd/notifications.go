@@ -163,11 +163,12 @@ func (s *server) handleNotificationWebSocket(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "missing ticket")
 		return
 	}
-	if _, ok := s.streamTickets.Validate(ticket); !ok {
+	parent, ok := s.consumeTicket(ticket)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	s.streamTickets.Delete(ticket)
+
 	events, unsubscribe := s.localRuntime.notificationHub.Subscribe()
 	defer unsubscribe()
 
@@ -213,11 +214,17 @@ func (s *server) handleNotificationWebSocket(w http.ResponseWriter, r *http.Requ
 			if !ok {
 				return
 			}
+			if !s.parentActive(parent) {
+				return
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(event); err != nil {
 				return
 			}
 		case <-pingTicker.C:
+			if !s.parentActive(parent) {
+				return
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return

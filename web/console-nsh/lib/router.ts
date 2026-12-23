@@ -1,3 +1,4 @@
+import { secureHui, deviceLoginBlocked, verifiedAccess, deviceRetryNeeded, deviceGeneration } from "./deviceAccess";
 // One current location, as vue-router had it, with the same paths and the same guard: a session,
 // a setup that is complete, and an endpoint that can be selected, before any workspace page.
 // On the web it mirrors the address bar (lib/platform.ts); the desktop app keeps it in memory.
@@ -321,6 +322,7 @@ async function guard(to: Route, settled: Array<() => void>): Promise<true | stri
     return true;
   }
   const loginRedirect = withQuery("/login", { redirect: to.fullPath });
+  const retry = withQuery("/login", { redirect: to.fullPath, retry: "1" });
   const toPagePath = pagePath(to.path);
   const requestedEndpointRef = to.meta.endpointScoped ? endpointRefFromRouteParam(to.params.endpoint_ref) : "";
   if (to.meta.endpointScoped) {
@@ -332,39 +334,48 @@ async function guard(to: Route, settled: Array<() => void>): Promise<true | stri
       return withQuery(endpointRoutePath(requestedEndpointRef, toPagePath), to.query, to.hash);
     }
   }
-  if (!authValid.value) {
+  // A failure to reach the Console is not a rejection. Lock the UI, retain
+  // the saved credential and retry only the read, never a failed mutation.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let sent = "";
+    let paired = false;
+    const generation = deviceGeneration();
     try {
-      if (!(await ensureConsoleSession())) {
+      if (!authValid.value && !(await ensureConsoleSession())) return loginRedirect;
+      sent = authState.token;
+      paired = authState.device;
+      const me = await apiFetch("/auth/me");
+      if (!sent || sent !== authState.token) return retry;
+      if (!me || me.authenticated === false || (!me.account && me.authenticated !== true)) return retry;
+      if (secureHui() && me.account !== "console") {
+        authState.clear(); authState.markLoggedOut(); cacheClear(); clearConsoleUser();
+        // An unsigned /me answer must not erase a pairing on a tunnel
+        // that changed targets just after a successful proof.
+        if (paired) deviceLoginBlocked.set(true);
         return loginRedirect;
       }
-    } catch {
-      return loginRedirect;
-    }
-  }
-  const readMe = async () => {
-    const sentToken = authState.token;
-    const me = await apiFetch("/auth/me");
-    settled.push(() => {
-      authState.applyFromMe(sentToken, me);
-    });
-    // The name the Console's user is addressed by comes with the session, from the server. Set
-    // here: where Setup starts is decided on it below, and it is the session's, the same for
-    // whichever navigation asks.
-    applyConsoleUserFromMe(me);
-  };
-  try {
-    await readMe();
-  } catch {
-    authState.clear();
-    clearConsoleUser();
-    try {
-      if (await ensureConsoleSession()) {
-        await readMe();
-      } else {
+      settled.push(() => {
+        if (sent !== authState.token) return;
+        authState.applyFromMe(sent, me);
+        verifiedAccess.set(sent);
+      });
+      applyConsoleUserFromMe(me);
+      break;
+    } catch (error) {
+      if ((error as {status?: number})?.status !== 401) return retry;
+      // A late 401 is never a reason to wipe or forget another login.
+      if (authState.token || generation !== deviceGeneration()) {
+        if (!attempt && sent && authState.token && sent !== authState.token) continue;
+        return retry;
+      }
+      clearConsoleUser();
+      if (attempt) {
+        if (secureHui()) {
+          authState.markLoggedOut();
+          if (paired) deviceLoginBlocked.set(true);
+        }
         return loginRedirect;
       }
-    } catch {
-      return loginRedirect;
     }
   }
   try {
@@ -411,6 +422,7 @@ async function guard(to: Route, settled: Array<() => void>): Promise<true | stri
 
 /* ---------- state ---------- */
 
+export const sessionCovered = signal(false);
 const current = signal<Route | null>(null);
 const pending = signal("");
 let navigationSeq = 0;
@@ -497,7 +509,12 @@ function commit(next: Route, mode: "push" | "replace" | "none", step: Step) {
     pending.set("");
     lastNavigation.set({ seq: ++commitSeq, from, to: next, kind: step.kind, motion, step: step.way ?? null });
     openedFrom.set(step.tab ? null : nextTopicOrigin(untracked(openedFrom), from, next));
+    if (next.path === "/login") {
+      verifiedAccess.set("");
+      deviceRetryNeeded.set(next.query.retry === "1");
+    }
     current.set(next);
+    if (isVisible()) sessionCovered.set(false);
   });
   if (mode !== "none") writeHistory(mode, next.fullPath);
   if (from !== null && next.meta.public !== true && next.path !== "/login") {
@@ -520,7 +537,7 @@ async function run(location: string, mode: "push" | "replace" | "none", hops = 0
     decision = await guard(to, settled);
   } catch (error) {
     console.warn("navigation failed", to.fullPath, (error as Error)?.message || error);
-    decision = true;
+    decision = withQuery("/login", { redirect: to.fullPath, retry: "1" });
   }
   if (seq !== navigationSeq) return; // A newer navigation took over.
   for (const apply of settled) apply();
@@ -531,6 +548,9 @@ async function run(location: string, mode: "push" | "replace" | "none", hops = 0
       return;
     }
     return run(decision, mode === "none" ? "replace" : mode, hops + 1, step);
+  }
+  if (!to.meta.public && (!authState.token || !authValid.value)) {
+    return run(withQuery("/login", { redirect: to.fullPath }), "replace", hops + 1, step);
   }
   commit(to, mode, step);
 }
@@ -691,8 +711,23 @@ export function startRouter() {
     untracked(scheduleSessionExpiry);
   });
   // Timers do not run while a computer sleeps, so check again when the page comes back.
+  let suspended = false;
   onVisibilityChange(() => {
-    if (isVisible()) scheduleSessionExpiry();
+    if (!isVisible()) {
+      if (secureHui() && !current()?.meta.public) { suspended = true; sessionCovered.set(true); }
+      return;
+    }
+    scheduleSessionExpiry();
+    if (!suspended) return;
+    suspended = false;
+    const here = current();
+    if (here && !here.meta.public) {
+      // A tunnel can return at the same address with a different destination.
+      // Prove possession on both sides again before reusing this route.
+      if (authState.device) { verifiedAccess.set(""); authState.clearInMemory(); }
+      void navigate(here.fullPath, { replace: true, force: true });
+    }
+    else sessionCovered.set(false);
   });
   onHistoryPop((location) => {
     // A step between entries of the address shown is not a navigation: a browser tells the page

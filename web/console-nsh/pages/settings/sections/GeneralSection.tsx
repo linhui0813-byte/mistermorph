@@ -3,6 +3,7 @@
 // and, in a web browser, installing the selected agent as an app. Setup is opened again from here too:
 // its steps are this device's appearance and the selected agent's own.
 import { Text, untracked, View } from "nsh";
+import { TrustedDevices } from "../../../components/settings/TrustedDevices";
 import { Button } from "../../../components/ui";
 import { localeState, voiceVisualState } from "../../../lib/stores/index.js";
 import { VOICE_VISUALS } from "../../../lib/stores/voiceVisualStore.js";
@@ -131,6 +132,7 @@ export function GeneralSection(props: { s: SettingsStore }) {
           <If when={hasFeature("networkProxy")}>
             <NetworkProxySetting />
           </If>
+          <TrustedDevices />
           <SettingRow title={t("settings_session_title")} note={t("settings_session_hint")}>
             <Button
               variant="outlined"

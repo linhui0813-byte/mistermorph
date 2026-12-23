@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -62,6 +63,7 @@ func (v *passwordVerifier) Verify(candidate string) bool {
 }
 
 type tokenSession struct {
+	Parent    string
 	ExpiresAt time.Time
 }
 
@@ -243,8 +245,16 @@ func (s *sessionStore) Validate(token string) (time.Time, bool) {
 	if s == nil || strings.TrimSpace(token) == "" {
 		return time.Time{}, false
 	}
-	hash := tokenHash(token)
+	return s.validateHash(tokenHash(token))
+}
+func (s *sessionStore) validateHash(hash string) (time.Time, bool) {
+	expires, ok, _ := s.checkHash(hash, true)
+	return expires, ok
+}
 
+// A database outage is not evidence that a credential was rejected. An
+// unavailable device authority must never admit a device-bound session.
+func (s *sessionStore) checkHash(hash string, devices bool) (time.Time, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.nowUTC()
@@ -256,23 +266,26 @@ func (s *sessionStore) Validate(token string) (time.Time, bool) {
 			}
 		}
 		var raw string
-		if err := s.db.QueryRowContext(ctx, `SELECT expires_at FROM console_sessions WHERE token_hash = ?`, hash).Scan(&raw); err != nil {
-			return time.Time{}, false
+		if err := s.db.QueryRowContext(ctx, `SELECT expires_at FROM console_sessions WHERE token_hash = ? AND (device_id IS NULL OR ?)`, hash, devices).Scan(&raw); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				return time.Time{}, false, err
+			}
+			return time.Time{}, false, nil
 		}
 		expiresAt, err := agentdb.ParseTime(raw)
 		if err != nil || !expiresAt.After(now) {
 			_, _ = s.db.ExecContext(ctx, `DELETE FROM console_sessions WHERE token_hash = ?`, hash)
-			return time.Time{}, false
+			return time.Time{}, false, nil
 		}
-		return expiresAt.UTC(), true
+		return expiresAt.UTC(), true, nil
 	}
 	s.pruneExpiredLocked(now)
 	session, ok := s.sessions[hash]
 	if !ok || !session.ExpiresAt.After(now) {
 		delete(s.sessions, hash)
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
-	return session.ExpiresAt, true
+	return session.ExpiresAt, true, nil
 }
 
 // Renew validates a live session and, when the candidate expiry advances it by at least
@@ -294,7 +307,8 @@ func (s *sessionStore) Renew(token string, ttl time.Duration) (time.Time, bool, 
 	if s.db != nil {
 		ctx := context.Background()
 		var raw string
-		if err := s.db.QueryRowContext(ctx, `SELECT expires_at FROM console_sessions WHERE token_hash = ?`, hash).Scan(&raw); err != nil {
+		var device sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT expires_at,device_id FROM console_sessions WHERE token_hash = ?`, hash).Scan(&raw, &device); err != nil {
 			return time.Time{}, false, false
 		}
 		currentExpiresAt, err := agentdb.ParseTime(raw)
@@ -303,12 +317,14 @@ func (s *sessionStore) Renew(token string, ttl time.Duration) (time.Time, bool, 
 			return time.Time{}, false, false
 		}
 		currentExpiresAt = currentExpiresAt.UTC()
-		if !candidate.After(currentExpiresAt) || candidate.Sub(currentExpiresAt) < minStep {
+		// A bearer may report its remaining time, never prolong a device grant.
+		// Only a new, signed device exchange can issue the next access token.
+		if device.Valid || !candidate.After(currentExpiresAt) || candidate.Sub(currentExpiresAt) < minStep {
 			return currentExpiresAt, false, true
 		}
 		res, err := s.db.ExecContext(
 			ctx,
-			`UPDATE console_sessions SET expires_at = ? WHERE token_hash = ? AND expires_at > ? AND expires_at < ?`,
+			`UPDATE console_sessions SET expires_at = ? WHERE token_hash = ? AND device_id IS NULL AND expires_at > ? AND expires_at < ?`,
 			agentdb.FormatTime(candidate),
 			hash,
 			agentdb.FormatTime(now),

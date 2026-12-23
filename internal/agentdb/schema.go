@@ -38,6 +38,7 @@ func migrations() []sqlitedb.Migration {
 		{Name: "reconcile fork WeCom targets and direct coder jobs", Apply: reconcileJobSchema},
 		// Step 16 on stock has role tools but not the fork's WeCom schema.
 		{Name: "reconcile role tools with fork job targets", Apply: reconcileRoleTools},
+		{Name: "bind Console sessions to revocable device keys", SQL: deviceKeysSQL},
 	}
 }
 
@@ -536,3 +537,20 @@ func reconcileRoleTools(ctx context.Context, tx *sql.Tx) error {
 	}
 	return nil
 }
+
+// An old session remains an ordinary session. Delete the linked rows in the same
+// transaction as the device, including sessions issued before the last restart.
+const deviceKeysSQL = `
+CREATE TABLE console_device_identity (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), signing_key BLOB NOT NULL, password_epoch BLOB NOT NULL
+);
+CREATE TABLE console_devices (
+    id TEXT PRIMARY KEY, public_key BLOB NOT NULL UNIQUE, scope TEXT NOT NULL,
+    created_at TEXT NOT NULL, last_used TEXT NOT NULL
+);
+ALTER TABLE console_sessions ADD COLUMN device_id TEXT;
+CREATE INDEX console_sessions_device ON console_sessions(device_id);
+CREATE TRIGGER console_device_revoked AFTER DELETE ON console_devices BEGIN
+    DELETE FROM console_sessions WHERE device_id=OLD.id;
+END;
+`

@@ -120,6 +120,7 @@ type endpointCachedState struct {
 }
 
 type server struct {
+	devices                     deviceAuthority
 	cfg                         serveConfig
 	startedAt                   time.Time
 	password                    *passwordVerifier
@@ -610,6 +611,11 @@ func (s *server) handler() http.Handler {
 
 	mux.HandleFunc("/health", s.handleHealth)
 
+	s.initDevices()
+	mux.HandleFunc(apiPrefix+"/auth/device/challenge", s.deviceChallenge)
+	mux.HandleFunc(apiPrefix+"/auth/device/renew", s.deviceRenew)
+	mux.HandleFunc(apiPrefix+"/auth/devices", s.withAuth(s.deviceList))
+	mux.HandleFunc(apiPrefix+"/auth/devices/revoke", s.withAuth(s.deviceRevoke))
 	mux.HandleFunc(apiPrefix+"/auth/config", s.handleAuthConfig)
 	mux.HandleFunc(apiPrefix+"/auth/login", s.handleLogin)
 	mux.HandleFunc(apiPrefix+"/auth/logout", s.withAuth(s.handleLogout))
@@ -779,6 +785,11 @@ func (s *server) reloadRuntimeConfig() error {
 	// Also fence file edits and resolved secret changes *before* preparing
 	// other runtimes. Any of those preparations can fail.
 	s.revokeWeComForReload(context.Background(), reader)
+	if s.devices.available() && (strings.TrimSpace(reader.GetString("console.password")) != strings.TrimSpace(s.cfg.password) || strings.TrimSpace(reader.GetString("console.password_hash")) != strings.TrimSpace(s.cfg.passwordHash)) {
+		if err := s.disableDevices(); err != nil {
+			return err
+		}
+	}
 	var preparedLocal *consoleLocalRuntimeGeneration
 	if s.localRuntime != nil {
 		preparedLocal, err = s.localRuntime.prepareGeneration(reader)
@@ -832,7 +843,11 @@ func (s *server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		expiresAt, ok := s.sessions.Validate(token)
+		expiresAt, ok, err := s.sessions.checkHash(tokenHash(token), s.devices.available())
+		if err != nil {
+			deviceUnavailable(w)
+			return
+		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
@@ -855,6 +870,7 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -884,7 +900,9 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Password string `json:"password"`
+		Password    string `json:"password"`
+		DeviceKey   string `json:"device_key"`
+		DeviceScope string `json:"device_scope"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
@@ -908,6 +926,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.limiter.RecordSuccess(ip, key, now)
+	if req.DeviceKey != "" || req.DeviceScope != "" {
+		s.enrollDevice(w, r, req.DeviceKey, req.DeviceScope)
+		return
+	}
 	token, expiresAt, err := s.sessions.Create(s.cfg.sessionTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
@@ -928,6 +950,7 @@ func (s *server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"password_required": !s.cfg.authDisabled(),
+		"device_trust":      s.devices.available(),
 	})
 }
 
@@ -937,7 +960,10 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, _ := bearerToken(r)
-	s.sessions.Delete(token)
+	if !s.logoutDevice(token) {
+		writeError(w, 503, "logout unavailable")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -996,11 +1022,14 @@ func (s *server) handleAuthRenew(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	if _, valid, err := s.sessions.checkHash(tokenHash(token), s.devices.available()); err != nil {
+		deviceUnavailable(w)
+		return
+	} else if !valid {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	if r.Method != http.MethodPost {
-		if _, valid := s.sessions.Validate(token); !valid {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
-			return
-		}
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}

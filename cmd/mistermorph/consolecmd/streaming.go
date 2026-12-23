@@ -605,6 +605,15 @@ func (s *server) handleStreamTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create stream ticket")
 		return
 	}
+	if parent := s.ticketParent(r); parent != "" {
+		store := s.streamTickets
+		store.mu.Lock()
+		hash := tokenHash(ticket)
+		row := store.sessions[hash]
+		row.Parent = parent
+		store.sessions[hash] = row
+		store.mu.Unlock()
+	}
 	if s.localRuntime != nil {
 		s.localRuntime.currentLogger().Debug("console_stream_ticket_created",
 			"expires_at", expiresAt.Format(time.RFC3339Nano),
@@ -632,11 +641,11 @@ func (s *server) handleStreamWebSocket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing ticket or task_id")
 		return
 	}
-	if _, ok := s.streamTickets.Validate(ticket); !ok {
+	parent, ok := s.consumeTicket(ticket)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	s.streamTickets.Delete(ticket)
 
 	endpointRef := strings.TrimSpace(r.URL.Query().Get("endpoint"))
 	var frames <-chan consoleStreamFrame
@@ -667,7 +676,7 @@ func (s *server) handleStreamWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeFrames()
 
-	s.serveStreamWebSocket(w, r, taskID, frames)
+	s.serveStreamWebSocket(w, r, taskID, frames, parent)
 }
 
 func (s *server) handleRuntimeStreamWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -686,14 +695,14 @@ func (s *server) handleRuntimeStreamWebSocket(w http.ResponseWriter, r *http.Req
 	}
 	frames, unsubscribe := s.localRuntime.streamHub.Subscribe(taskID)
 	defer unsubscribe()
-	s.serveStreamWebSocket(w, r, taskID, frames)
+	s.serveStreamWebSocket(w, r, taskID, frames, "")
 }
 
 func (s *server) serveStreamWebSocket(
 	w http.ResponseWriter,
 	r *http.Request,
 	taskID string,
-	frames <-chan consoleStreamFrame,
+	frames <-chan consoleStreamFrame, parent string,
 ) {
 	if !s.webSockets.Begin() {
 		writeError(w, http.StatusServiceUnavailable, "stream is shutting down")
@@ -753,11 +762,17 @@ func (s *server) serveStreamWebSocket(
 			if !ok {
 				return
 			}
+			if !s.parentActive(parent) {
+				return
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteJSON(frame); err != nil {
 				return
 			}
 		case <-pingTicker.C:
+			if !s.parentActive(parent) {
+				return
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return

@@ -1,3 +1,4 @@
+import { forgetDevice, localRemovalError, protectMobileSession } from "../../lib/deviceAccess";
 // The console server the app talks to: where `morph console serve` runs. The phone app has no server
 // of its own (lib/mobileHost.ts), so the login page opens this dialog to enter or change the address.
 // The desktop app has one, its local core: here it chooses between that one ("This computer") and a
@@ -32,7 +33,7 @@ async function checkServer(address: string): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
   try {
-    const response = await fetch(`${server.origin}${base}/api/auth/config`, { signal: controller.signal });
+    const response = await fetch(`${server.origin}${base}/api/auth/config`, { redirect: "error", signal: controller.signal });
     if (!response.ok) return t("login_server_unreachable", { address: server.address, error: `HTTP ${response.status}` });
     return "";
   } catch (error) {
@@ -171,6 +172,17 @@ export function ServerDialog(props: { open: boolean; onClose: () => void; onSave
       return;
     }
     const before = serverAddress();
+    if (before && before !== parsed.address) {
+      if (protectMobileSession()) authState.markLoggedOut();
+      authState.clear();
+      busy.set(true);
+      const removal = await forgetDevice(true);
+      busy.set(false);
+      if (removal === "blocked") {
+        err.set(localRemovalError);
+        return;
+      }
+    }
     const saved = setServer(parsed.address);
     if (!saved) {
       err.set(t("login_server_invalid"));
