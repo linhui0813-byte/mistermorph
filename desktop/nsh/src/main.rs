@@ -7,6 +7,7 @@
 mod attention;
 mod backend;
 mod config;
+mod connection;
 mod desktop_log;
 mod files;
 mod host;
@@ -86,6 +87,19 @@ fn main() -> ExitCode {
         }
         return check_update_command(auto_update);
     }
+    // Previews, for debugging a page: `--route <path>` opens the Console there, and
+    // `--startup-error <kind>` shows the startup error view without starting the backend.
+    let route = config::extract_route(&args);
+    let preview_error = match config::extract_startup_error(&args) {
+        Some(kind) => match startup_error::StartupError::preview_detail(&kind) {
+            Some(detail) => Some(detail),
+            None => {
+                eprintln!("unknown --startup-error kind {kind:?}; one of: {}", startup_error::PREVIEW_KINDS.join(", "));
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let auto_update = auto_update.unwrap_or_else(|err| {
         eprintln!("warning: load desktop config failed: {err}");
         config::AutoUpdate::default()
@@ -129,10 +143,38 @@ fn main() -> ExitCode {
     // The backend starts while the window opens; not at all while the saved proxy blocks the
     // start (the window shows why, src/shell), nor when the Console chose a remote server on its
     // login page: the window then opens the Console on that server at once, and the local core
-    // starts only when the user goes back to it (`morph.desktop.useLocal`).
-    let remote = launch.blocked().is_none() && desktop.remote_server().is_some();
-    if launch.blocked().is_none() {
-        if remote {
+    // starts only when the user goes back to it (`morph.desktop.useLocal`). Nor on a first
+    // launch (src/connection.rs): the window opens the Console on the choice between the local
+    // core and a remote server, and the local core starts only once it is chosen.
+    let blocked = launch.blocked().is_some();
+    let remote = !blocked && desktop.remote_server().is_some();
+    // `--route /connection-choice` is a first launch: the choice works as it would then (and
+    // what is chosen is saved).
+    let choose_route = route.as_deref().is_some_and(|route| route.split(['?', '#']).next() == Some(host::CONNECTION_CHOICE_LOCATION));
+    // A launch pinned by the host always uses that server, even on a clean installation.
+    let choosing = !desktop.supervisor.managed_remote
+        && (choose_route || connection::needs_choice(
+            blocked,
+            remote,
+            desktop.connection_choice().is_some(),
+            connection::local_installed(
+                desktop.config_path.as_deref(),
+                &paths::default_config_path(),
+                std::env::var(connection::STATE_DIR_ENV).ok().as_deref(),
+            ),
+        ));
+    if let Some(route) = route.filter(|_| !choose_route) {
+        desktop.log.line(&format!("desktop_window opens on {route} (--route)"));
+        desktop.open_at(route);
+    }
+    if let Some(detail) = preview_error {
+        desktop.log.line("desktop_window shows the startup error view (--startup-error); the backend is not started");
+        desktop.ui(host::Ui::BackendFailed(detail.to_owned()));
+    } else if !blocked {
+        if choosing {
+            desktop.ask_connection_choice();
+            desktop.ui(host::Ui::OpenChoice);
+        } else if remote {
             desktop.ui(host::Ui::OpenRemote);
         } else {
             shell::start_backend(&desktop);
