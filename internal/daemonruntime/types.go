@@ -44,7 +44,8 @@ type SubmitTaskRequest struct {
 	Coder string `json:"coder,omitempty"`
 	// CoderBypassApprovals optionally overrides the initial approval policy of a new direct-coder topic.
 	CoderBypassApprovals *bool `json:"coder_bypass_approvals,omitempty"`
-	// StartedFrom marks a new topic (when TopicID is empty) as started from Solo ("_solo").
+	// StartedFrom marks a new topic (when TopicID is empty) as a work thread started from that
+	// origin topic (Solo "_solo" or an ordinary topic).
 	StartedFrom string `json:"started_from,omitempty"`
 }
 
@@ -131,7 +132,7 @@ type AnswerQuestionRequest struct {
 }
 
 // AnswerElevationRequest answers approval ElevationID of task TaskID: a decline, or the sudo
-// password (docs/feat/feat_20261026_elevation_client_approval.md). The password is protected by
+// password (docs/tools.md). The password is protected by
 // the connection alone: HTTPS, loopback, an SSH tunnel or a VPN.
 type AnswerElevationRequest struct {
 	TaskID      string `json:"-"`

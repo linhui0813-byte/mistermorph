@@ -42,6 +42,11 @@ import { initialLocation, isBrowser, isVisible, onHistoryPop, onKvChange, onVisi
 export type PageKey =
   | "login"
   | "connectionChoice"
+  | "remoteServer"
+  | "onboardingChoicePreview"
+  | "onboardingRemotePreview"
+  | "onboardingRemotePhonePreview"
+  | "debug"
   | "bootPreview"
   | "componentsPreview"
   | "uiComponents"
@@ -104,6 +109,18 @@ const ROUTES: RouteDef[] = [
   // The desktop app's first launch: its local core or a remote server, before either is used
   // (pages/login/ConnectionChoicePage.tsx). Public as the login page is: no server to ask yet.
   { pattern: "/connection-choice", page: "connectionChoice", meta: { public: true, shellless: true } },
+  // Onboarding's remote server address, for the desktop app's remote choice and the phone app
+  // without a server (pages/login/RemoteServerPage.tsx). Public: no server to ask yet.
+  { pattern: "/connection-remote", page: "remoteServer", meta: { public: true, shellless: true } },
+  // The index of the pages below for looking at and debugging the app (pages/debug/DebugPage.tsx).
+  // Public, as the onboarding previews it lists.
+  { pattern: "/__debug", page: "debug", meta: { public: true, shellless: true } },
+  // Onboarding's pages to look at in any Console, the web one included (docs/console/onboarding.md):
+  // the real pages, which neither redirect nor save anything there. Public, as the pages they show.
+  // A page each: one page's instance is kept across its own addresses (`pageInstanceKey`).
+  { pattern: "/__onboarding_route_choice", page: "onboardingChoicePreview", meta: { public: true, shellless: true } },
+  { pattern: "/__onboarding_route_remote", page: "onboardingRemotePreview", meta: { public: true, shellless: true } },
+  { pattern: "/__onboarding_route_remote_phone", page: "onboardingRemotePhonePreview", meta: { public: true, shellless: true } },
   { pattern: "/__boot-preview", page: "bootPreview", meta: { public: true, shellless: true } },
   { pattern: "/__components", page: "componentsPreview", meta: { public: true, shellless: true } },
   // The UI component gallery, a testing page (pages/ui-components): an underscore address beside the
@@ -498,6 +515,9 @@ interface Step {
   way?: "back" | "forward" | null;
 }
 
+/** The address currently held by the host's address bar (updated on boot, `writeHistory`, and `onHistoryPop`). */
+let addressLocation = "";
+
 function commit(next: Route, mode: "push" | "replace" | "none", step: Step) {
   const from = untracked(current);
   let motion: PageMotion;
@@ -516,7 +536,10 @@ function commit(next: Route, mode: "push" | "replace" | "none", step: Step) {
     current.set(next);
     if (isVisible()) sessionCovered.set(false);
   });
-  if (mode !== "none") writeHistory(mode, next.fullPath);
+  if (mode !== "none") {
+    addressLocation = next.fullPath;
+    writeHistory(mode, next.fullPath);
+  }
   if (from !== null && next.meta.public !== true && next.path !== "/login") {
     noteUserActivity();
   }
@@ -691,6 +714,7 @@ function scheduleSessionExpiry() {
 
 /** Starts at the location the host opened, and follows back and forward. Call once, after boot. */
 export function startRouter() {
+  addressLocation = historyLocation(initialLocation());
   onAuthExpired(redirectToLogin);
   startSessionActivity();
   onKvChange((key) => {
@@ -730,14 +754,16 @@ export function startRouter() {
     else sessionCovered.set(false);
   });
   onHistoryPop((location) => {
+    const target = historyLocation(location);
     // A step between entries of the address shown is not a navigation: a browser tells the page
-    // of each one, also of those nsh makes for itself when a dialog closes (it keeps a history
-    // entry per dialog). Running the route again would load the page's values again, over what
-    // was just chosen in the dialog.
-    if (untracked(pending) === "" && untracked(current)?.fullPath === historyLocation(location)) return;
+    // of each one, also of those nsh makes for itself when a dialog or popover closes (it keeps a
+    // history entry per overlay, and steps back over it while a chosen navigation's guard is still
+    // in flight). Running the route again would reload the page or overtake what was just chosen.
+    if (target === addressLocation) return;
+    addressLocation = target;
     // The history moved already: note which way, whatever the leave guard says.
-    const way = motionHistory.stepTo(historyLocation(location));
-    const motion = motionHistory.pop(historyLocation(location));
+    const way = motionHistory.stepTo(target);
+    const motion = motionHistory.pop(target);
     const step: Step = { kind: "pop", motion, way };
     if (leaveGuard) {
       const guardFn = leaveGuard;
@@ -748,6 +774,7 @@ export function startRouter() {
         } else {
           const now = untracked(() => current());
           if (now) {
+            addressLocation = now.fullPath;
             motionHistory.push(now.fullPath, "none");
             writeHistory("push", now.fullPath);
           }

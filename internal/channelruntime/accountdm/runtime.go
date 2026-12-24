@@ -381,7 +381,7 @@ func runLoop(ctx context.Context, d Dependencies, opts Options) error {
 			return answer(output, "command:"+in.MessageID)
 		}
 		if !compactOnly {
-			if result := runControl.Steer(name, conversationKey, text); result.Found {
+			if result := runControl.SteerForReply(name, conversationKey, text); result.Found {
 				accountID, peerID, messageID := in.AccountID, in.PeerID, in.MessageID
 				return steerReplies.Respond(result, func(replyCtx context.Context, steerReply runtimecontrol.SteerReply) error {
 					correlationID := "steer:" + messageID
@@ -574,8 +574,6 @@ func taskIDPrefix(channel busruntime.Channel) string {
 		return "wx"
 	case busruntime.ChannelBluesky:
 		return "bsky"
-	case busruntime.ChannelX:
-		return "xdm"
 	}
 	return "wa"
 }

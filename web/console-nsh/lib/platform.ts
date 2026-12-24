@@ -5,6 +5,7 @@
 // the functions below, and only this file knows a host exists.
 import { Clipboard, host, locale, openUrl, platform, signal } from "nsh";
 import { cacheClear } from "./core/resource-cache.js";
+import { protectMobileSession } from "./deviceAccess";
 import * as mobileHost from "./mobileHost";
 import { type BrowserInfo, browserTarget, type DownloadTarget, nativeTarget, UNKNOWN_TARGET } from "./downloadTarget";
 import { type ShellInfo, shellFromBoot } from "./updateTargets";
@@ -141,7 +142,12 @@ export const shellInfo = (): ShellInfo | null =>
  */
 export const isBrowser = () => !MOBILE && config.runtime === "web" && shellInfo() === null;
 export const languages = () => config.languages;
-export const initialLocation = () => config.location || "/";
+export const initialLocation = () => {
+  // A fresh phone has no API to authenticate against. Let Login open Remote server before the
+  // private route guard can attempt a device identity check against a relative /api.
+  const location = config.location || "/";
+  return isMobile() && location === "/" && !serverAddress() ? "/login" : location;
+};
 export const basePath = () => {
   void serverSeq();
   return config.basePath || "/";
@@ -199,16 +205,43 @@ export const serverAddress = () => {
  */
 export const canChooseServer = () => isMobile() || (isDesktop() && !config.managedRemote && hasFeature("remoteServer"));
 
+/** Setup's first step went back to the connection choice, and no place is chosen yet. */
+const choosingAgain = signal(false);
+
 /**
  * The desktop app's first launch, with the choice between its local core and a remote server
  * still to make (pages/login/ConnectionChoicePage.tsx): its host said so and started no local
  * core, and no remote server is saved. Over once a remote server is saved (`setServer`); choosing
  * the local core (`useLocalServer`) has the host start it and open the app again without the mark.
+ * Also the choice made again from Setup's first step (`reopenConnectionChoice`), until a place is
+ * chosen.
  */
 export const awaitingConnectionChoice = () => {
   void serverSeq();
-  return isDesktop() && !config.managedRemote && config.firstLaunchConnection === true && !hostServer.origin && serverAddress() === "";
+  if (!isDesktop() || config.managedRemote || serverAddress() !== "") return false;
+  return choosingAgain() || (config.firstLaunchConnection === true && !hostServer.origin);
 };
+
+/** Whether Setup's first step leads back to the connection choice: the desktop app that can open on a remote server. */
+export const canReopenConnectionChoice = () => isDesktop() && canChooseServer();
+
+/**
+ * Setup's first step goes back to choosing where to connect (docs/console/onboarding.md). The
+ * caller drops the session and opens the choice or the Remote server page. Restore the host's
+ * original address, except on a protected phone that still needs the current binding for removal.
+ * A local core that runs keeps running.
+ */
+export function reopenConnectionChoice() {
+  if (!canChooseServer()) return;
+  cacheClear();
+  // Keep a protected phone bound to its saved server until Next checks a different address and
+  // clears the old pairing (serverEntry.tsx). The prefilled query string is not a trusted binding.
+  if (isMobile() && protectMobileSession()) return;
+  localStore.removeItem(mobileHost.SERVER_KEY);
+  config = { ...config, origin: hostServer.origin, basePath: hostServer.basePath, secureContext: hostServer.secureContext };
+  choosingAgain.set(true);
+  touchServer();
+}
 
 /** The desktop app talks to a remote server, not to its own local core. */
 export const onRemoteServer = () => isDesktop() && serverAddress() !== "";
@@ -216,16 +249,18 @@ export const onRemoteServer = () => isDesktop() && serverAddress() !== "";
 /**
  * Points the app at another console server: saves the address and changes `origin()` and
  * `basePath()`. The caller re-reads them (`configureApiBase`) and drops the old server's session.
- * Returns the address as saved, or null when `raw` is no http(s) address. The desktop app opens on
- * it from then on, without starting its local core.
+ * Returns the saved address, or null for an invalid address or a host-managed connection. The
+ * desktop app opens on the saved server from then on, without starting its local core.
  */
 export function setServer(raw: string): string | null {
+  if (isDesktop() && config.managedRemote) return null;
   const server = mobileHost.parseServer(raw);
   if (!server) return null;
   // Another server's answers are not this one's.
   cacheClear();
   config = { ...config, ...serverConfig(server) };
   localStore.setItem(mobileHost.SERVER_KEY, server.address);
+  choosingAgain.set(false);
   touchServer();
   return server.address;
 }
@@ -237,8 +272,10 @@ export function setServer(raw: string): string | null {
  * remote server, so the local core is not running; the host starts it and opens the app again on it.
  */
 export async function useLocalServer(): Promise<"here" | "starting"> {
+  if (isDesktop() && config.managedRemote) throw new Error("The desktop host manages this connection.");
   cacheClear();
   localStore.removeItem(mobileHost.SERVER_KEY);
+  choosingAgain.set(false);
   if (hostServer.origin) {
     config = { ...config, origin: hostServer.origin, basePath: hostServer.basePath, secureContext: hostServer.secureContext };
     touchServer();

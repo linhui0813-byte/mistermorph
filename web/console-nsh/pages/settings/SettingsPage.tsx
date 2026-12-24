@@ -26,12 +26,13 @@ import { openSidePanes } from "../../components/shared/sidePaneOver";
 import { SettingsSaveBar, SettingsRestartBanner } from "../../components/settings-page/SaveBar";
 import { createRevealRegistry, findRow, RevealContext } from "../../components/settings-page/reveal";
 import {
-  CHANNEL_ITEMS,
   SETTINGS_DEFAULT_SECTION_ID,
   SETTINGS_SECTION_ALIASES,
   SETTINGS_SECTION_GROUPS,
   SETTINGS_SECTION_IDS,
   type SettingsSection,
+  TOOL_CHANNEL_ITEMS,
+  TOOL_CONSOLE_ITEMS,
   TOOL_ITEMS,
 } from "./constants";
 import { t } from "./i18n";
@@ -304,8 +305,8 @@ export function SettingsPage() {
   const searchIndex = () =>
     (buildSettingsSearchIndex as any)(t, {
       sections: s.settingsSections(),
-      channels: CHANNEL_ITEMS,
-      tools: TOOL_ITEMS,
+      channels: s.channelTiles(),
+      tools: [...TOOL_ITEMS, ...TOOL_CHANNEL_ITEMS, ...TOOL_CONSOLE_ITEMS],
       app: isBrowser(),
       networkProxy: hasFeature("networkProxy"),
     });

@@ -215,6 +215,11 @@ async function apiFetchBlob(pathname, options = {}) {
   return blob;
 }
 
+/**
+ * What the console says of its own login (`GET /auth/config`): `password_required` is false for a
+ * console without a password. The one source of that: the automatic login below and the login
+ * page's password field both go by it.
+ */
 async function fetchConsoleAuthConfig() {
   return apiFetch("/auth/config", { noAuth: true });
 }
