@@ -162,19 +162,6 @@ func TestAppendMixinRuntimeBlocks(t *testing.T) {
 	}
 }
 
-func TestAppendDiscordRuntimeBlocks(t *testing.T) {
-	for _, isGroup := range []bool{false, true} {
-		spec := agent.PromptSpec{}
-		AppendDiscordRuntimeBlocks(&spec, isGroup)
-		if len(spec.Blocks) != 1 || !strings.Contains(spec.Blocks[0].Content, "[[ Discord Policies ]]") {
-			t.Fatalf("isGroup=%v blocks = %#v", isGroup, spec.Blocks)
-		}
-		if got := strings.Contains(spec.Blocks[0].Content, "[[ Discord Server Policies ]]"); got != isGroup {
-			t.Fatalf("isGroup=%v server policy present=%v", isGroup, got)
-		}
-	}
-}
-
 func TestAppendTodoWorkflowBlock_RequiresJobManageTool(t *testing.T) {
 	spec := agent.PromptSpec{}
 	reg := tools.NewRegistry()
@@ -211,7 +198,7 @@ func TestAppendTodoWorkflowBlock_NamesTodoListOnlyWhenRegistered(t *testing.T) {
 		wantList bool
 	}{
 		{name: "update only", tools: []string{"job_manage"}},
-		{name: "update and list", tools: []string{"job_manage", "todo_list"}, wantList: true},
+		{name: "update and list", tools: []string{"job_manage", "job_list"}, wantList: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := agent.PromptSpec{}
@@ -226,8 +213,8 @@ func TestAppendTodoWorkflowBlock_NamesTodoListOnlyWhenRegistered(t *testing.T) {
 				t.Fatalf("blocks len = %d, want 1", len(spec.Blocks))
 			}
 			content := spec.Blocks[0].Content
-			if got := strings.Contains(content, "`todo_list`"); got != tc.wantList {
-				t.Fatalf("names todo_list = %v, want %v: %q", got, tc.wantList, content)
+			if got := strings.Contains(content, "`job_list`"); got != tc.wantList {
+				t.Fatalf("names job_list = %v, want %v: %q", got, tc.wantList, content)
 			}
 			if strings.Contains(content, "{{") || strings.Contains(content, "\n\n\n") {
 				t.Fatalf("template markers or blank runs left: %q", content)
@@ -307,7 +294,6 @@ func TestRuntimeBlocksOmitLightweightRulesWhenDecided(t *testing.T) {
 	channels := map[string]func(*agent.PromptSpec, bool){
 		"telegram": func(spec *agent.PromptSpec, isGroup bool) { AppendTelegramRuntimeBlocks(spec, isGroup, nil) },
 		"slack":    func(spec *agent.PromptSpec, isGroup bool) { AppendSlackRuntimeBlocks(spec, isGroup, nil) },
-		"discord":  AppendDiscordRuntimeBlocks,
 		"lark":     func(spec *agent.PromptSpec, isGroup bool) { AppendLarkRuntimeBlocks(spec, isGroup, "THUMBSUP,OK") },
 		"console":  func(spec *agent.PromptSpec, _ bool) { AppendConsoleRuntimeBlocks(spec) },
 	}

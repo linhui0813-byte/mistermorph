@@ -10,9 +10,11 @@ import (
 	"github.com/quailyquaily/mistermorph/agent"
 	awarenessdomain "github.com/quailyquaily/mistermorph/internal/awareness"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
+	"github.com/quailyquaily/mistermorph/internal/ownertools"
 	"github.com/quailyquaily/mistermorph/internal/pathroots"
 	"github.com/quailyquaily/mistermorph/internal/workspace"
 	"github.com/quailyquaily/mistermorph/llm"
+	"github.com/quailyquaily/mistermorph/tools"
 )
 
 func TestConsoleOwnerChatRun(t *testing.T) {
@@ -164,5 +166,73 @@ func TestWorkspaceUseActivitySummary(t *testing.T) {
 	event.Error = "refused"
 	if got := workspaceUseActivitySummary(event); got != "" {
 		t.Fatalf("failed call summary = %q", got)
+	}
+}
+
+func TestOwnerToolDepsPopulatesCallerTopicID(t *testing.T) {
+	rt, job, _ := newConsoleProgressPersistenceRuntime(t, nil, "work", false)
+	gen, err := rt.captureGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gen.release()
+	job.TopicID = "  _solo  "
+	deps := rt.ownerToolDeps(gen, job, pathroots.NewWorkspaceSwitch(t.TempDir()))
+	if deps.CallerTopicID != "_solo" {
+		t.Fatalf("CallerTopicID = %q, want _solo", deps.CallerTopicID)
+	}
+	if deps.RunID != job.TaskID {
+		t.Fatalf("RunID = %q, want %q", deps.RunID, job.TaskID)
+	}
+}
+
+func TestOwnerToolsDirectAndDeferredVisibilityAcrossOwnerRuns(t *testing.T) {
+	rt, _, _ := newConsoleProgressPersistenceRuntime(t, nil, "work", false)
+	gen, err := rt.captureGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gen.release()
+
+	plainTopic, err := rt.store.CreateNamedTopic("Plain topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	threadTopic, err := rt.store.CreateThreadTopic("Solo work thread", daemonruntime.ConsoleSoloTopicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chat := daemonruntime.TaskTrigger{Source: "ui", Event: "chat_submit", Ref: consoleChatTriggerRef}
+	soloThread := daemonruntime.TaskTrigger{Source: "ui", Event: daemonruntime.SoloThreadTriggerEvent, Ref: consoleChatTriggerRef}
+	sw := pathroots.NewWorkspaceSwitch(t.TempDir())
+
+	jobs := []struct {
+		name string
+		job  consoleLocalTaskJob
+	}{
+		{name: "regular topic", job: consoleLocalTaskJob{TaskID: "t-plain", TopicID: plainTopic.ID, Trigger: chat}},
+		{name: "solo topic", job: consoleLocalTaskJob{TaskID: "t-solo", TopicID: daemonruntime.ConsoleSoloTopicID, Trigger: chat}},
+		{name: "work thread start", job: consoleLocalTaskJob{TaskID: "t-thread-start", TopicID: threadTopic.ID, Trigger: soloThread}},
+		{name: "work thread follow-up", job: consoleLocalTaskJob{TaskID: "t-thread-followup", TopicID: threadTopic.ID, Trigger: chat}},
+	}
+
+	for _, tc := range jobs {
+		t.Run(tc.name, func(t *testing.T) {
+			built := rt.ownerTools(gen, tc.job, sw)
+			if len(built) != 4 {
+				t.Fatalf("ownerTools count = %d, want 4", len(built))
+			}
+			for _, tool := range built {
+				wantDeferred := tool.Name() != ownertools.WorkspaceListName && tool.Name() != ownertools.TopicSearchName
+				if got := tools.IsDeferred(tool); got != wantDeferred {
+					t.Fatalf("%s deferred = %v, want %v", tool.Name(), got, wantDeferred)
+				}
+			}
+		})
+	}
+	block := ownerToolsPromptBlock()
+	if !strings.Contains(block.Content, "tool_search") {
+		t.Fatalf("prompt block missing tool_search hint: %q", block.Content)
 	}
 }

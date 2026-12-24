@@ -21,15 +21,18 @@ const (
 	threadTaskMaxRunes  = 20000
 )
 
-// ThreadRequest is a work thread the Solo run asks for: a new topic (TopicID "") named Title, or
+// ThreadRequest is a work thread an owner run asks for: a new topic (TopicID "") named Title, or
 // the existing topic TopicID, given Task to do in WorkspaceDir.
 type ThreadRequest struct {
 	TopicID      string
 	Title        string
 	Task         string
 	WorkspaceDir string
-	// OriginTaskID is the Solo task whose run starts the thread.
+	// OriginTaskID is the origin topic's task whose run starts or continues the thread.
 	OriginTaskID string
+	// OriginTopicID is the topic whose run starts or continues the thread (Solo "_solo" or an
+	// ordinary topic). Empty defaults to Solo in the starter.
+	OriginTopicID string
 	// Role is the ID of the role a new thread's avatar takes, with the avatars on a role set; ""
 	// otherwise, and for an existing thread, which keeps who it is.
 	Role string
@@ -54,14 +57,16 @@ type ThreadStarted struct {
 }
 
 // ThreadStarter submits a work thread's task to the runtime's own task queue, records the thread's
-// card in Solo, and returns without waiting for the task.
+// card in the origin topic, and returns without waiting for the task.
 type ThreadStarter func(ctx context.Context, req ThreadRequest) (ThreadStarted, error)
 
-// NewWorkThread returns work_thread for one Solo run. It starts work in a topic of its own, in a
-// workspace the owner knows or named, and leaves Solo free for the next message.
+// NewWorkThread returns work_thread for one Console owner chat run. It is always directly visible
+// (Deferred() == false) and shares one byte-identical schema across Solo, ordinary topics, and work
+// threads so every Console owner run shares the same cached tools prefix on every turn; calling it
+// inside a work thread itself is refused at execution time.
 func NewWorkThread(deps Deps, start ThreadStarter) *WorkThreadTool {
 	d := deps
-	return &WorkThreadTool{deps: &d, start: start}
+	return &WorkThreadTool{ownerTool: ownerTool{direct: true}, deps: &d, start: start}
 }
 
 // WorkThreadTool is work_thread.
@@ -72,36 +77,50 @@ type WorkThreadTool struct {
 }
 
 func (t *WorkThreadTool) Name() string { return WorkThreadName }
-
-// Deferred is false: work_thread is how Solo hands off work, so a Solo run always sees it.
-func (t *WorkThreadTool) Deferred() bool { return false }
+func (*WorkThreadTool) Deferred() bool { return false }
 
 // CodeModeExcluded: starting a thread is a decision the model makes directly, one call at a time.
 func (t *WorkThreadTool) CodeModeExcluded() bool { return true }
 
+// CanStartWorkThread reports whether this run may start or continue a work thread (true in Solo
+// and ordinary owner topics; false inside a work thread itself, where the tool stays listed for
+// prompt-cache identity and Execute refuses the call).
+func (t *WorkThreadTool) CanStartWorkThread() bool {
+	return t != nil && t.start != nil && t.deps.checkCallerOrigin() == nil
+}
+
+func (t *WorkThreadTool) isSoloOrigin() bool {
+	if t == nil || t.deps == nil {
+		return true
+	}
+	caller := strings.TrimSpace(t.deps.CallerTopicID)
+	return caller == "" || daemonruntime.IsSoloTopicID(caller)
+}
+
 func (t *WorkThreadTool) Description() string {
-	return "Starts a work thread: an ordinary topic of the owner's, with its own workspace, where a task you describe runs in the background while Solo stays free for the next message. " +
+	return "Starts a work thread: a separate topic of the owner's, optionally bound to its own workspace, where a task you describe runs in the background while this topic stays free for the next message. " +
+		"Available in Solo and ordinary Console topics; a work thread itself cannot start another work thread. " +
 		"A work thread is an avatar, you yourself at work in a topic of your own: work the user asks for \"in an avatar\" goes here (a subagent, for a piece of this run's work, is spawn). " +
-		"Use it for work that needs a project folder or will take more than a short while. The thread does not see this conversation: task must say everything it needs. " +
-		"workspace is required: a workspace from workspace_list (or a folder inside one), or a folder the user named in this message; when it is not clear which one the work belongs to, ask the user instead of guessing. " +
-		"Pass topic_id (from an earlier work_thread or topic_search) to give an existing thread more work in its own workspace. " +
-		"Pass model_profile (from list_model_profiles) to run a new thread on a different model, cheaper or stronger than Solo's: it holds for the thread's later tasks, cannot be combined with coder, and a thread continued with topic_id keeps its own. " +
-		"It returns at once with the thread's topic and task IDs; the thread's card in Solo shows its state and its summary arrives here when it ends, so do not wait for it. " +
-		"The thread works in that workspace as its own, without a further approval for it: choosing the workspace is what authorizes it, so choose with care."
+		"Use it for work with a goal of its own, work that needs its own project folder, or work that will take more than a short while (in Solo, including any single timed or slow command — such as a multi-second ping, watch/poll loop, benchmark, build, or download — or task that will block or wait more than ~15 seconds of wall-clock time). A new thread on the same model profile inherits this conversation's context; a thread on a different model profile, a direct coder thread, or a continued thread does not (it is told where it came from and can read that conversation with topic_read if needed). Either way, task must still clearly state what to do and report back. " +
+		"Pass workspace (from workspace_list, a folder inside one, or a folder the user named in this message) when the work belongs to a project folder — when project-folder work is ambiguous, ask the user instead of guessing; required for a new coding-CLI thread (coder). Omit workspace when the work does not belong to any project folder (such as network checks, system commands, web research, or writing), or when continuing an existing thread with topic_id. " +
+		"Pass topic_id (from an earlier work_thread or topic_search) to give an existing thread more work (not this topic). " +
+		"Pass model_profile (from list_model_profiles) to run a new thread on a different model, cheaper or stronger than this topic's: it holds for the thread's later tasks, cannot be combined with coder, and a thread continued with topic_id keeps its own. " +
+		"It returns at once with the thread's topic and task IDs; the thread's card shows its state and its summary arrives in the calling topic when it ends, so do not wait for it. " +
+		"When workspace is given, the thread works in that workspace as its own, without a further approval for it: choosing the workspace is what authorizes it, so choose with care."
 }
 
 func (t *WorkThreadTool) ParameterSchema() string {
 	properties := map[string]any{
 		"title":     prop("string", "The thread's title, a few words naming the work. Required for a new thread."),
-		"task":      prop("string", "What the thread should do, complete and self-contained: the goal, what to look at, what to report back."),
-		"workspace": prop("string", "The thread's workspace folder: an absolute path or one starting with ~/."),
+		"task":      prop("string", "What the thread should do: the goal, what to look at, and what to report back. A new thread on the same model profile inherits this conversation, but task must still state the work clearly; threads on another profile, direct coder threads, and continued threads need self-contained instructions."),
+		"workspace": prop("string", "Optional workspace folder for the thread (an absolute path or one starting with ~/): pass it when the work belongs to a project folder (required for a new coding-CLI thread); omit it for folderless background work (such as network checks, long commands, web research, or writing) or when continuing an existing thread with topic_id."),
 		"topic_id":  prop("string", "An existing thread's topic ID, to give it more work instead of starting a new one."),
 		"coder": map[string]any{
 			"type":        "string",
 			"enum":        []string{taskdomain.TopicCoderCodex, taskdomain.TopicCoderClaude, taskdomain.TopicCoderAgy, taskdomain.TopicCoderGrok},
 			"description": "Optional direct coding CLI ('codex', 'claude', 'agy', or 'grok') for a new thread when the user explicitly asks to run a dedicated coding-CLI session. A role that runs on a coding agent starts such a thread on it without this.",
 		},
-		"model_profile": prop("string", "Optional model profile name (from list_model_profiles) to run the whole thread on a different model, cheaper or stronger than Solo's. Holds for the thread's later tasks, cannot be combined with coder, and a thread continued with topic_id keeps its own."),
+		"model_profile": prop("string", "Optional model profile name (from list_model_profiles) to run the whole thread on a different model, cheaper or stronger than this topic's. Holds for the thread's later tasks, cannot be combined with coder, and a thread continued with topic_id keeps its own."),
 	}
 	// With the avatars on a role set, a new non-coder thread takes a role. It is offered only then.
 	if roles := t.deps.threadRoles(); len(roles) > 0 {
@@ -109,11 +128,14 @@ func (t *WorkThreadTool) ParameterSchema() string {
 		role["description"] = role["description"].(string) + " Required for a new thread unless coder is set; a thread continued with topic_id keeps the role it has."
 		properties["role"] = role
 	}
-	return schema(properties, "task", "workspace")
+	return schema(properties, "task")
 }
 
 func (t *WorkThreadTool) Execute(ctx context.Context, params map[string]any) (string, error) {
 	if err := checkCall(ctx, t.Name(), t.deps); err != nil {
+		return "", err
+	}
+	if err := t.deps.checkCallerOrigin(); err != nil {
 		return "", err
 	}
 	if _, ok := params["model"]; ok {
@@ -177,9 +199,20 @@ func (t *WorkThreadTool) Execute(ctx context.Context, params map[string]any) (st
 			}
 		}
 	}
-	dir, err := t.deps.threadWorkspace(stringParam(params, "workspace"))
-	if err != nil {
-		return "", err
+	rawWorkspace := stringParam(params, "workspace")
+	var (
+		dir string
+		err error
+	)
+	if rawWorkspace == "" {
+		if topicID == "" && coder != "" {
+			return "", fmt.Errorf("workspace is required for a coding-CLI thread (%s): ask the user which project folder the work belongs to when it is not clear", coder)
+		}
+	} else {
+		dir, err = t.deps.threadWorkspace(rawWorkspace, SteeredTextFromContext(ctx))
+		if err != nil {
+			return "", err
+		}
 	}
 	if topicID != "" {
 		if err := t.deps.checkThreadTopic(ctx, topicID, dir, coder, modelProfile); err != nil {
@@ -191,17 +224,22 @@ func (t *WorkThreadTool) Execute(ctx context.Context, params map[string]any) (st
 		}
 	}
 	started, err := t.start(ctx, ThreadRequest{
-		TopicID:      topicID,
-		Title:        title,
-		Task:         task,
-		WorkspaceDir: dir,
-		OriginTaskID: strings.TrimSpace(t.deps.RunID),
-		Role:         roleID,
-		Coder:        coder,
-		ModelProfile: modelProfile,
+		TopicID:       topicID,
+		Title:         title,
+		Task:          task,
+		WorkspaceDir:  dir,
+		OriginTopicID: strings.TrimSpace(t.deps.CallerTopicID),
+		OriginTaskID:  strings.TrimSpace(t.deps.RunID),
+		Role:          roleID,
+		Coder:         coder,
+		ModelProfile:  modelProfile,
 	})
 	if err != nil {
 		return "", err
+	}
+	note := "The thread runs in the background. Tell the user briefly what it does; its card in Solo shows its state, and its summary comes to Solo when it ends. Do not wait for it or check on it now."
+	if !t.isSoloOrigin() {
+		note = "The thread runs in the background. Tell the user briefly what it does; its card here shows its state, and its summary arrives here when it ends. Do not wait for it or check on it now."
 	}
 	out := map[string]any{
 		"topic_id":  started.TopicID,
@@ -210,7 +248,7 @@ func (t *WorkThreadTool) Execute(ctx context.Context, params map[string]any) (st
 		"workspace": started.Workspace,
 		"state":     daemonruntime.SoloThreadRunning,
 		"continued": started.Continued,
-		"note":      "The thread runs in the background. Tell the user briefly what it does; its card in Solo shows its state, and its summary comes to Solo when it ends. Do not wait for it or check on it now.",
+		"note":      note,
 	}
 	if started.Helper != "" {
 		out["works_as"] = started.Helper
@@ -223,7 +261,9 @@ func (t *WorkThreadTool) Execute(ctx context.Context, params map[string]any) (st
 
 // threadWorkspace checks a thread's workspace as workspace_use checks a switch: an existing folder
 // the agent may use (not denied, not its state), and one it knows or the user named in this message.
-func (d *Deps) threadWorkspace(raw string) (string, error) {
+// steered is a message the user sent while the task was running, when the call answers it: a
+// folder named there counts like one named in the task's own message.
+func (d *Deps) threadWorkspace(raw string, steered string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", fmt.Errorf("workspace is required: ask the user which project folder the work belongs to when it is not clear")
@@ -247,7 +287,7 @@ func (d *Deps) threadWorkspace(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !isKnownDir(known, dir, real) && !mentionsAnyPath(d.UserText, raw, dir, displayPath(dir, d.HomeDir)) {
+	if !isKnownDir(known, dir, real) && !mentionsAnyPath(d.UserText+"\n"+steered, raw, dir, displayPath(dir, d.HomeDir)) {
 		return "", fmt.Errorf("%s is not a workspace you know (see workspace_list) nor a folder the user named in this message; ask the user which workspace to use", displayPath(dir, d.HomeDir))
 	}
 	return dir, nil
@@ -260,12 +300,44 @@ func (d *Deps) checkThreadModelProfile(profile string) error {
 	return d.CheckThreadModelProfile(profile)
 }
 
-// checkThreadTopic refuses an existing topic Solo may not give work to: one that is gone, one the
-// runtime keeps for itself (Solo, Awareness, TODO items', agents'), or one that works in another
-// workspace than the one asked for.
+// checkCallerOrigin refuses calls from a work thread itself (no chains of threads), a deleted
+// origin topic, or a reserved non-Solo/non-default system topic (Awareness, TODO, Agent Link).
+func (d *Deps) checkCallerOrigin() error {
+	if d == nil {
+		return nil
+	}
+	caller := strings.TrimSpace(d.CallerTopicID)
+	if caller == "" || daemonruntime.IsSoloTopicID(caller) {
+		return nil
+	}
+	if caller != daemonruntime.ConsoleDefaultTopicID && daemonruntime.IsReservedTopicID(caller) {
+		return errNotOwnerRun(WorkThreadName)
+	}
+	if d.Topics == nil {
+		return nil
+	}
+	topic, ok := d.Topics.GetTopic(caller)
+	if !ok || topic == nil {
+		return nil
+	}
+	if topic.DeletedAt != nil {
+		return fmt.Errorf("topic %s has been deleted; cannot start a work thread from it", caller)
+	}
+	if strings.TrimSpace(topic.StartedFrom) != "" {
+		return fmt.Errorf("a work thread cannot start another work thread")
+	}
+	return nil
+}
+
+// checkThreadTopic refuses an existing topic work_thread may not give work to: one that is gone,
+// the caller's own topic, one the runtime keeps for itself (Solo, Awareness, TODO items', agents'),
+// or one that works in another workspace than the one asked for.
 func (d *Deps) checkThreadTopic(ctx context.Context, topicID, dir, coder, modelProfile string) error {
 	if daemonruntime.IsReservedTopicID(topicID) {
 		return fmt.Errorf("%s is not a topic a work thread can run in; start a new thread instead", topicID)
+	}
+	if caller := strings.TrimSpace(d.CallerTopicID); caller != "" && caller == topicID {
+		return fmt.Errorf("%s is the current topic; work_thread cannot target its own topic — do the work here or start a new thread", topicID)
 	}
 	if d.Topics == nil {
 		return errNoStore
@@ -294,15 +366,36 @@ func (d *Deps) checkThreadTopic(ctx context.Context, topicID, dir, coder, modelP
 			return fmt.Errorf("topic %s runs on model_profile %q, not %q; omit model_profile to continue it, or start a new thread", topicID, assigned, modelProfile)
 		}
 	}
-	if d.TopicWorkspace == nil {
+	if d.TopicWorkspace == nil || dir == "" {
 		return nil
 	}
-	current, _, err := d.TopicWorkspace(ctx, topicID)
+	current, source, err := d.TopicWorkspace(ctx, topicID)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(current) != "" && !sameRealDir(current, dir) {
-		return fmt.Errorf("topic %s works in %s, not %s; pass its own workspace, or start a new thread for the other one", topicID, displayPath(current, d.HomeDir), displayPath(dir, d.HomeDir))
+	if strings.TrimSpace(current) != "" && source != string(workspace.SourceDefault) && !sameRealDir(current, dir) {
+		return fmt.Errorf("topic %s works in %s, not %s; pass its own workspace (or omit workspace), or start a new thread for the other one", topicID, displayPath(current, d.HomeDir), displayPath(dir, d.HomeDir))
 	}
 	return nil
+}
+
+type steeredTextKey struct{}
+
+// WithSteeredText gives the tool calls made under ctx the message they answer: one the user sent
+// while the run's task was running (a steer reply's run). work_thread takes a folder named there as
+// one the user named.
+func WithSteeredText(ctx context.Context, text string) context.Context {
+	if text = strings.TrimSpace(text); text == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, steeredTextKey{}, text)
+}
+
+// SteeredTextFromContext is the message given by WithSteeredText, or "".
+func SteeredTextFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	text, _ := ctx.Value(steeredTextKey{}).(string)
+	return text
 }

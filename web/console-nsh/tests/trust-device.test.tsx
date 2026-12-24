@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
-import { openConsole } from "./harness";
+import { MOBILE_SERVER_KEY, openConsole } from "./harness";
+import { APPEARANCE_DONE, setupWorld, without } from "./setupStub";
 
 const auth = "mistermorph_console_auth_v1";
 const expires = new Date(Date.now() + 86400000).toISOString();
@@ -141,6 +142,84 @@ const warning = "id:device-removal-warning";
 const resumed = { status: "ok", account: "console", access_token: "device-access", expires_at: expires };
 const settings = "/e/default/settings/general";
 
+const passwordless = { "GET /auth/config": { body: { password_required: false, device_trust: true } } };
+
+test("a fresh phone asks for a server before checking an identity or attempting login", async () => {
+  const { app, calls } = await openConsole({
+    platform: "android", kv: { [MOBILE_SERVER_KEY]: "" }, host: native, api: capable,
+  });
+  await app.waitFor("id:remote-server-input");
+  expect(calls).toHaveLength(0);
+  expect(app.host.calls().some((call) => call.name === "morph.device.identity" || call.name === "morph.device.resume")).toBe(false);
+  await app.type("id:remote-server-input", root);
+  await app.press("id:remote-server-next");
+  await app.waitFor("id:trust-device");
+  expect(app.storage()[MOBILE_SERVER_KEY]).toBe(root);
+  expect(app.host.calls().some((call) => call.name === "morph.device.prepare" || call.name === "morph.device.forget")).toBe(false);
+  expect(calls.some((call) => call.path === "/auth/login")).toBe(false);
+});
+
+test("a passwordless Console after logout offers no trust and validates manual login before loading endpoints", async () => {
+  const { app, calls } = await openConsole({
+    platform: "android", location: "/login", kv: { ...mobile, mistermorph_console_logged_out_v1: "1" },
+    host: native, api: passwordless,
+  });
+  await app.waitFor("id:login-submit");
+  await app.waitFor("id:login-password", { state: "gone" });
+  expect(app.count("id:trust-device")).toBe(0);
+  expect(calls.some((call) => call.path === "/auth/login")).toBe(false);
+  await app.press("id:login-submit");
+  await app.waitUntil(() => calls.some((call) => call.path === "/endpoints"));
+  expect(calls.filter((call) => call.path === "/auth/login").map((call) => call.json)).toEqual([{}]);
+  expect(calls.find((call) => call.path === "/auth/me" || call.path === "/endpoints")?.path).toBe("/auth/me");
+  expect(app.host.calls().some((call) => call.name === "morph.device.prepare" || call.name === "morph.device.resume")).toBe(false);
+});
+
+test("a pairing discovered at passwordless submit still blocks login and leaves Forget available", async () => {
+  let pairedNow = false;
+  const { app, calls } = await openConsole({
+    platform: "android", location: "/login?stay=1", kv: mobile, api: passwordless,
+    host: { ...native, "morph.device.identity": () => ({ status: pairedNow ? "existing" : "none" }) },
+  });
+  await app.waitFor("id:login-submit");
+  await app.waitFor("id:login-password", { state: "gone" });
+  pairedNow = true;
+  await app.press("id:login-submit");
+  await app.waitFor("id:device-forget");
+  expect(app.enabled("id:login-submit")).toBe(false);
+  expect(calls.some((call) => call.path === "/auth/login" || call.path === "/endpoints")).toBe(false);
+});
+
+test("Setup's Remote server page must clear the original pairing before switching servers", async () => {
+  const { api } = setupWorld({ userName: "", local: without("llm", "persona", "soul") });
+  const next = "https://next.example.org";
+  let unlocked = false;
+  const { app, calls } = await openConsole({
+    platform: "android", location: "/e/default/setup/user", kv: { ...APPEARANCE_DONE, ...mobile },
+    api: { ...api, ...capable },
+    host: { ...native, "morph.device.resume": resumed, "morph.device.forget": () => ({ status: unlocked ? "ok" : "retry" }) },
+  });
+  await app.waitFor("id:setup-stage-user");
+  await app.press("id:setup-previous");
+  await app.waitFor("id:remote-server-input");
+  expect(app.value("id:remote-server-input")).toBe(root);
+  await app.clear("id:remote-server-input");
+  await app.type("id:remote-server-input", next);
+  await app.press("id:remote-server-next");
+  await app.waitFor("text:Could not clear this phone. Unlock it and try again.");
+  expect(app.storage()[MOBILE_SERVER_KEY]).toBe(root);
+  unlocked = true;
+  await app.press("id:remote-server-next");
+  await app.waitFor("id:trust-device");
+  expect(app.storage()[MOBILE_SERVER_KEY]).toBe(next);
+  const removals = app.host.calls().filter((call) => call.name === "morph.device.forget");
+  expect(removals.map((call) => call.data)).toEqual([{ api: `${root}/api`, remote: true }, { api: `${root}/api`, remote: true }]);
+  const requests = calls.filter((call) => String(call.url).startsWith(`${next}/`));
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((call) => call.path === "/auth/config" && !call.headers.authorization && !call.headers.Authorization)).toBe(true);
+  expect(calls.some((call) => call.path === "/auth/login")).toBe(false);
+});
+
 test("a rejected forget is not proof of revocation; logout stays local and the warning survives reopening", async () => {
   const {app} = await openConsole({platform:"android", kv:mobile, password:true, location:settings, api:capable,
     host:{...native, "morph.device.resume":resumed, "morph.device.forget":{status:"rejected"}}});
@@ -160,6 +239,7 @@ test("a switch clears the password, targets the old server once and warns if it 
   const {app,calls} = await openConsole({platform:"android",kv:mobile,location:"/login",password:true,api:capable,
     host:{...native,"morph.device.forget":{status:"unconfirmed"}}});
   await app.waitFor("id:trust-device");
+  await app.press("id:trust-device");
   await app.type("id:login-password","fixture");
   await app.press("id:login-server-open");
   await app.waitFor("id:login-server-input");
@@ -169,6 +249,8 @@ test("a switch clears the password, targets the old server once and warns if it 
   await app.waitFor("id:login-server-dialog",{state:"gone"});
   expect(app.storage().mistermorph_console_server_v1).toBe("https://next.example.org");
   expect(app.value("id:login-password")).toBe("");
+  await app.waitFor("id:trust-device");
+  await app.waitFor("text:Off · Only turn on for your personal phone.");
   await app.waitFor(warning, {timeout:1500});
   const forget = app.host.calls().filter(c=>c.name==="morph.device.forget");
   expect(forget.length).toBe(1);

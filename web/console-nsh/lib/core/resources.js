@@ -1,4 +1,4 @@
-import { cacheClear, cacheDrop, cachePeek, cacheRead, cacheWrite } from "./resource-cache.js";
+import { cacheClear, cacheDrop, cacheEpoch, cachePeek, cacheRead, cacheWrite } from "./resource-cache.js";
 
 const resourceCache = new Map();
 const resourceInflight = new Map();
@@ -68,7 +68,7 @@ async function loadResource(key, loader, options = {}) {
 
 // What a page shows at once when it opens: the answer its request gave last time, from memory or
 // (in the phone apps) from disk. The page still asks; the answer it gets replaces this one
-// (lib/core/resource-cache.js, docs/feat/feat_20261120_console_local_cache.md).
+// (lib/core/resource-cache.js).
 
 /** The key's last answer if memory has it, without a request; undefined otherwise. */
 function peekResource(key) {
@@ -91,6 +91,11 @@ function writeResource(key, value, options = {}) {
   const next = typeof value === "function" ? value(cachePeek(normalizedKey)?.value) : value;
   if (next === undefined) return;
   cacheWrite(normalizedKey, next, options);
+}
+
+/** Changes when every last answer was forgotten (a logout, another account or server). */
+function resourceEpoch() {
+  return cacheEpoch();
 }
 
 function invalidateResource(keyOrPrefix = "") {
@@ -119,6 +124,7 @@ export {
   loadResource,
   peekResource,
   readResource,
+  resourceEpoch,
   resourceKey,
   writeResource,
 };

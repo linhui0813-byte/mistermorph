@@ -58,7 +58,7 @@ func TestWorkThreadStartsInAKnownOrNamedWorkspace(t *testing.T) {
 
 	tool, started := f.workThread("please work in " + named + " today")
 	if tools.IsDeferred(tool) || !tools.IsSubtaskExcluded(tool) || !tools.IsCodeModeExcluded(tool) {
-		t.Fatal("work_thread must be listed, kept from subtasks and called directly")
+		t.Fatal("work_thread must be directly visible, kept from subtasks and called directly")
 	}
 	for _, dir := range []string{known, filepath.Join(known), named} {
 		out, err := callThread(t, tool, ownerCtx(), map[string]any{"title": "  Build   it ", "task": "do it", "workspace": dir})
@@ -83,17 +83,17 @@ func TestWorkThreadAsksInsteadOfGuessing(t *testing.T) {
 		params map[string]any
 		want   string
 	}{
-		"no workspace":     {map[string]any{"title": "x", "task": "y"}, "workspace is required"},
-		"unknown":          {map[string]any{"title": "x", "task": "y", "workspace": unknown}, "ask the user which workspace"},
-		"relative":         {map[string]any{"title": "x", "task": "y", "workspace": "proj"}, "not an absolute path"},
-		"missing folder":   {map[string]any{"title": "x", "task": "y", "workspace": filepath.Join(f.root, "nope")}, ""},
-		"state folder":     {map[string]any{"title": "x", "task": "y", "workspace": f.state}, ""},
-		"no task":          {map[string]any{"title": "x", "workspace": f.topicWS}, "task is required"},
-		"no title":         {map[string]any{"task": "y", "workspace": f.topicWS}, "title is required"},
-		"unknown param":    {map[string]any{"title": "x", "task": "y", "workspace": f.topicWS, "bogus": "big"}, "unknown parameter"},
-		"model param":      {map[string]any{"title": "x", "task": "y", "workspace": f.topicWS, "model": "big"}, "model_profile"},
-		"solo as a thread": {map[string]any{"task": "y", "workspace": f.topicWS, "topic_id": daemonruntime.ConsoleSoloTopicID}, "not a topic a work thread can run in"},
-		"gone topic":       {map[string]any{"task": "y", "workspace": f.topicWS, "topic_id": "missing"}, "no topic missing"},
+		"no workspace on coder": {map[string]any{"title": "x", "task": "y", "coder": "codex"}, "workspace is required for a coding-CLI thread"},
+		"unknown":               {map[string]any{"title": "x", "task": "y", "workspace": unknown}, "ask the user which workspace"},
+		"relative":              {map[string]any{"title": "x", "task": "y", "workspace": "proj"}, "not an absolute path"},
+		"missing folder":        {map[string]any{"title": "x", "task": "y", "workspace": filepath.Join(f.root, "nope")}, ""},
+		"state folder":          {map[string]any{"title": "x", "task": "y", "workspace": f.state}, ""},
+		"no task":               {map[string]any{"title": "x", "workspace": f.topicWS}, "task is required"},
+		"no title":              {map[string]any{"task": "y", "workspace": f.topicWS}, "title is required"},
+		"unknown param":         {map[string]any{"title": "x", "task": "y", "workspace": f.topicWS, "bogus": "big"}, "unknown parameter"},
+		"model param":           {map[string]any{"title": "x", "task": "y", "workspace": f.topicWS, "model": "big"}, "model_profile"},
+		"solo as a thread":      {map[string]any{"task": "y", "workspace": f.topicWS, "topic_id": daemonruntime.ConsoleSoloTopicID}, "not a topic a work thread can run in"},
+		"gone topic":            {map[string]any{"task": "y", "workspace": f.topicWS, "topic_id": "missing"}, "no topic missing"},
 	}
 	if err := f.ws.RecordUse(f.topicWS, f.deps.now()); err != nil {
 		t.Fatal(err)
@@ -127,8 +127,74 @@ func TestWorkThreadContinuesATopicInItsOwnWorkspace(t *testing.T) {
 	if err != nil || !strings.Contains(out, `"continued":true`) {
 		t.Fatalf("continue = %s, %v", out, err)
 	}
-	if len(started.reqs) != 1 || started.reqs[0].TopicID != topicID {
+	// Continuing an existing thread may also omit workspace, keeping its attached workspace.
+	out, err = callThread(t, tool, ownerCtx(), map[string]any{"task": "another step", "topic_id": topicID})
+	if err != nil || !strings.Contains(out, `"continued":true`) {
+		t.Fatalf("continue without workspace = %s, %v", out, err)
+	}
+	if len(started.reqs) != 2 || started.reqs[0].TopicID != topicID || started.reqs[1].TopicID != topicID || started.reqs[1].WorkspaceDir != "" {
 		t.Fatalf("requests = %+v", started.reqs)
+	}
+}
+
+func TestWorkThreadAllowsFolderlessModelThreadAndSoloOnlyWallClockPrompt(t *testing.T) {
+	f := newFixture(t)
+	tool, started := f.workThread("ping mochie.im for 120s")
+
+	schema := tool.ParameterSchema()
+	if strings.Contains(schema, `"required":["task","workspace"]`) || !strings.Contains(schema, `"required":["task"]`) {
+		t.Fatalf("schema should require only task, got: %s", schema)
+	}
+	if !strings.Contains(tool.Description(), "in Solo, including any single timed or slow command") {
+		t.Fatalf("work_thread description lacks Solo wall-clock rule: %s", tool.Description())
+	}
+	ordinaryDeps := f.deps
+	ordinaryDeps.CallerTopicID = f.topic("Ordinary")
+	ordinaryTool := NewWorkThread(ordinaryDeps, started.start)
+	// Schema and description must be byte-identical across Solo, ordinary topics, and work threads.
+	if tool.Description() != ordinaryTool.Description() || tool.ParameterSchema() != ordinaryTool.ParameterSchema() {
+		t.Fatalf("work_thread schema/description diverged between Solo and ordinary topic")
+	}
+	if !tool.CanStartWorkThread() || !ordinaryTool.CanStartWorkThread() {
+		t.Fatal("Solo and ordinary topics must allow CanStartWorkThread")
+	}
+	threadTopic, err := f.topics.CreateThreadTopic("Child thread", daemonruntime.ConsoleSoloTopicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	threadDeps := f.deps
+	threadDeps.CallerTopicID = threadTopic.ID
+	threadTool := NewWorkThread(threadDeps, nil)
+	if threadTool.CanStartWorkThread() {
+		t.Fatal("work thread must report CanStartWorkThread() == false")
+	}
+	if tool.Description() != threadTool.Description() || tool.ParameterSchema() != threadTool.ParameterSchema() {
+		t.Fatal("work_thread schema/description diverged inside work thread")
+	}
+
+	out, err := callThread(t, tool, ownerCtx(), map[string]any{
+		"title": "Ping mochie.im",
+		"task":  "Run ping mochie.im for 120s and report packet loss and latency.",
+	})
+	if err != nil {
+		t.Fatalf("folderless work_thread error = %v", err)
+	}
+	if !strings.Contains(out, `"topic_id":"new_topic"`) || !strings.Contains(out, `"workspace":""`) {
+		t.Fatalf("folderless result = %s", out)
+	}
+	if len(started.reqs) != 1 || started.reqs[0].WorkspaceDir != "" || started.reqs[0].Title != "Ping mochie.im" {
+		t.Fatalf("started = %+v", started.reqs)
+	}
+
+	// A role mapped to a coding agent still requires a workspace when starting a new thread.
+	f.deps.ThreadRoles = func() *agent.WorkerRoleSet {
+		return &agent.WorkerRoleSet{ID: "eng", Roles: []agent.WorkerRole{
+			{ID: "builder", Name: "Builder", UseWhen: "Code edits.", ModelProfile: "coder:claude"},
+		}}
+	}
+	roleTool, _ := f.workThread("fix bug")
+	if _, err := callThread(t, roleTool, ownerCtx(), map[string]any{"title": "Fix", "task": "fix it", "role": "builder"}); err == nil || !strings.Contains(err.Error(), "workspace is required for a coding-CLI thread") {
+		t.Fatalf("coder role without workspace error = %v, want coding-CLI workspace error", err)
 	}
 }
 
@@ -148,17 +214,122 @@ func TestWorkThreadIsTheOwnersSoloRunsAlone(t *testing.T) {
 	if _, err := NewWorkThread(f.deps, nil).Execute(ownerCtx(), params); err == nil {
 		t.Fatal("work_thread without a starter ran")
 	}
+	// A work thread topic itself cannot start another work thread, nor can reserved non-Solo/non-default topics.
+	if err := f.ws.RecordUse(f.topicWS, f.deps.now()); err != nil {
+		t.Fatal(err)
+	}
+	threadTopic, err := f.topics.CreateThreadTopic("Already a thread", daemonruntime.ConsoleSoloTopicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletedOrigin, err := f.topics.CreateNamedTopic("Deleted origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.topics.DeleteTopic(deletedOrigin.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, caller := range map[string]string{
+		"work thread": threadTopic.ID,
+		"deleted":     deletedOrigin.ID,
+		"awareness":   daemonruntime.ConsoleAwarenessTopicID,
+		"cron":        daemonruntime.CronTopicID("j1"),
+		"agentlink":   daemonruntime.AgentLinkTopicID("peer"),
+	} {
+		deps := f.deps
+		deps.CallerTopicID = caller
+		if _, err := NewWorkThread(deps, started.start).Execute(ownerCtx(), params); err == nil {
+			t.Fatalf("%s caller: work_thread succeeded, want refusal", name)
+		}
+	}
 	if len(started.reqs) != 0 {
 		t.Fatal("started a thread")
 	}
 }
 
+func TestWorkThreadOrdinaryTopicOriginAndDeferred(t *testing.T) {
+	f := newFixture(t)
+	if err := f.ws.RecordUse(f.topicWS, f.deps.now()); err != nil {
+		t.Fatal(err)
+	}
+	origin := f.topic("Feature design")
+	deps := f.deps
+	deps.CallerTopicID = origin
+	started := &startedThreads{}
+	tool := NewWorkThread(deps, started.start)
+
+	if tools.IsDeferred(tool) || !tools.IsSubtaskExcluded(tool) || !tools.IsCodeModeExcluded(tool) {
+		t.Fatal("work_thread must be directly visible, kept from subtasks, and excluded from codemode")
+	}
+	desc := tool.Description()
+	if strings.Contains(desc, "while Solo") {
+		t.Fatalf("ordinary work_thread description still says while Solo: %s", desc)
+	}
+	for _, want := range []string{"is an avatar", `"in an avatar"`, "spawn", "arrives in the calling topic"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("ordinary work_thread description lacks %q: %s", want, desc)
+		}
+	}
+
+	// Continuing the caller's own topic is refused.
+	if _, err := callThread(t, tool, ownerCtx(), map[string]any{"task": "more", "workspace": f.topicWS, "topic_id": origin}); err == nil || !strings.Contains(err.Error(), "current topic") {
+		t.Fatalf("self topic_id error = %v, want current topic refusal", err)
+	}
+
+	// Starting a new thread carries OriginTopicID and returns an origin-neutral note.
+	out, err := callThread(t, tool, ownerCtx(), map[string]any{"title": "Write tests", "task": "add unit tests", "workspace": f.topicWS})
+	if err != nil {
+		t.Fatalf("ordinary start error = %v", err)
+	}
+	if strings.Contains(out, "in Solo") || !strings.Contains(out, "card here") {
+		t.Fatalf("ordinary result note = %s", out)
+	}
+	if len(started.reqs) != 1 || started.reqs[0].OriginTopicID != origin {
+		t.Fatalf("requests = %+v, want OriginTopicID=%s", started.reqs, origin)
+	}
+}
+
 func TestWorkThreadDescriptionSaysItIsAnAvatar(t *testing.T) {
-	description := (&WorkThreadTool{}).Description()
-	for _, want := range []string{"is an avatar", `"in an avatar"`, "spawn"} {
+	tool := &WorkThreadTool{}
+	if tools.IsDeferred(tool) {
+		t.Fatal("work_thread must be directly visible by default")
+	}
+	description := tool.Description()
+	for _, want := range []string{"is an avatar", `"in an avatar"`, "spawn", "inherits this conversation", "where it came from", "task must still clearly state what to do"} {
 		if !strings.Contains(description, want) {
 			t.Fatalf("work_thread description lacks %q: %s", want, description)
 		}
+	}
+	if strings.Contains(description, "does not see this conversation") {
+		t.Fatalf("work_thread description still claims unconditional blindness: %s", description)
+	}
+}
+
+func TestWorkThreadPopulatesOriginTopicIDFromCallerTopicID(t *testing.T) {
+	f := newFixture(t)
+	if err := f.ws.RecordUse(f.topicWS, f.deps.now()); err != nil {
+		t.Fatal(err)
+	}
+	f.deps.CallerTopicID = "  _solo  "
+	tool, started := f.workThread("go")
+	if _, err := callThread(t, tool, ownerCtx(), map[string]any{"title": "New", "task": "do it", "workspace": f.topicWS}); err != nil {
+		t.Fatal(err)
+	}
+	if len(started.reqs) != 1 || started.reqs[0].OriginTopicID != "_solo" || started.reqs[0].OriginTaskID != runID {
+		t.Fatalf("new thread request = %+v", started.reqs)
+	}
+
+	topicID := f.topic("Existing")
+	if _, _, err := f.ws.Set(ConsoleScopePrefix+topicID, workspace.Attachment{WorkspaceDir: f.topicWS}); err != nil {
+		t.Fatal(err)
+	}
+	f.deps.CallerTopicID = "topic_origin_1"
+	tool, started = f.workThread("continue")
+	if _, err := callThread(t, tool, ownerCtx(), map[string]any{"task": "more work", "workspace": f.topicWS, "topic_id": topicID}); err != nil {
+		t.Fatal(err)
+	}
+	if len(started.reqs) != 1 || started.reqs[0].OriginTopicID != "topic_origin_1" || started.reqs[0].OriginTaskID != runID {
+		t.Fatalf("continued thread request = %+v", started.reqs)
 	}
 }
 
@@ -498,5 +669,26 @@ func TestWorkThreadTakesItsRolesCodingAgent(t *testing.T) {
 	}
 	if len(started.reqs) != before {
 		t.Fatal("a thread started for a role on a coding agent nobody knows")
+	}
+}
+
+func TestWorkThreadTakesAFolderNamedInASteeredMessage(t *testing.T) {
+	f := newFixture(t)
+	named := mustMkdir(t, filepath.Join(f.root, "steered"))
+	// The task's own message names no folder; a message sent while it runs does.
+	tool, started := f.workThread("build the report")
+	params := map[string]any{"title": "Design doc", "task": "draft it", "workspace": named}
+	if _, err := callThread(t, tool, ownerCtx(), params); err == nil || !strings.Contains(err.Error(), "ask the user which workspace") {
+		t.Fatalf("without the steered message: error = %v, want the workspace refused", err)
+	}
+	ctx := WithSteeredText(ownerCtx(), "also draft a design doc in "+named)
+	if SteeredTextFromContext(ctx) == "" || SteeredTextFromContext(ownerCtx()) != "" {
+		t.Fatal("the steered message is not carried by its context alone")
+	}
+	if _, err := callThread(t, tool, ctx, params); err != nil {
+		t.Fatalf("with the steered message: %v", err)
+	}
+	if len(started.reqs) != 1 || started.reqs[0].WorkspaceDir != named || started.reqs[0].OriginTaskID != runID {
+		t.Fatalf("started = %+v, want one thread in the named folder, from the steered task", started.reqs)
 	}
 }

@@ -1,7 +1,12 @@
-import { allowConsoleLogin, deviceLoginBlocked, deviceRetryNeeded, deviceCall, deviceGeneration, forgetDevice, invalidateDevice, localRemovalError, protectMobileSession, removalWarning, warnRemoval, secureHui, trustEligible } from "../../lib/deviceAccess";
 // The login page: the console's password, then on to setup or the page that sent us here.
 // Without a password the console logs in by itself and this page only passes through, except after
 // the user logged out by hand: then it stays until Log in is pressed, which needs no password there.
+//
+// The password field is there unless the console says it has no password (`GET /auth/config`,
+// `password_required: false`, the same answer the automatic login goes by): then the page has no
+// field, no label and no line for it, only the server and Log in. While the console has not said
+// (not asked yet, or it could not be asked) the field is shown: a console that does need a password
+// must never be left without a place to type it.
 //
 // A login that fails says so where its cause is (lib/core/request-error.js `classifyLoginFailure`,
 // which goes by the error's type and never by its words): a password that is missing or was not
@@ -14,7 +19,7 @@ import { allowConsoleLogin, deviceLoginBlocked, deviceRetryNeeded, deviceCall, d
 //
 // The card's spacing is this page's alone, in points: 8 from a label to what it names, 12 from the
 // address to its error, 24 between the server and the password, 6 from the password field to its
-// line and 20 above the button. Nothing has a fixed height: an error pushes what follows down, the
+// line and 20 above the button (under the server when there is no password field). Nothing has a fixed height: an error pushes what follows down, the
 // page scrolls, and the error is scrolled to when it appears.
 import type { InputRef, ViewRef } from "nsh";
 import { cleanup, effect, Image, reduceMotion, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
@@ -41,11 +46,17 @@ import { endpointRoutePath } from "../../lib/core/endpoint-routes.js";
 import { rootEntryEndpoint } from "../../lib/core/endpoints.js";
 import { classifyLoginFailure, connectionDiagnosis, isTailscaleAddress } from "../../lib/core/request-error.js";
 import { consoleSetupTargetEndpointRef, resolveConsoleSetupStage, setupEntryStage, setupStagePath } from "../../lib/core/setup.js";
+import {
+  allowConsoleLogin, deviceCall, deviceGeneration, deviceLoginBlocked, deviceRetryNeeded,
+  forgetDevice, invalidateDevice, localRemovalError, protectMobileSession, removalWarning,
+  secureHui, trustEligible, warnRemoval,
+} from "../../lib/deviceAccess";
 import { textScale } from "../../lib/stores/fontSizeStore.js";
 import { awaitingConnectionChoice, canChooseServer, diagnoseConnection, hasFeature, isMobile, origin, serverAddress } from "../../lib/platform";
 import { currentRoute, locationOf, navigate } from "../../lib/router";
 import { forgetSession } from "../../lib/logout";
 import { ServerDialog } from "./ServerDialog";
+import { REMOTE_SERVER_PATH } from "./RemoteServerPage";
 
 /** A field's label on the card: mono caps, as the section's title. */
 const FIELD_LABEL = "font-mono text-(--text-11) font-medium uppercase leading-(--leading-15-4) tracking-[0.12em] text-muted-foreground";
@@ -105,12 +116,6 @@ export function LoginPage() {
   const trust = signal(false);
   const retry = deviceRetryNeeded;
   const message = signal(currentRoute().query.clearFailed ? localRemovalError : "");
-  async function checkOffer() {
-    const generation = deviceGeneration();
-    if (!trustEligible()) return;
-    const config = await fetchConsoleAuthConfig().catch(() => null);
-    if (generation === deviceGeneration()) offer.set(config?.password_required === true && config?.device_trust === true);
-  }
   async function reconnect() {
     if (busy()) return;
     busy.set(true);
@@ -130,10 +135,10 @@ export function LoginPage() {
     busy.set(true);
     authState.markLoggedOut(); authState.clear();
     forgetSession();
-    password.set(""); clearFault();
+    password.set(""); showPassword.set(false); clearFault();
     const removal = await forgetDevice(true);
-    trust.set(false); retry.set(false);
-    if (removal !== "blocked") void checkOffer();
+    trust.set(false); offer.set(false); retry.set(false);
+    if (removal !== "blocked") void learnPassword();
     message.set(removal === "blocked" ? localRemovalError : removalWarning() ? "Removed from this phone only." : "Device forgotten.");
     busy.set(false);
   }
@@ -151,6 +156,9 @@ export function LoginPage() {
   // The raw error under the server's message: folded away until asked for.
   const detailsOpen = signal(false);
   const showPassword = signal(false);
+  // Whether the console asks for a password: only its own word that it does not hides the field.
+  const passwordRequired = signal(true);
+  let passwordAsked = 0;
   let passwordInput: InputRef | undefined;
   let serverError: ViewRef | undefined;
   const hostOf = () => {
@@ -179,10 +187,12 @@ export function LoginPage() {
     cleanup(() => clearTimeout(timer));
   });
 
-  // The desktop app's first launch came here for a remote server (ConnectionChoicePage.tsx): no
-  // local core runs and no address is saved yet, so there is no server to log in to. The dialog
-  // takes the address, and Back goes to the choice again.
+  // The desktop app while it chooses where to connect (ConnectionChoicePage.tsx), or the phone app
+  // without a server: there is no server to log in to. Onboarding's Remote server page takes the
+  // address (RemoteServerPage.tsx), and the login page sends it there.
   const choosing = () => awaitingConnectionChoice();
+  const needsServer = () => (isMobile() && !serverAddress()) || choosing();
+  const enterServer = () => void navigate(REMOTE_SERVER_PATH, { replace: true });
   const localCore = () => !isMobile() && canChooseServer() && !server() && !choosing();
   // /login?stay skips the automatic session check and redirect, e.g. to preview this page.
   const stay = () => {
@@ -190,7 +200,38 @@ export function LoginPage() {
     return value !== undefined && !["0", "false"].includes(String(value).toLowerCase());
   };
 
-  const focusPassword = () => queueMicrotask(() => passwordInput?.focus());
+  const focusPassword = () =>
+    queueMicrotask(() => {
+      if (passwordRequired() && !deviceLoginBlocked() && !serverOpen()) passwordInput?.focus();
+    });
+
+  /**
+   * Asks the console whether it has a password, for the field. Not answered, or answered with
+   * anything but a plain no: the field is shown. Only the last asking counts (the server may have
+   * been changed meanwhile).
+   */
+  async function learnPassword() {
+    const asked = ++passwordAsked;
+    const generation = deviceGeneration();
+    const config = await fetchConsoleAuthConfig().catch(() => null);
+    if (asked !== passwordAsked || generation !== deviceGeneration() || deviceLoginBlocked()) return;
+    // Use one answer for both controls. Unknown means show the field but never offer trust.
+    const canTrust = trustEligible() && config?.password_required === true && config?.device_trust === true;
+    offer.set(canTrust);
+    if (!canTrust) trust.set(false);
+    passwordRequired.set(config?.password_required !== false);
+    if (!passwordRequired()) {
+      // Nothing typed earlier (for another server) is sent from a field that is not there.
+      password.set("");
+      showPassword.set(false);
+      if (passwordFault()) clearFault();
+    }
+  }
+  /** The console turned out to ask for a password after all: the field is back. */
+  function needPassword() {
+    passwordAsked++;
+    passwordRequired.set(true);
+  }
 
   function clearFault() {
     fault.set(null);
@@ -211,6 +252,7 @@ export function LoginPage() {
     }
     detailsOpen.set(false);
     if (found.field === "password") {
+      needPassword();
       fault.set({ field: "password", reason: found.reason as PasswordReason });
       focusPassword();
       return;
@@ -219,6 +261,11 @@ export function LoginPage() {
   }
 
   async function finishLogin() {
+    // Even a passwordless manual login must pass the router's /auth/me check before loading data.
+    if (secureHui()) {
+      await navigate(currentRoute().query.redirect || "/", { replace: true, force: true });
+      return;
+    }
     await loadEndpoints();
     const setupState = await resolveConsoleSetupStage(endpointState.items);
     const redirect = currentRoute().query.redirect || "/overview";
@@ -243,8 +290,8 @@ export function LoginPage() {
 
   async function submit() {
     if (busy() || deviceLoginBlocked()) return;
-    if ((isMobile() && !serverAddress()) || choosing()) {
-      serverOpen.set(true);
+    if (needsServer()) {
+      enterServer();
       return;
     }
     if (!password().trim()) {
@@ -257,7 +304,7 @@ export function LoginPage() {
           return;
         }
       } catch (e) {
-        await failed(e);
+        if (!deviceLoginBlocked()) await failed(e);
         return;
       } finally {
         busy.set(false);
@@ -265,6 +312,8 @@ export function LoginPage() {
     }
     if (deviceLoginBlocked()) return;
     if (!password().trim()) {
+      // Also where the field was not shown: the console did not log in without a password.
+      needPassword();
       fault.set({ field: "password", reason: "required" });
       focusPassword();
       return;
@@ -315,8 +364,7 @@ export function LoginPage() {
       authState.account = "console";
       authState.save();
       markSessionBaseline(authState.token);
-      if (secureHui()) await navigate(currentRoute().query.redirect || "/", { replace: true, force: true });
-      else await finishLogin();
+      await finishLogin();
     } catch (e) {
       if (deviceLoginBlocked()) password.set("");
       else await failed(e);
@@ -329,8 +377,8 @@ export function LoginPage() {
   // Once, after the page's elements exist: log in by itself when the console has no password.
   effect(() => untracked(() => void start()));
   async function start() {
-    if ((isMobile() && !serverAddress()) || choosing()) {
-      serverOpen.set(true);
+    if (needsServer()) {
+      enterServer();
       return;
     }
     if (deviceLoginBlocked()) return;
@@ -338,21 +386,19 @@ export function LoginPage() {
     try {
       if (retry() || stay() || authState.loggedOut()) {
         if (protectMobileSession() && !(await allowConsoleLogin(apiURL("")))) return;
-        void checkOffer();
-        focusPassword();
+      } else if (await ensureConsoleSession()) {
+        await finishLogin();
         return;
-      }
-      void checkOffer();
-      if (await ensureConsoleSession()) {
-        if (secureHui()) await navigate(currentRoute().query.redirect || "/", { replace: true, force: true });
-        else await finishLogin();
       }
     } catch {
       retry.set(true);
     } finally {
       busy.set(false);
     }
-    if (!authState.token && !deviceLoginBlocked()) focusPassword();
+    if (deviceLoginBlocked()) return;
+    // The page stays (a console with a password, or after a logout by hand): with the field or not.
+    await learnPassword();
+    focusPassword();
   }
 
   // Vue: centred, 24/16 padding and 10vh under it; on phones (<=480) it sits 12vh from the top.
@@ -466,88 +512,91 @@ export function LoginPage() {
                   </View>
                 </If>
               </View>
-              <View class="mt-6" onLayout={probe ? (event) => probe("password", event.bounds) : undefined}>
-                <Text class={`mb-2 ${FIELD_LABEL}`}>{t("login_password_label")}</Text>
-                <TextField
-                  value={password()}
-                  onChange={(value) => {
-                    password.set(value);
-                    // Only the password's own line: what was said of the server stays.
-                    if (passwordFault()) clearFault();
-                  }}
-                  onSubmit={() => void submit()}
-                  // No placeholder: the label above already says Password, the card's title Console.
-                  accessibilityLabel={t("login_password_label")}
-                  masked={!showPassword()}
-                  disabled={busy()}
-                  invalid={Boolean(passwordFault())}
-                  testID="login-password"
-                  inputRef={(node) => (passwordInput = node)}
-                  onBoxLayout={probe ? (event) => probe("password.box", event.bounds) : undefined}
-                  trailing={
-                    // The eye sits inside the field's end as far from its edge as from its top and
-                    // bottom (a 32pt button in the 44pt box), so it is centred in its corner; the
-                    // typed text ends before it, and showing the password moves nothing.
+              {/* Only for a console that asks for one (see the top of the file). */}
+              <If when={passwordRequired()}>
+                <View class="mt-6" onLayout={probe ? (event) => probe("password", event.bounds) : undefined}>
+                  <Text class={`mb-2 ${FIELD_LABEL}`}>{t("login_password_label")}</Text>
+                  <TextField
+                    value={password()}
+                    onChange={(value) => {
+                      password.set(value);
+                      // Only the password's own line: what was said of the server stays.
+                      if (passwordFault()) clearFault();
+                    }}
+                    onSubmit={() => void submit()}
+                    // No placeholder: the label above already says Password, the card's title Console.
+                    accessibilityLabel={t("login_password_label")}
+                    masked={!showPassword()}
+                    disabled={busy()}
+                    invalid={Boolean(passwordFault())}
+                    testID="login-password"
+                    inputRef={(node) => (passwordInput = node)}
+                    onBoxLayout={probe ? (event) => probe("password.box", event.bounds) : undefined}
+                    trailing={
+                      // The eye sits inside the field's end as far from its edge as from its top and
+                      // bottom (a 32pt button in the 44pt box), so it is centred in its corner; the
+                      // typed text ends before it, and showing the password moves nothing.
+                      <View
+                        class="shrink-0 flex-row items-center pr-[5px]"
+                        onLayout={probe ? (event) => probe("password.end", event.bounds) : undefined}
+                      >
+                        <Button
+                          variant="plain"
+                          size="xs"
+                          iconOnly
+                          icon={showPassword() ? "PhEyeSlash" : "PhEye"}
+                          title={t(showPassword() ? "login_hide_password" : "login_show_password")}
+                          disabled={busy()}
+                          selected={showPassword()}
+                          // A 44pt target round the 32pt button.
+                          hitSlop={6}
+                          testID="login-password-reveal"
+                          onLayout={probe ? (event) => probe("password.reveal", event.bounds) : undefined}
+                          onPress={() => showPassword.update((v) => !v)}
+                        />
+                      </View>
+                    }
+                  />
+                  <If when={passwordFault()}>
+                    {/* One line, with a sign and in a heavier weight than a hint's. */}
                     <View
-                      class="shrink-0 flex-row items-center pr-[5px]"
-                      onLayout={probe ? (event) => probe("password.end", event.bounds) : undefined}
+                      role="alert"
+                      class="mt-1.5 flex-row items-start gap-1.5"
+                      testID="login-password-error"
+                      onLayout={probe ? (event) => probe("password.error", event.bounds) : undefined}
                     >
-                      <Button
-                        variant="plain"
-                        size="xs"
-                        iconOnly
-                        icon={showPassword() ? "PhEyeSlash" : "PhEye"}
-                        title={t(showPassword() ? "login_hide_password" : "login_show_password")}
-                        disabled={busy()}
-                        selected={showPassword()}
-                        // A 44pt target round the 32pt button.
-                        hitSlop={6}
-                        testID="login-password-reveal"
-                        onLayout={probe ? (event) => probe("password.reveal", event.bounds) : undefined}
-                        onPress={() => showPassword.update((v) => !v)}
-                      />
+                      <View class="shrink-0 items-center justify-center" style={{ height: 17.4 * textScale() }}>
+                        <Icon name="PhWarningCircle" size={14} color="danger" />
+                      </View>
+                      <Text class="min-w-0 flex-1 text-xs text-(--text-xs) font-medium leading-(--leading-17-4) text-danger">
+                        {t(PASSWORD_LINES[passwordFault()!.reason])}
+                      </Text>
                     </View>
-                  }
-                />
-                <If when={passwordFault()}>
-                  {/* One line, with a sign and in a heavier weight than a hint's. */}
-                  <View
-                    role="alert"
-                    class="mt-1.5 flex-row items-start gap-1.5"
-                    testID="login-password-error"
-                    onLayout={probe ? (event) => probe("password.error", event.bounds) : undefined}
-                  >
-                    <View class="shrink-0 items-center justify-center" style={{ height: 17.4 * textScale() }}>
-                      <Icon name="PhWarningCircle" size={14} color="danger" />
-                    </View>
-                    <Text class="min-w-0 flex-1 text-xs text-(--text-xs) font-medium leading-(--leading-17-4) text-danger">
-                      {t(PASSWORD_LINES[passwordFault()!.reason])}
-                    </Text>
-                  </View>
-                </If>
-              </View>
+                  </If>
+                </View>
+              </If>
               <If when={deviceLoginBlocked() && !retry()}>
                 <View class="mt-3 gap-2" testID="device-server-mismatch">
-                  <Text role="alert" class="text-sm text-danger">Can’t verify the trusted Console. Password sign-in is blocked. Check the tunnel and retry, or forget this device before signing in again.</Text>
+                  <Text role="alert" class="text-sm text-(--text-sm) text-danger">Can’t verify the trusted Console. Password sign-in is blocked. Check the tunnel and retry, or forget this device before signing in again.</Text>
                   <Button variant="outlined" label="Check trusted server" testID="device-check-server" disabled={busy()} onPress={() => void reconnect()} />
                 </View>
               </If>
               <If when={retry()}>
                 <View class="mt-3 gap-2">
-                  <Text role="alert" class="text-sm text-subtle">{deviceLoginBlocked() ? "Can’t verify the trusted Console. Password sign-in is blocked. Check the connection and retry." : "Can’t verify your session. Check the connection and retry."}</Text>
+                  <Text role="alert" class="text-sm text-(--text-sm) text-subtle">{deviceLoginBlocked() ? "Can’t verify the trusted Console. Password sign-in is blocked. Check the connection and retry." : "Can’t verify your session. Check the connection and retry."}</Text>
                   <Button variant="outlined" label="Retry connection" testID="session-retry" disabled={busy()} onPress={() => void reconnect()} />
                 </View>
               </If>
-              <If when={offer() && !deviceLoginBlocked()}>
+              <If when={passwordRequired() && offer() && !deviceLoginBlocked()}>
                 <View class="mt-3 gap-2">
                   <Button variant="outlined" label={trust() ? "✓ Trust this device" : "Trust this device"} disabled={busy()} testID="trust-device" onPress={() => trust.set(!trust())} />
-                  <Text class="text-xs text-subtle">{trust() ? "On · Anyone who unlocks this phone can sign in. Log out to forget it." : "Off · Only turn on for your personal phone."}</Text>
+                  <Text class="text-xs text-(--text-xs) text-subtle">{trust() ? "On · Anyone who unlocks this phone can sign in. Log out to forget it." : "Off · Only turn on for your personal phone."}</Text>
                 </View>
               </If>
               <If when={secureHui() && (retry() || Boolean(message()) || removalWarning() || deviceLoginBlocked())}>
                 <Button variant="plain" label="Forget this device" testID="device-forget" disabled={busy()} onPress={() => void forgetHere()} />
               </If>
-              <If when={message()}><Text class="text-sm text-subtle">{message()}</Text></If>
+              <If when={message()}><Text class="text-sm text-(--text-sm) text-subtle">{message()}</Text></If>
               <View class="mt-5" onLayout={probe ? (event) => probe("submit", event.bounds) : undefined}>
                 <Button variant="primary" size="md" block label={t("login_button")} loading={busy()} disabled={deviceLoginBlocked()} testID="login-submit" onPress={() => void submit()} />
               </View>
@@ -561,18 +610,6 @@ export function LoginPage() {
             testID="login-foot"
             onLayout={probe ? (event) => probe("foot", event.bounds) : undefined}
           >
-            {/* Only on the desktop app's first launch, while no server is saved: back to the choice. */}
-            <If when={choosing()}>
-              <Button
-                variant="plain"
-                size="xs"
-                label={t("action_back")}
-                disabled={busy()}
-                class="shrink-0"
-                testID="login-connection-back"
-                onPress={() => void navigate("/connection-choice", { replace: true })}
-              />
-            </If>
             {/* Only where there is one: an empty slot and the row's gap would push the language off centre. */}
             <If when={hasFeature("networkProxy")}>
               <View class="shrink-0" onLayout={probe ? (event) => probe("proxy", event.bounds) : undefined}>
@@ -592,12 +629,15 @@ export function LoginPage() {
           onSaved={() => {
             serverOpen.set(false);
             if (server() !== serverOf()) {
-              password.set(""); trust.set(false); offer.set(false); retry.set(false); message.set("");
+              needPassword();
+              password.set(""); showPassword.set(false); clearFault();
+              trust.set(false); offer.set(false); retry.set(false); message.set("");
             }
             server.set(serverOf());
             // Another server (or the same one, looked at again): what was said of the last one is over.
             if (serverFault()) clearFault();
-            // A console without a password logs in by itself.
+            // A console without a password logs in by itself; one that stays is asked again whether
+            // it has a password.
             void start();
           }}
         />

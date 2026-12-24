@@ -398,7 +398,7 @@ func TestSoloRunWithWorkThreadOffersListModelProfiles(t *testing.T) {
 				t.Fatal("Solo made no model requests")
 			}
 			if !slices.Contains(toolBatches[0], "work_thread") {
-				t.Fatalf("Solo tools = %v, want work_thread", toolBatches[0])
+				t.Fatalf("Solo tools = %v, want work_thread listed directly", toolBatches[0])
 			}
 			if !slices.Contains(toolBatches[0], "list_model_profiles") {
 				t.Fatalf("Solo tools = %v, want list_model_profiles", toolBatches[0])
