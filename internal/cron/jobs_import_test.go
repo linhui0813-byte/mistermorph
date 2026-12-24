@@ -509,6 +509,13 @@ func TestUpgradeFromAnAgentDBBeforeTheJobsTableKeepsItsState(t *testing.T) {
 		`DROP TABLE llm_provider_models`,
 		`DROP TABLE roles`,
 		`DROP TABLE role_sets`,
+		// legacyAgentDB starts on the current schema. Undo the device migration
+		// as well, leaving the original Console session table in place.
+		`DROP TRIGGER console_device_revoked`,
+		`DROP INDEX console_sessions_device`,
+		`ALTER TABLE console_sessions DROP COLUMN device_id`,
+		`DROP TABLE console_devices`,
+		`DROP TABLE console_device_identity`,
 		`DROP TABLE job_wecom_targets`,
 		`PRAGMA user_version = 5`,
 	} {

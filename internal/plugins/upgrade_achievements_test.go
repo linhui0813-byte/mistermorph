@@ -28,7 +28,18 @@ func TestPreviousAchievementsInstall(t *testing.T) {
 			}
 			for i := 0; i < 2; i++ {
 				r, err := s.List()
-				if err != nil || len(r) != 1 || r[0].Enabled != (mode != "disabled") || r[0].Builtin != (mode != "external") {
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Upgrades may also bring unrelated built-in channel plugins.
+				var matching []Record
+				for _, record := range r {
+					if record.Name == name {
+						matching = append(matching, record)
+					}
+				}
+				r = matching
+				if len(r) != 1 || r[0].Enabled != (mode != "disabled") || r[0].Builtin != (mode != "external") {
 					t.Fatalf("%+v %v", r, err)
 				}
 				if r[0].Builtin && r[0].Enabled {
