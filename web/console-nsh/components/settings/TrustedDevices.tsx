@@ -35,14 +35,14 @@ export function TrustedDevices() {
         <Each of={devices()} key={(device) => device.id}>
           {(device) => (
             <View class="gap-1">
-              <Text class="text-sm text-foreground">{`Morph Hui · ${device().id.slice(0,8)}${device().current ? " · This phone" : ""}`}</Text>
-              <Text class="text-xs text-subtle">{`Added ${device().created_at} · Last sign-in ${device().last_used}`}</Text>
+              <Text class="text-sm text-(--text-sm) text-foreground">{`Morph Hui · ${device().id.slice(0,8)}${device().current ? " · This phone" : ""}`}</Text>
+              <Text class="text-xs text-(--text-xs) text-subtle">{`Added ${device().created_at} · Last sign-in ${device().last_used}`}</Text>
               <Button variant="outlined" label={confirm() === device().id ? "Confirm revoke and sign out" : "Revoke"}
                 testID={`revoke-${device().id.slice(0,8)}`} disabled={busy()} onPress={() => void update(device())} />
             </View>
           )}
         </Each>
-        <If when={message()}><Text role="alert" class="text-sm text-subtle">{message()}</Text></If>
+        <If when={message()}><Text role="alert" class="text-sm text-(--text-sm) text-subtle">{message()}</Text></If>
       </View>
     </If>
   );

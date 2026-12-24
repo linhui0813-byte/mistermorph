@@ -81,7 +81,7 @@ function App() {
       <If when={route() && !sessionCovered()}>
         <If when={removalWarning()}>
           <View class="gap-1 px-4 py-2 bg-card" testID="device-removal-warning">
-            <Text role="alert" class="text-sm text-foreground">Could not confirm removal. On another signed-in Console, open Settings → General → Trusted devices and revoke this phone on the original server.</Text>
+            <Text role="alert" class="text-sm text-(--text-sm) text-foreground">Could not confirm removal. On another signed-in Console, open Settings → General → Trusted devices and revoke this phone on the original server.</Text>
             <Button variant="outlined" label="Dismiss warning" testID="device-removal-ack" onPress={() => void acknowledgeRemoval().catch(() => {})} />
           </View>
         </If>

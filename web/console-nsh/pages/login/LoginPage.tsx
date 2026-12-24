@@ -577,26 +577,26 @@ export function LoginPage() {
               </If>
               <If when={deviceLoginBlocked() && !retry()}>
                 <View class="mt-3 gap-2" testID="device-server-mismatch">
-                  <Text role="alert" class="text-sm text-danger">Can’t verify the trusted Console. Password sign-in is blocked. Check the tunnel and retry, or forget this device before signing in again.</Text>
+                  <Text role="alert" class="text-sm text-(--text-sm) text-danger">Can’t verify the trusted Console. Password sign-in is blocked. Check the tunnel and retry, or forget this device before signing in again.</Text>
                   <Button variant="outlined" label="Check trusted server" testID="device-check-server" disabled={busy()} onPress={() => void reconnect()} />
                 </View>
               </If>
               <If when={retry()}>
                 <View class="mt-3 gap-2">
-                  <Text role="alert" class="text-sm text-subtle">{deviceLoginBlocked() ? "Can’t verify the trusted Console. Password sign-in is blocked. Check the connection and retry." : "Can’t verify your session. Check the connection and retry."}</Text>
+                  <Text role="alert" class="text-sm text-(--text-sm) text-subtle">{deviceLoginBlocked() ? "Can’t verify the trusted Console. Password sign-in is blocked. Check the connection and retry." : "Can’t verify your session. Check the connection and retry."}</Text>
                   <Button variant="outlined" label="Retry connection" testID="session-retry" disabled={busy()} onPress={() => void reconnect()} />
                 </View>
               </If>
               <If when={passwordRequired() && offer() && !deviceLoginBlocked()}>
                 <View class="mt-3 gap-2">
                   <Button variant="outlined" label={trust() ? "✓ Trust this device" : "Trust this device"} disabled={busy()} testID="trust-device" onPress={() => trust.set(!trust())} />
-                  <Text class="text-xs text-subtle">{trust() ? "On · Anyone who unlocks this phone can sign in. Log out to forget it." : "Off · Only turn on for your personal phone."}</Text>
+                  <Text class="text-xs text-(--text-xs) text-subtle">{trust() ? "On · Anyone who unlocks this phone can sign in. Log out to forget it." : "Off · Only turn on for your personal phone."}</Text>
                 </View>
               </If>
               <If when={secureHui() && (retry() || Boolean(message()) || removalWarning() || deviceLoginBlocked())}>
                 <Button variant="plain" label="Forget this device" testID="device-forget" disabled={busy()} onPress={() => void forgetHere()} />
               </If>
-              <If when={message()}><Text class="text-sm text-subtle">{message()}</Text></If>
+              <If when={message()}><Text class="text-sm text-(--text-sm) text-subtle">{message()}</Text></If>
               <View class="mt-5" onLayout={probe ? (event) => probe("submit", event.bounds) : undefined}>
                 <Button variant="primary" size="md" block label={t("login_button")} loading={busy()} disabled={deviceLoginBlocked()} testID="login-submit" onPress={() => void submit()} />
               </View>
