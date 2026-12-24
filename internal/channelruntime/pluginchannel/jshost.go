@@ -238,8 +238,9 @@ type jsHost struct {
 	statePath  string
 	redactor   *strings.Replacer
 
-	storageMu sync.Mutex
-	storage   map[string]any
+	storageOps sync.WaitGroup
+	storageMu  sync.Mutex
+	storage    map[string]any
 
 	timersMu sync.Mutex
 	timers   map[int]*time.Timer
@@ -332,6 +333,10 @@ func (h *jsHost) Close() {
 	}
 	h.closeAllTimersAndSockets()
 	<-h.done
+	// Only the VM loop schedules storage operations. After it exits there can
+	// be no further Add calls. Finish pending writes before another generation
+	// can open the same state file.
+	h.storageOps.Wait()
 }
 
 func (h *jsHost) closeAllTimersAndSockets() {
@@ -1203,7 +1208,9 @@ func (h *jsHost) nativeStorageOp(_ *moejs.Realm, _ moejs.Value, args []moejs.Val
 	op, _ := h.stringArg(args, 0)
 	key, _ := h.stringArg(args, 1)
 	valJSON, _ := h.stringArg(args, 2)
+	h.storageOps.Add(1)
 	return h.asyncJSONPromise(func(_ context.Context) (any, int, error) {
+		defer h.storageOps.Done()
 		h.storageMu.Lock()
 		defer h.storageMu.Unlock()
 		switch op {
