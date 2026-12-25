@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { MOBILE_SERVER_KEY, openConsole } from "./harness";
+import { LAST_SERVER_KEY, MOBILE_SERVER_KEY, openConsole } from "./harness";
 import { APPEARANCE_DONE, setupWorld, without } from "./setupStub";
 
 const auth = "mistermorph_console_auth_v1";
@@ -195,7 +195,7 @@ test("Setup's Remote server page must clear the original pairing before switchin
   const next = "https://next.example.org";
   let unlocked = false;
   const { app, calls } = await openConsole({
-    platform: "android", location: "/e/default/setup/user", kv: { ...APPEARANCE_DONE, ...mobile },
+    platform: "android", location: "/e/default/setup/user", kv: { ...APPEARANCE_DONE, ...mobile, [LAST_SERVER_KEY]: "https://older.example.org" },
     api: { ...api, ...capable },
     host: { ...native, "morph.device.resume": resumed, "morph.device.forget": () => ({ status: unlocked ? "ok" : "retry" }) },
   });
@@ -208,10 +208,12 @@ test("Setup's Remote server page must clear the original pairing before switchin
   await app.press("id:remote-server-next");
   await app.waitFor("text:Could not clear this phone. Unlock it and try again.");
   expect(app.storage()[MOBILE_SERVER_KEY]).toBe(root);
+  expect(app.storage()[LAST_SERVER_KEY]).toBe("https://older.example.org");
   unlocked = true;
   await app.press("id:remote-server-next");
   await app.waitFor("id:trust-device");
   expect(app.storage()[MOBILE_SERVER_KEY]).toBe(next);
+  expect(app.storage()[LAST_SERVER_KEY]).toBe(next);
   const removals = app.host.calls().filter((call) => call.name === "morph.device.forget");
   expect(removals.map((call) => call.data)).toEqual([{ api: `${root}/api`, remote: true }, { api: `${root}/api`, remote: true }]);
   const requests = calls.filter((call) => String(call.url).startsWith(`${next}/`));

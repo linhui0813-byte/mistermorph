@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -302,5 +303,162 @@ func TestToolSearchPromptNamesServersNotTools(t *testing.T) {
 	}
 	if strings.Contains(prompt, "mcp_") {
 		t.Fatalf("prompt names tools:\n%s", prompt)
+	}
+}
+
+// foundProbeTool records what RunFoundTools reports to a tool the run executes.
+type foundProbeTool struct {
+	seen *[]string
+}
+
+func (foundProbeTool) Name() string            { return "probe" }
+func (foundProbeTool) Description() string     { return "Records the run's found tools." }
+func (foundProbeTool) ParameterSchema() string { return `{"type":"object"}` }
+func (p foundProbeTool) Execute(ctx context.Context, _ map[string]any) (string, error) {
+	found, ok := RunFoundTools(ctx)
+	*p.seen = append(*p.seen, fmt.Sprintf("%v %v", found, ok))
+	return "ok", nil
+}
+
+func TestRunFoundToolsReportsWhatTheRunsRequestsCarry(t *testing.T) {
+	visible := []string{"mcp_live__list_repos"}
+	t.Run("a run's own finds and uses, from the step after the search", func(t *testing.T) {
+		reg, catalog, _ := searchFixture()
+		var seen []string
+		_ = reg.Register(foundProbeTool{seen: &seen})
+		client := newMockClient(
+			// Step 0: the search and the probe in one response; the found tool is not visible yet.
+			llm.Result{ToolCalls: []llm.ToolCall{
+				{ID: "s", Name: "tool_search", Arguments: map[string]any{"query": "get issue"}},
+				{ID: "p", Name: "probe", Arguments: map[string]any{}},
+			}},
+			// Step 1: the request carries the found tool.
+			toolCall("probe", map[string]any{}),
+			// Step 2: a tool the conversation found before is used, beside the probe.
+			llm.Result{ToolCalls: []llm.ToolCall{
+				{ID: "l", Name: "mcp_live__list_repos", Arguments: map[string]any{}},
+				{ID: "p", Name: "probe", Arguments: map[string]any{}},
+			}},
+			finalResponse("done"),
+		)
+		engine := New(client, reg, Config{MaxSteps: 6}, DefaultPromptSpec(), WithToolSearch(ToolSearchOptions{Catalog: catalog, Hidden: isMCP, Visible: visible}))
+		_, runCtx, err := engine.Run(context.Background(), "find the issue", RunOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"[] true", "[mcp_live__get_issue] true", "[mcp_live__list_repos mcp_live__get_issue] true"}
+		if fmt.Sprint(seen) != fmt.Sprint(want) {
+			t.Fatalf("RunFoundTools = %q, want %q", seen, want)
+		}
+		// It is what the conversation keeps when the run ends.
+		if fmt.Sprint(runCtx.FoundTools) != "[mcp_live__list_repos mcp_live__get_issue]" {
+			t.Fatalf("found tools = %v", runCtx.FoundTools)
+		}
+	})
+
+	t.Run("a run on another run's prefix reports none of its own", func(t *testing.T) {
+		reg, catalog, _ := searchFixture()
+		var seen []string
+		_ = reg.Register(foundProbeTool{seen: &seen})
+		option := WithToolSearch(ToolSearchOptions{Catalog: catalog, Hidden: isMCP, Visible: visible})
+		var prefix *RunPrefix
+		main := New(newMockClient(finalResponse("main done")), reg, Config{MaxSteps: 2}, DefaultPromptSpec(), option)
+		if _, _, err := main.Run(context.Background(), "main task", RunOptions{OnPrefix: func(p RunPrefix) { prefix = &p }}); err != nil {
+			t.Fatal(err)
+		}
+		if prefix == nil {
+			t.Fatal("the run handed out no prefix")
+		}
+		sideClient := newMockClient(
+			toolCall("tool_search", map[string]any{"query": "get issue"}),
+			llm.Result{ToolCalls: []llm.ToolCall{
+				{ID: "g", Name: "mcp_live__get_issue", Arguments: map[string]any{}},
+				{ID: "p", Name: "probe", Arguments: map[string]any{}},
+			}},
+			finalResponse("side done"),
+		)
+		side := New(sideClient, reg, Config{MaxSteps: 4}, DefaultPromptSpec(), option)
+		_, sideCtx, err := side.RunSidecar(context.Background(), "side question", RunOptions{Prefix: prefix, CurrentMessage: &llm.Message{Role: "user", Content: "side question"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := requestToolNames(sideClient.allCalls()[1]); !strings.Contains(got, "mcp_live__get_issue") {
+			t.Fatalf("the prefix run's second request tools = %s, want its own find", got)
+		}
+		if fmt.Sprint(seen) != "[[] true]" {
+			t.Fatalf("RunFoundTools on a prefix run = %q, want none", seen)
+		}
+		// The run's own record of what it found is unchanged.
+		if len(sideCtx.FoundTools) != 1 || sideCtx.FoundTools[0] != "mcp_live__get_issue" {
+			t.Fatalf("prefix run found tools = %v", sideCtx.FoundTools)
+		}
+	})
+
+	t.Run("without tool search", func(t *testing.T) {
+		reg, _, _ := searchFixture()
+		var seen []string
+		_ = reg.Register(foundProbeTool{seen: &seen})
+		engine := New(newMockClient(toolCall("probe", map[string]any{}), finalResponse("done")), reg, Config{MaxSteps: 3}, DefaultPromptSpec())
+		if _, _, err := engine.Run(context.Background(), "x", RunOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(seen) != "[[] false]" {
+			t.Fatalf("RunFoundTools without tool search = %q", seen)
+		}
+		if found, ok := RunFoundTools(context.Background()); ok || found != nil {
+			t.Fatalf("RunFoundTools outside a run = %v, %v", found, ok)
+		}
+	})
+}
+
+// A search that does not find what it asked for says so, so the model does not take loosely
+// related results, or none, as a reason to search again.
+func TestToolSearchSaysWhenTheToolIsNotThere(t *testing.T) {
+	queries := []struct {
+		query    string
+		wantNote string
+	}{
+		// "work" is a word of the "live" server's description: a result, but not the tool.
+		{query: "work_thread", wantNote: `No tool named "work_thread" is available in this run`},
+		{query: "zzz_nothing", wantNote: `No tool or server matches "zzz_nothing" in this run`},
+		// A tool the run already has, asked for in another case.
+		{query: "READ_FILE", wantNote: `Tool "read_file" is already in your tool list`},
+		// The "jira" server is not connected, so its tools are not known: one may have this name.
+		{query: "mcp_jira__search_tickets", wantNote: `not connected yet and may have it`},
+		{query: "search_tickets", wantNote: `not connected yet and may have it`},
+		// Found by its name, or described in words: nothing to add.
+		{query: "mcp_live__get_issue"},
+		{query: "get issue"},
+	}
+	reg, catalog, _ := searchFixture()
+	var responses []llm.Result
+	for i, q := range queries {
+		responses = append(responses, llm.Result{ToolCalls: []llm.ToolCall{
+			{ID: fmt.Sprintf("q%d", i), Name: "tool_search", Arguments: map[string]any{"query": q.query}},
+		}})
+	}
+	responses = append(responses, finalResponse("done"))
+	client := newMockClient(responses...)
+	engine := New(client, reg, Config{MaxSteps: 10}, DefaultPromptSpec(), WithToolSearch(ToolSearchOptions{Catalog: catalog, Hidden: isMCP}))
+	if _, _, err := engine.Run(context.Background(), "find tools", RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for i, q := range queries {
+		observation := lastToolObservation(client.calls[i+1], fmt.Sprintf("q%d", i))
+		var out struct {
+			Note string `json:"note"`
+		}
+		if err := json.Unmarshal([]byte(observation), &out); err != nil {
+			t.Fatalf("query %q: result is not JSON: %q", q.query, observation)
+		}
+		if q.wantNote == "" {
+			if out.Note != "" {
+				t.Fatalf("query %q: note = %q, want none", q.query, out.Note)
+			}
+			continue
+		}
+		if !strings.Contains(out.Note, q.wantNote) {
+			t.Fatalf("query %q: note = %q, want it to contain %q", q.query, out.Note, q.wantNote)
+		}
 	}
 }
