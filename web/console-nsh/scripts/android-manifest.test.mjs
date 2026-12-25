@@ -282,3 +282,11 @@ test("Hui never backs up device credentials, including an inherited backup opt-i
     assert.equal(patchManifest(out,"apk"),out);
   }
 });
+
+test("Hui keeps the paired phone flow without requesting stock screen-lock access", () => {
+  const hui = NSH_MANIFEST.replace('package="com.mistermorph.console"', 'package="com.mistermorph.console.hui"');
+  for (const out of [patchManifest(hui, "apk"), patchManifest(hui, "aab"), patchManifest(hui, "apk", "play")]) {
+    assert.doesNotMatch(out, /USE_BIOMETRIC/);
+  }
+  assert.match(patchManifest(NSH_MANIFEST, "apk"), /USE_BIOMETRIC/);
+});

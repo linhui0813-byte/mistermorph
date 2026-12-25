@@ -56,7 +56,8 @@ export function patchManifest(xml, format, store = "") {
   }
   // Only build-hui-android.sh's standalone APK. Bundles (including Play review installs)
   // and ordinary Android get neither the permission nor the session callback.
-  if (format === "apk" && store === "" && /<manifest\b[^>]*\spackage\s*=\s*(["'])com\.mistermorph\.console\.hui\1/.test(out)) {
+  const hui = /<manifest\b[^>]*\spackage\s*=\s*(["'])com\.mistermorph\.console\.hui\1/.test(out);
+  if (format === "apk" && store === "" && hui) {
     out = out.replace(/<application\b[^>]*>/, (tag) => tag.replace(/\s+android:allowBackup\s*=\s*(?:"[^"]*"|'[^']*')/g, "").replace(/>$/, ' android:allowBackup="false">'));
     if (!out.includes(REQUEST_INSTALL)) {
       out = out.replace(/<application\b/, '<uses-permission android:name="' + REQUEST_INSTALL + '" />\n    <application');
@@ -81,9 +82,10 @@ export function patchManifest(xml, format, store = "") {
   if (!out.includes("android.permission.POST_NOTIFICATIONS")) {
     out = out.replace(/<application\b/, '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application');
   }
-  if (!out.includes("android.permission.USE_BIOMETRIC")) {
+  if (!hui && !out.includes("android.permission.USE_BIOMETRIC")) {
     // A normal permission, granted at install: the system's screen-lock prompt, which a trusted
-    // device's key asks for at each login (AndroidDeviceTrust.java).
+    // device's key asks for at each login (AndroidScreenLockTrust.java).
+    // Hui keeps its existing pairing instead of exposing this stock-only prompt.
     out = out.replace(/<application\b/, '<uses-permission android:name="android.permission.USE_BIOMETRIC" />\n    <application');
   }
   if (!out.includes("android.permission.ACCESS_NETWORK_STATE")) {
