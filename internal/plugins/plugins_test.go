@@ -144,8 +144,8 @@ func TestParseSource(t *testing.T) {
 		"~/my-plugins/demo":                 {Local: homePlugin},
 		fileURI:                             {Local: folder},
 		"https://github.com/Innei/artideck": {URL: "https://github.com/Innei/artideck.git"},
-		"https://github.com/Innei/artideck/tree/dev?x=1#a":                           {URL: "https://github.com/Innei/artideck.git"},
-		"https://github.com/quailyquaily/mistermorph/tree/master/plugins/take-care/": {URL: "https://github.com/quailyquaily/mistermorph.git", Subdir: "plugins/take-care"},
+		"https://github.com/Innei/artideck/tree/dev?x=1#a":                          {URL: "https://github.com/Innei/artideck.git"},
+		"https://github.com/quailyquaily/mistermorph/tree/master/plugins/showcase/": {URL: "https://github.com/quailyquaily/mistermorph.git", Subdir: "plugins/showcase"},
 		"github.com/a/b.git":         {URL: "https://github.com/a/b.git"},
 		"https://gitlab.com/a/b.git": {URL: "https://gitlab.com/a/b.git"},
 		"git@github.com:a/b.git":     {URL: "git@github.com:a/b.git"},
@@ -176,6 +176,52 @@ func TestInstallRefusesAFolderWithoutAPlugin(t *testing.T) {
 	record, err := store.Install(context.Background(), InstallOptions{Source: filepath.Join(root, "plugins", "demo")})
 	if err != nil || record.Name != "demo" || !record.Linked {
 		t.Fatalf("Install(the plugin's folder) = %+v, %v", record, err)
+	}
+}
+
+// Hooks are told who the run answers; a run without an audience gets no "audience" field.
+func TestHooksGetTheAudience(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hooks run with bash")
+	}
+	root := fixture(t)
+	state := t.TempDir()
+	store := NewStore(state)
+	if _, err := store.Install(context.Background(), InstallOptions{Source: root}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		who  Audience
+		want any
+	}{
+		{name: "none", want: nil},
+		{name: "owner", who: Audience{Kind: "owner"}, want: map[string]any{"kind": "owner"}},
+		{name: "contact", who: Audience{Kind: "contact", ID: "tg:42"}, want: map[string]any{"kind": "contact", "id": "tg:42"}},
+		{
+			name: "conversation",
+			who:  Audience{Kind: "conversation", ID: "tg:-100", Speaker: " tg:42 ", SpeakerIsOwner: true},
+			want: map[string]any{"kind": "conversation", "id": "tg:-100", "speaker": "tg:42", "speaker_is_owner": true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := For(state).Begin(slog.Default(), "tg:"+tc.name, t.TempDir())
+			if run == nil {
+				t.Fatal("no run")
+			}
+			run.SetAudience(tc.who)
+			run.PromptBlock(ctx)
+			run.PromptContext(ctx, "hello")
+			if res := run.BeforeToolInput(ctx, "bash", "call-1", map[string]any{"cmd": "ls"}, ToolInputMapper{}); res.Refusal != "" {
+				t.Fatalf("BeforeToolInput refused: %s", res.Refusal)
+			}
+			for _, event := range []string{"start", "prompt", "pre"} {
+				if got := recorded(t, store, event)["audience"]; !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("%s audience = %v, want %v", event, got, tc.want)
+				}
+			}
+		})
 	}
 }
 
@@ -1249,9 +1295,12 @@ func TestRepositoryPlugins(t *testing.T) {
 	root := filepath.Join("..", "..")
 	for name, events := range map[string][]string{
 		"achievements": {EventUserPromptSubmit, EventPostToolUse},
-		"fact-check":   {EventUserPromptSubmit, EventPostToolUse, EventStop},
-		"daily-mood":   {EventSessionStart},
-		"take-care":    {EventUserPromptSubmit},
+		"showcase":     {EventSessionStart, EventUserPromptSubmit, EventPreToolUse, EventPostToolUse, EventPostToolUseFailure, EventStop, EventTurnEnd},
+		// The memory plugins have no hooks: the runtime calls their memory module.
+		"mem0":         nil,
+		"graphiti":     nil,
+		"zep":          nil,
+		"nowledge-mem": nil,
 	} {
 		record := Record{Source: root, Subdir: "plugins/" + name}
 		if err := nameRecord(root, &record); err != nil || record.Name != name {
@@ -1269,6 +1318,52 @@ func TestRepositoryPlugins(t *testing.T) {
 				t.Errorf("%s has no %s hook", name, event)
 			}
 		}
+		if events == nil && (p.Memory == nil || p.MemoryProblem != "" || len(p.Hooks) != 0) {
+			t.Errorf("%s: memory = %+v (%s), hooks = %d", name, p.Memory, p.MemoryProblem, len(p.Hooks))
+		}
+		if report := Validate(filepath.Join(root, filepath.FromSlash(record.Subdir))); len(report.Problems) != 0 {
+			t.Errorf("%s: problems = %v", name, report.Problems)
+		}
+	}
+}
+
+func TestLoadReadsAMemoryDeclaration(t *testing.T) {
+	for _, tc := range []struct {
+		name, memory, problem string
+		audiences             []string
+	}{
+		{name: "all audiences", memory: `{"entry":"memory.js"}`},
+		{name: "owner only", memory: `{"entry":"memory.js","audiences":["Owner","owner"]}`, audiences: []string{"owner"}},
+		{name: "no module", memory: `{"entry":"gone.js"}`, problem: "does not exist"},
+		{name: "not a module", memory: `{"entry":"memory.sh"}`, problem: "must be a .js or .mjs module"},
+		{name: "outside", memory: `{"entry":"../memory.js"}`, problem: "memory.entry"},
+		{name: "unknown audience", memory: `{"entry":"memory.js","audiences":["everyone"]}`, problem: "not owner, contact or conversation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, NativeManifest), `{"name":"mem","memory":`+tc.memory+`}`)
+			writeFile(t, filepath.Join(root, "memory.js"), "export function search() { return []; }")
+			writeFile(t, filepath.Join(root, "memory.sh"), "")
+			p, err := Load(root, LoadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.problem != "" {
+				if p.Memory != nil || !strings.Contains(p.MemoryProblem, tc.problem) {
+					t.Fatalf("memory = %+v, problem = %q", p.Memory, p.MemoryProblem)
+				}
+				if report := Validate(root); len(report.Problems) == 0 {
+					t.Error("validate reports no problem")
+				}
+				return
+			}
+			if p.Memory == nil || p.Memory.Entry != "memory.js" || !reflect.DeepEqual(p.Memory.Audiences, tc.audiences) {
+				t.Fatalf("memory = %+v (%s)", p.Memory, p.MemoryProblem)
+			}
+			if !p.Memory.Serves("owner") || p.Memory.Serves("contact") != (tc.audiences == nil) || p.Memory.Serves("") {
+				t.Errorf("serves: owner=%v contact=%v", p.Memory.Serves("owner"), p.Memory.Serves("contact"))
+			}
+		})
 	}
 }
 
@@ -1507,73 +1602,4 @@ func TestSamplePluginsOptOutOfNonChatRuns(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("fact-check exits 0 with no mutation on cron even when stop has figures", func(t *testing.T) {
-		factCheckScript, err := filepath.Abs(filepath.Join("..", "..", "plugins", "fact-check", "hooks", "fact-check.sh"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Minimal fake MISTERMORPH_BIN that extracts fields so chat mode would block with exit 2.
-		fakeBin := filepath.Join(t.TempDir(), "fake-morph")
-		writeFile(t, fakeBin, `#!/usr/bin/env bash
-if [ "$1" = "plugins" ] && [ "$2" = "field" ]; then
-  case "$3" in
-    stop_hook_active) echo "false" ;;
-    last_assistant_message) echo "Revenue rose 25% in 2025 to $500 million." ;;
-    prompt) echo "Summarize the numbers." ;;
-  esac
-fi
-`)
-		cronData := filepath.Join(t.TempDir(), "fc-cron")
-		for _, action := range []string{"start", "looked", "stop"} {
-			cmd := exec.Command("bash", factCheckScript, action)
-			cmd.Stdin = strings.NewReader(`{"stop_hook_active":false,"last_assistant_message":"Revenue rose 25% in 2025 to $500 million."}`)
-			cmd.Env = append(os.Environ(),
-				"MORPH_PLUGIN_DATA="+cronData,
-				"MISTERMORPH_BIN="+fakeBin,
-				"MISTERMORPH_SESSION_ID=console:_cron_job1",
-				EnvRunSource+"="+RunSourceCron,
-			)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("fact-check.sh %s under cron error = %v, out = %q", action, err, string(out))
-			}
-			if len(out) != 0 {
-				t.Fatalf("fact-check.sh %s under cron output = %q, want empty", action, string(out))
-			}
-			if _, statErr := os.Stat(cronData); !os.IsNotExist(statErr) {
-				t.Fatalf("fact-check.sh %s under cron mutated data dir %s (stat err = %v)", action, cronData, statErr)
-			}
-		}
-
-		// Sanity-check that chat mode still blocks the same unverified stop payload with exit 2.
-		chatData := filepath.Join(t.TempDir(), "fc-chat")
-		chatStop := exec.Command("bash", factCheckScript, "stop")
-		chatStop.Stdin = strings.NewReader(`{"stop_hook_active":false,"last_assistant_message":"Revenue rose 25% in 2025 to $500 million."}`)
-		chatStop.Env = append(os.Environ(),
-			"MORPH_PLUGIN_DATA="+chatData,
-			"MISTERMORPH_BIN="+fakeBin,
-			"MISTERMORPH_SESSION_ID=console:chat1",
-			EnvRunSource+"="+RunSourceChat,
-		)
-		out, err := chatStop.CombinedOutput()
-		var exitErr *exec.ExitError
-		if err == nil || !strings.Contains(string(out), "[Fact check plugin]") {
-			t.Fatalf("expected chat stop to block, err = %v, out = %q", err, string(out))
-		}
-		if !errorAsExit(err, &exitErr) || exitErr.ExitCode() != 2 {
-			t.Fatalf("expected chat stop exit code 2, got %v", err)
-		}
-	})
-}
-
-func errorAsExit(err error, target **exec.ExitError) bool {
-	if err == nil {
-		return false
-	}
-	e, ok := err.(*exec.ExitError)
-	if ok {
-		*target = e
-	}
-	return ok
 }

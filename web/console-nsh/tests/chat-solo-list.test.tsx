@@ -44,9 +44,10 @@ const api = (topics: unknown[] | ApiHandler = TOPICS): Record<string, ApiHandler
   "GET /proxy:/tasks": tasks,
 });
 
-/** Solo's page has its mode menu on a phone (in its bar), and none on a wide window. */
+/** Solo's page has its mode menu once: in the phone's bar, or in the island at a wide window's top left corner. */
 function expectSoloMenu(app: App, phone: boolean) {
-  expect(app.count("id:chat-mode-menu-trigger")).toBe(phone ? 1 : 0);
+  expect(app.count("id:chat-mode-menu-trigger")).toBe(1);
+  expect(app.count("id:chat-mode-island")).toBe(phone ? 0 : 1);
 }
 
 /** The list has these topics' rows, each once, and neither another of the tests' topics' nor Solo's. */
@@ -240,23 +241,25 @@ test("each saved mode opens as it was left: the topics without Solo, or Solo, on
 });
 
 const WORDS = [
-  { lang: "en", topics: "Topics" },
-  { lang: "zh", topics: "话题" },
-  { lang: "ja", topics: "トピック" },
+  { lang: "en", solo: "Solo", topics: "Topics" },
+  { lang: "zh", solo: "Solo", topics: "话题" },
+  { lang: "ja", solo: "Solo", topics: "トピック" },
 ];
-for (const { lang, topics } of WORDS) {
+for (const { lang, solo, topics } of WORDS) {
   test(`${lang}: the mode menu's words, on a phone and a desktop`, async () => {
     for (const { width, height } of [SCREENS[0], SCREENS[2]]) {
       const { app } = await openConsole({ width, height, kv: { "quail-language": lang }, location: "/e/default/chat", api: api([SOLO]) });
-      await app.waitFor(`id:chat-topics-title >> text:${topics}`);
+      await app.waitFor("id:chat-topics-title >> id:chat-mode-menu-icon.PhChats");
+      if (width >= 500) expect(app.shows(`id:nav-chat >> text:${topics}`)).toBe(true);
       expectRows(app, []);
-      await chooseChatMode(app, "solo");
+      await chooseChatMode(app, "solo", solo);
       await app.waitFor("text:Solo answers here.");
       expectSoloMenu(app, width < 500);
       // The same word names the choice in the phone's menu and in Settings.
       await chooseChatMode(app, "topics", topics);
       if (width < 500) await app.press("id:chat-back");
-      await app.waitFor(`id:chat-topics-title >> text:${topics}`);
+      await app.waitFor("id:chat-topics-title >> id:chat-mode-menu-icon.PhChats");
+      if (width >= 500) expect(app.shows(`id:nav-chat >> text:${topics}`)).toBe(true);
     }
   });
 }
@@ -288,7 +291,7 @@ test("another agent without Solo lists its own topics with no mode menu, and the
     await app.waitFor("id:chat-topic-row-remote-1", { state: "gone" });
     if (mode === "solo") {
       await app.waitFor("text:Solo answers here.");
-      // A wide window in Solo mode: no menu, the mode is changed in Settings.
+      // A wide window in Solo mode: the menu is the island at the page's top left corner.
       expectSoloMenu(app, false);
       await chooseChatMode(app, "topics");
     }

@@ -726,27 +726,20 @@ export function ChatPage() {
   const soloIsland = (view: ChatController) => view.soloConversationShown() && view.mobileTopicSplitEnabled();
   const mobileIsland = (view: ChatController, bar: ReturnType<typeof barOf>) =>
     soloIsland(view) ? (
-      <ChatModeMenu
-        testID="chat-mode-menu"
-        trigger={
-          <PhoneBarIsland
-            role="button"
-            accessibilityLabel={t("chat_mode_label")}
-            title={bar.title()}
-            identity="_solo"
-            large
-            hug
-            trailing={<Icon name="PhCaretDown" size={BAR_ICON_SIZE} color="subtle" />}
-            testID="chat-mode-menu-trigger"
-          />
-        }
-      />
+      <ChatModeMenu glass testID="chat-mode-menu" />
     ) : bar.avatar() ? (
       <PhoneBarIsland
         title={bar.title()}
         identity={bar.topicID()}
         note={bar.avatar()?.note}
-        image={<WorkerProfileImage profileImageStyle={bar.avatar()?.profileImageStyle ?? ""} size={ISLAND_IMAGE} testID={`chat-bar-avatar.${bar.avatar()?.profileImageStyle ?? ""}`} />}
+        image={
+          <WorkerProfileImage
+            profileImageStyle={bar.avatar()?.profileImageStyle ?? ""}
+            coder={bar.avatar()?.coder}
+            size={ISLAND_IMAGE}
+            testID={`chat-bar-avatar.${bar.avatar()?.profileImageStyle ?? ""}`}
+          />
+        }
         testID="chat-bar-island"
       />
     ) : bar.coder() ? (
@@ -994,6 +987,15 @@ export function ChatPage() {
               the right) then the workspace panel. One pill, always at the page's top right corner,
               over whichever column is there (the conversation, the dashboard, the panel's tab row):
               it does not move as they come and go. */}
+          {/* Solo's own conversation on a wide window: its name in a pill at the page's top left
+              corner, the mode menu's trigger, matching the toolbar pill (`bg-card`, no shadow). It
+              is over the conversation, opposite the toolbar pill and as tall. Beside one of Solo's
+              threads the dashboard is at the left, with Solo's row as the way back, and there is none. */}
+          <If when={soloWide() && c.soloConversationShown() && !c.desktopCanvasMaximized()}>
+            <View class="absolute left-3 top-[6px] flex-row" testID="chat-mode-island">
+              <ChatModeMenu testID="chat-mode-menu" />
+            </View>
+          </If>
           <If when={toolbarCount() > 0}>
             <ToolbarPill class="absolute right-3 top-[6px]" testID="chat-toolbar">
               <If when={c.soloDashboardAvailable()}>
@@ -1062,6 +1064,19 @@ export function ChatPage() {
         <RawJsonDialog open={c.rawDialogOpen()} json={c.rawDialogJSON()} onClose={() => c.closeRawDialog()} testID="chat-raw-json" />
         <ChatSoloSourceDialog open={c.soloSourceDetailOpen()} source={c.soloSourceDetail()} onClose={() => c.closeSoloSource()} />
         <TopicRenameDialog rename={c.topicRename} regenerateDisabled={c.topicRenameRegenerateDisabled()} />
+        {/* Files another app shared, when where they go has to be asked first (chatController `receiveShare`). */}
+        <MessageDialog
+          open={c.shareQuestion() !== null}
+          onClose={() => c.answerShareQuestion(false)}
+          icon="PhPaperclip"
+          title={t("chat_share_question_title")}
+          text={c.shareQuestionText()}
+          testID="chat-share-question"
+          actions={[
+            { id: "discard", label: t("chat_share_discard"), variant: "outlined", onPress: () => c.answerShareQuestion(false) },
+            { id: "attach", label: t("chat_share_attach"), variant: "primary", onPress: () => c.answerShareQuestion(true) },
+          ]}
+        />
         <MessageDialog
           open={c.topicDeleteDialogOpen()}
           onClose={() => c.closeTopicDeleteDialog()}

@@ -32,6 +32,7 @@ export const APPLICATION = "com.mistermorph.console.MorphApplication";
 export const PERMISSION_ACTIVITY = "com.mistermorph.console.VoicePermissionActivity";
 export const NOTIFICATION_PERMISSION_ACTIVITY = "com.mistermorph.console.NotificationPermissionActivity";
 export const NOTIFICATION_OPEN_ACTIVITY = "com.mistermorph.console.NotificationOpenActivity";
+export const SHARE_ACTIVITY = "com.mistermorph.console.ShareReceiveActivity";
 export const NOTIFIER_JOB = "com.mistermorph.console.TaskNotifierJob";
 export const SAVE_ACTIVITY = "com.mistermorph.console.SaveDocumentActivity";
 const HUI_INSTALL_RECEIVER = "com.mistermorph.console.HuiInstallReceiver";
@@ -80,6 +81,11 @@ export function patchManifest(xml, format, store = "") {
   if (!out.includes("android.permission.POST_NOTIFICATIONS")) {
     out = out.replace(/<application\b/, '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application');
   }
+  if (!out.includes("android.permission.USE_BIOMETRIC")) {
+    // A normal permission, granted at install: the system's screen-lock prompt, which a trusted
+    // device's key asks for at each login (AndroidDeviceTrust.java).
+    out = out.replace(/<application\b/, '<uses-permission android:name="android.permission.USE_BIOMETRIC" />\n    <application');
+  }
   if (!out.includes("android.permission.ACCESS_NETWORK_STATE")) {
     // A normal permission, granted at install: nothing asks for it.
     out = out.replace(/<application\b/, '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application');
@@ -116,6 +122,26 @@ export function patchManifest(xml, format, store = "") {
         `            android:theme="@android:style/Theme.NoDisplay"\n` +
         `            android:excludeFromRecents="true" android:noHistory="true"\n` +
         `            android:taskAffinity="" />\n    </application>`,
+    );
+  }
+  if (!out.includes(SHARE_ACTIVITY)) {
+    // What other apps' Share starts: exported, so the system's share sheet lists the app for
+    // files of any type, one or several. It keeps the files and brings nsh's activity back; it
+    // shows nothing, in a task of its own that leaves no entry in Recents.
+    const filter = (action) =>
+      `        <intent-filter>\n            <action android:name="${action}" />\n` +
+      `            <category android:name="android.intent.category.DEFAULT" />\n` +
+      `            <data android:mimeType="*/*" />\n        </intent-filter>\n`;
+    out = out.replace(
+      /<\/application>/,
+      `    <activity android:name="${SHARE_ACTIVITY}" android:exported="true"\n` +
+        `            android:theme="@android:style/Theme.Translucent.NoTitleBar"\n` +
+        `            android:excludeFromRecents="true" android:noHistory="true"\n` +
+        `            android:taskAffinity=""\n` +
+        `            android:configChanges="${CONFIG_CHANGES}">\n` +
+        filter("android.intent.action.SEND") +
+        filter("android.intent.action.SEND_MULTIPLE") +
+        `    </activity>\n    </application>`,
     );
   }
   if (!out.includes(NOTIFIER_JOB)) {

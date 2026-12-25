@@ -182,6 +182,77 @@ public final class MorphApplication extends Application implements Application.A
                 reply.resolve(null);
             }
         });
+        // Hui keeps its existing device pairing, even if the secure bridge is unavailable.
+        // Never expose the separate stock screen-lock enrollment path in the Hui package.
+        if (!HuiReleases.PACKAGE.equals(getPackageName())) {
+            // A trusted device's key (DeviceTrust.java): whether this phone can hold one, making it,
+            // signing a console's challenge with it behind the screen lock, and deleting it.
+            view.handle("morph.trust.support", (data, reply) -> reply.resolve(DeviceTrust.support(AndroidScreenLockTrust.available(activity))));
+            view.handle("morph.trust.enroll", (data, reply) -> {
+                String server = data instanceof Map ? MultipartUpload.text(((Map<?, ?>) data).get("server")) : "";
+                try {
+                    // Making a key takes a moment: not on the UI thread.
+                    probes.execute(() -> reply.resolve(AndroidScreenLockTrust.enroll(activity, server)));
+                } catch (java.util.concurrent.RejectedExecutionException closing) {
+                    reply.resolve(DeviceTrust.refused(DeviceTrust.FAILED));
+                }
+            });
+            view.handle("morph.trust.sign", (data, reply) -> {
+                Map<?, ?> asked = data instanceof Map ? (Map<?, ?>) data : java.util.Collections.emptyMap();
+                String server = MultipartUpload.text(asked.get("server"));
+                String message = MultipartUpload.text(asked.get("message"));
+                String title = MultipartUpload.text(asked.get("title"));
+                String subtitle = MultipartUpload.text(asked.get("subtitle"));
+                // The system's prompt is shown from the UI thread.
+                activity.runOnUiThread(() -> AndroidScreenLockTrust.sign(activity, server, message, title, subtitle, reply::resolve));
+            });
+            view.handle("morph.trust.forget", (data, reply) -> {
+                AndroidScreenLockTrust.forget(data instanceof Map ? MultipartUpload.text(((Map<?, ?>) data).get("server")) : "");
+                reply.resolve(DeviceTrust.support(true));
+            });
+        }
+        // Files other apps shared (ShareReceiveActivity, SharedFiles): what waits, sending one of
+        // them where the app says, and letting them go.
+        SharedFiles shared = ShareReceiveActivity.store(activity);
+        view.handle("morph.share.pending", (data, reply) -> {
+            try {
+                probes.execute(() -> reply.resolve(shared.pending()));
+            } catch (java.util.concurrent.RejectedExecutionException closing) {
+                reply.resolve(new java.util.ArrayList<Object>());
+            }
+        });
+        view.handle("morph.share.upload", (data, reply) -> {
+            Map<?, ?> asked = data instanceof Map ? (Map<?, ?>) data : java.util.Collections.emptyMap();
+            String id = MultipartUpload.text(asked.get("id"));
+            try {
+                // Its own thread: an upload is long, and two run at once.
+                probes.execute(() -> {
+                    java.io.File file = shared.data(id);
+                    if (file == null) {
+                        reply.reject("shared_file_" + (shared.error(id).isEmpty() ? SharedFiles.UNREADABLE : shared.error(id)));
+                        return;
+                    }
+                    try {
+                        reply.resolve(MultipartUpload.from(asked, file, shared.name(id), shared.type(id)).send().toMap());
+                    } catch (Exception failed) {
+                        reply.reject(failed.getMessage() == null ? failed.toString() : failed.getMessage());
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException closing) {
+                reply.reject("closing");
+            }
+        });
+        view.handle("morph.share.release", (data, reply) -> {
+            String id = data instanceof Map ? MultipartUpload.text(((Map<?, ?>) data).get("id")) : "";
+            try {
+                probes.execute(() -> {
+                    shared.release(id);
+                    reply.resolve(null);
+                });
+            } catch (java.util.concurrent.RejectedExecutionException closing) {
+                reply.resolve(null);
+            }
+        });
         Attached result = new Attached(voice, audio, executor, view, saves, keyboard, pastes, probes);
         attached.put(activity, result);
         return result;
@@ -218,7 +289,8 @@ public final class MorphApplication extends Application implements Application.A
     /** The app's own activities over nsh's: asking for a permission, opening a notification, asking where to save. */
     private static boolean ours(Activity activity) {
         return activity instanceof VoicePermissionActivity || activity instanceof NotificationPermissionActivity
-            || activity instanceof NotificationOpenActivity || activity instanceof SaveDocumentActivity;
+            || activity instanceof NotificationOpenActivity || activity instanceof SaveDocumentActivity
+            || activity instanceof ShareReceiveActivity;
     }
 
     private static boolean isTrue(Object data, String key) {
@@ -262,6 +334,17 @@ public final class MorphApplication extends Application implements Application.A
         // A pressed notification brought the app back: the app takes its topic (on a cold start it
         // asks at boot instead, before it listens).
         if (current != null && notifier.hasOpened()) current.view.send("morph.notify.opened", new java.util.HashMap<String, Object>());
+        // Another app shared files meanwhile: the app takes them (on a cold start it asks at boot).
+        if (current != null) {
+            final NshView view = current.view;
+            try {
+                current.probes.execute(() -> {
+                    if (ShareReceiveActivity.store(this).hasPending()) view.send("morph.share.arrived", new java.util.HashMap<String, Object>());
+                });
+            } catch (java.util.concurrent.RejectedExecutionException closing) {
+                // The activity is going: the next one asks.
+            }
+        }
     }
 
     @Override

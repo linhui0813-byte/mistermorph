@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -141,6 +142,9 @@ func workThreadTaskWithOriginNote(task, originTopicID, originTaskID string, orig
 // workThreadOriginSnapshot captures the calling run's route, checkpoint, and rendered history
 // (plus the calling turn's user message as a history record) so a newly created work thread on
 // the same route can inherit a byte-identical cached prefix without reading live mutable state.
+// LLMProfile is the model profile the calling run was submitted with, which a new thread that
+// names none (and whose role names none) runs on. A run whose context cannot be inherited (an
+// incognito one, or one whose checkpoint could not be read) has a snapshot without a prefix.
 type workThreadOriginSnapshot struct {
 	TopicID             string
 	TaskID              string
@@ -148,6 +152,7 @@ type workThreadOriginSnapshot struct {
 	Scene               string
 	Route               llmutil.ResolvedRoute
 	Model               string
+	LLMProfile          string
 	Incognito           bool
 	HasOriginCheckpoint bool
 	OriginCheckpoint    agent.ContextCheckpoint
@@ -175,9 +180,97 @@ func sameWorkThreadRoute(originRoute llmutil.ResolvedRoute, originModel, originS
 	return true
 }
 
-func persistInheritedWorkThreadPrefix(ctx context.Context, checkpointRoot, threadConversationKey string, origin *workThreadOriginSnapshot) error {
+// inheritedWorkThreadFoundTools are the tool_search tools the calling run's requests carry when it
+// calls work_thread, as SaveFoundTools takes them: what the run found or used so far (recent),
+// and what its conversation had found before (earlier). A new thread on the same route starts
+// with them, so its tools match the calling run's cached prefix. A steer run reports no finds of
+// its own (it runs on the task's prefix), so its thread takes the conversation's; a run without
+// tool search gives none.
+func inheritedWorkThreadFoundTools(ctx context.Context, checkpointRoot string, origin *workThreadOriginSnapshot, logger *slog.Logger) (recent, earlier []string) {
+	if origin == nil {
+		return nil, nil
+	}
+	recent, ok := agent.RunFoundTools(ctx)
+	if !ok {
+		return nil, nil
+	}
+	// The calling run's own finds are saved only when it ends, so the file still holds what the
+	// run loaded when it was prepared.
+	earlier, err := contextcheckpoint.LoadFoundTools(checkpointRoot, origin.ConversationKey)
+	if err != nil {
+		// The calling run could not read them either, and runs without them.
+		if logger != nil {
+			logger.Warn("console_work_thread_origin_found_tools_unreadable", "origin_topic_id", origin.TopicID, "error", err.Error())
+		}
+		earlier = nil
+	}
+	return recent, earlier
+}
+
+// currentWorkThreadOrigin is origin brought up to the origin conversation's checkpoint as stored
+// now (workThreadOriginAfterCompaction). A checkpoint that cannot be read leaves origin as it is.
+func (r *consoleLocalRuntime) currentWorkThreadOrigin(ctx context.Context, checkpointRoot string, origin *workThreadOriginSnapshot) *workThreadOriginSnapshot {
+	if origin == nil || strings.TrimSpace(origin.ConversationKey) == "" {
+		return origin
+	}
+	store, err := contextcheckpoint.NewFileStore(checkpointRoot, origin.ConversationKey)
+	if err != nil {
+		return origin
+	}
+	checkpoint, found, err := store.Load(ctx)
+	if err != nil {
+		r.currentLogger().Warn("console_work_thread_origin_checkpoint_load_failed", "topic_id", origin.TopicID, "error", err.Error())
+		return origin
+	}
+	return workThreadOriginAfterCompaction(origin, checkpoint, found)
+}
+
+// workThreadOriginAfterCompaction is origin as the calling run sends it once it has compacted
+// its context after the snapshot was taken: with the checkpoint that compaction wrote, and of the
+// prefix only the messages after the one the checkpoint covers through. The snapshot itself is
+// shared by every work_thread call of the run and is left as it is. origin is returned unchanged
+// when the checkpoint is the snapshot's own, or covers through a message the prefix does not hold
+// (the snapshot is then still a consistent one, of the run before that compaction).
+func workThreadOriginAfterCompaction(origin *workThreadOriginSnapshot, checkpoint agent.ContextCheckpoint, found bool) *workThreadOriginSnapshot {
+	if origin == nil || !found {
+		return origin
+	}
+	if origin.HasOriginCheckpoint && origin.OriginCheckpoint.Revision == checkpoint.Revision {
+		return origin
+	}
+	coveredThrough := strings.TrimSpace(checkpoint.CoveredThrough)
+	covered := -1
+	if coveredThrough != "" {
+		for i := len(origin.PrefixBoundaries) - 1; i >= 0; i-- {
+			if strings.TrimSpace(origin.PrefixBoundaries[i]) == coveredThrough {
+				covered = i
+				break
+			}
+		}
+	}
+	if covered < 0 || covered >= len(origin.PrefixMessages) {
+		return origin
+	}
+	current := *origin
+	current.HasOriginCheckpoint = true
+	current.OriginCheckpoint = checkpoint
+	current.PrefixMessages = append([]llm.Message(nil), origin.PrefixMessages[covered+1:]...)
+	current.PrefixBoundaries = append([]string(nil), origin.PrefixBoundaries[covered+1:]...)
+	return &current
+}
+
+// persistInheritedWorkThreadPrefix seeds a new thread's conversation from the calling run: its
+// checkpoint and prefix, and the found tools its requests carry (recentFound ahead of
+// earlierFound, as SaveFoundTools keeps them). After an error the caller resets the thread's
+// conversation, which clears whatever was seeded.
+func persistInheritedWorkThreadPrefix(ctx context.Context, checkpointRoot, threadConversationKey string, origin *workThreadOriginSnapshot, recentFound, earlierFound []string) error {
 	if origin == nil || len(origin.PrefixMessages) == 0 {
 		return fmt.Errorf("origin prefix is empty")
+	}
+	if len(recentFound)+len(earlierFound) > 0 {
+		if err := contextcheckpoint.SaveFoundTools(checkpointRoot, threadConversationKey, recentFound, earlierFound); err != nil {
+			return fmt.Errorf("seed thread found tools: %w", err)
+		}
 	}
 	if origin.HasOriginCheckpoint {
 		if err := contextcheckpoint.SeedWorkThreadCheckpoint(ctx, checkpointRoot, threadConversationKey, origin.OriginCheckpoint); err != nil {
@@ -248,6 +341,7 @@ func (r *consoleLocalRuntime) startSoloThreadWithOrigin(ctx context.Context, req
 	continued := topicID != ""
 	createdTopic := false
 	var avatar *daemonruntime.TopicAvatar
+	var threadCoder string
 	isDirectCoder := reqCoder != ""
 	if continued {
 		if topicID == originTopicID {
@@ -274,7 +368,11 @@ func (r *consoleLocalRuntime) startSoloThreadWithOrigin(ctx context.Context, req
 		}
 		avatar = topic.Avatar
 		isDirectCoder = topic.Coder != nil
+		if topic.Coder != nil {
+			threadCoder = topic.Coder.Backend
+		}
 	} else if reqCoder != "" {
+		threadCoder = reqCoder
 		resolvedDir, _, dirErr := r.resolveDirectCoderWorkspaceDir(generation, "", req.WorkspaceDir)
 		if dirErr != nil {
 			return ownertools.ThreadStarted{}, dirErr
@@ -293,12 +391,26 @@ func (r *consoleLocalRuntime) startSoloThreadWithOrigin(ctx context.Context, req
 		avatar = topic.Avatar
 		isDirectCoder = true
 	} else {
+		// The thread's profile, stored with its topic for every task in it: the call's own, else
+		// (unless the thread's role names a usable one, which then holds without being stored) the
+		// calling run's or the origin topic's. Without any, the thread runs on the default route.
+		assignedProfile := reqModelProfile
 		if reqModelProfile != "" {
 			if err := validateThreadModelProfile(generation, reqModelProfile); err != nil {
 				return ownertools.ThreadStarted{}, err
 			}
+		} else if role, roleProfile, unavailable := newThreadRoleModelProfile(generation, req.Role); roleProfile == "" {
+			runProfile := ""
+			if originSnap != nil {
+				runProfile = originSnap.LLMProfile
+			}
+			assignedProfile = r.inheritedThreadModelProfile(generation, originTopicID, runProfile)
+			// With an inherited profile stored, the thread's tasks no longer look at its role's.
+			if unavailable != "" && assignedProfile != "" {
+				r.currentLogger().Warn("console_thread_role_model_profile_unavailable", "origin_topic_id", originTopicID, "role", role.ID, "model_profile", unavailable)
+			}
 		}
-		topic, err := r.store.CreateThreadTopicWithModelProfile(title, originTopicID, req.Role, reqModelProfile)
+		topic, err := r.store.CreateThreadTopicWithModelProfile(title, originTopicID, req.Role, assignedProfile)
 		if err != nil {
 			return ownertools.ThreadStarted{}, err
 		}
@@ -332,11 +444,19 @@ func (r *consoleLocalRuntime) startSoloThreadWithOrigin(ctx context.Context, req
 			if sameWorkThreadRoute(originSnap.Route, originSnap.Model, originSnap.Scene, threadRoute, threadModel, "console.loop") {
 				threadConversationKey := buildConsoleConversationKey(topicID)
 				checkpointRoot := generation.paths.CheckpointRoot
-				if err := persistInheritedWorkThreadPrefix(ctx, checkpointRoot, threadConversationKey, originSnap); err != nil {
-					r.currentLogger().Warn("console_work_thread_prefix_save_failed", "topic_id", topicID, "origin_topic_id", originTopicID, "error", err.Error())
-					_ = contextcheckpoint.Reset(ctx, checkpointRoot, threadConversationKey)
-				} else {
-					inherited = true
+				// The calling run may have compacted since it took the snapshot (before its first
+				// request, once the conversation reached the trigger): the thread inherits what
+				// the run sends now.
+				origin := r.currentWorkThreadOrigin(ctx, checkpointRoot, originSnap)
+				// A checkpoint that covers the calling message too leaves no prefix to hand over.
+				if len(origin.PrefixMessages) > 0 {
+					recentFound, earlierFound := inheritedWorkThreadFoundTools(ctx, checkpointRoot, origin, r.currentLogger())
+					if err := persistInheritedWorkThreadPrefix(ctx, checkpointRoot, threadConversationKey, origin, recentFound, earlierFound); err != nil {
+						r.currentLogger().Warn("console_work_thread_prefix_save_failed", "topic_id", topicID, "origin_topic_id", originTopicID, "error", err.Error())
+						_ = contextcheckpoint.Reset(ctx, checkpointRoot, threadConversationKey)
+					} else {
+						inherited = true
+					}
 				}
 			}
 		}
@@ -388,6 +508,7 @@ func (r *consoleLocalRuntime) startSoloThreadWithOrigin(ctx context.Context, req
 		OriginTaskID:  strings.TrimSpace(req.OriginTaskID),
 		OriginTopicID: originTopicID,
 		ModelProfile:  job.LLMProfile,
+		Coder:         threadCoder,
 		State:         daemonruntime.SoloThreadRunning,
 		StartedAt:     job.CreatedAt.UTC().Format(time.RFC3339),
 		Continued:     continued,
@@ -565,6 +686,7 @@ func soloParticipantsOfActivity(progress *consoleActivityProgress) ([]daemonrunt
 			NameIndex:         worker.NameIndex,
 			RoleSet:           worker.RoleSet,
 			Role:              worker.Role,
+			Coder:             worker.Coder,
 			ProfileImageIndex: worker.ProfileImageIndex,
 			Kind:              worker.Kind,
 			Status:            worker.Status,

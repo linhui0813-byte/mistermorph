@@ -28,7 +28,7 @@ import { cleanup, effect, Image, reduceMotion, Scroll, signal, Text, untracked, 
 import loginLogo from "../../assets/images/app_logo_128.svg";
 import { LanguageSelector } from "../../components/LanguageSelector";
 import { NetworkProxyEntry } from "../../components/settings/NetworkProxySetting";
-import { Button, Icon, TextField } from "../../components/ui";
+import { Button, Icon, TextField, Toggle } from "../../components/ui";
 import { ObserveSection } from "../../components/observe/parts";
 import {
   ApiError,
@@ -45,6 +45,7 @@ import {
 import { endpointRoutePath } from "../../lib/core/endpoint-routes.js";
 import { rootEntryEndpoint } from "../../lib/core/endpoints.js";
 import { classifyLoginFailure, connectionDiagnosis, isTailscaleAddress } from "../../lib/core/request-error.js";
+import { trustAvailable, trustedHere, trustedLogin, trustThisDevice } from "../../lib/deviceTrust";
 import { consoleSetupTargetEndpointRef, resolveConsoleSetupStage, setupEntryStage, setupStagePath } from "../../lib/core/setup.js";
 import {
   allowConsoleLogin, deviceCall, deviceGeneration, deviceLoginBlocked, deviceRetryNeeded,
@@ -52,7 +53,7 @@ import {
   secureHui, trustEligible, warnRemoval,
 } from "../../lib/deviceAccess";
 import { textScale } from "../../lib/stores/fontSizeStore.js";
-import { awaitingConnectionChoice, canChooseServer, diagnoseConnection, hasFeature, isMobile, origin, serverAddress } from "../../lib/platform";
+import { awaitingConnectionChoice, canChooseServer, diagnoseConnection, hasFeature, isMobile, loginDevice, origin, serverAddress } from "../../lib/platform";
 import { currentRoute, locationOf, navigate } from "../../lib/router";
 import { forgetSession } from "../../lib/logout";
 import { ServerDialog } from "./ServerDialog";
@@ -64,7 +65,7 @@ const FIELD_LABEL = "font-mono text-(--text-11) font-medium uppercase leading-(-
 /** Why a login failed at the password: none typed, or not taken (401). Nothing else marks the field. */
 type PasswordReason = "required" | "rejected";
 /** Why a login failed at the server (lib/core/request-error.js). */
-type ServerReason = "dns" | "timeout" | "refused" | "tls" | "unreachable" | "server_error" | "unknown";
+type ServerReason = "dns" | "timeout" | "refused" | "tls" | "unreachable" | "config_unavailable" | "server_error" | "unknown";
 /** A failed login: the field its cause is at, why, and for the server the raw error (the details). */
 export type LoginFault =
   | { field: "password"; reason: PasswordReason }
@@ -81,6 +82,7 @@ const SERVER_WORDS: Record<ServerReason, { title: string; hint: string }> = {
   refused: { title: "login_error_refused_title", hint: "login_error_refused_hint" },
   tls: { title: "login_error_tls_title", hint: "login_error_tls_hint" },
   unreachable: { title: "login_error_unreachable_title", hint: "login_error_unreachable_hint" },
+  config_unavailable: { title: "login_error_config_title", hint: "login_error_config_hint" },
   server_error: { title: "login_error_server_title", hint: "login_error_server_hint" },
   unknown: { title: "login_error_unknown_title", hint: "login_error_unknown_hint" },
 };
@@ -112,8 +114,13 @@ export function watchLoginLayout(watcher: ((part: string, frame: Frame) => void)
 
 export function LoginPage() {
   const password = signal("");
-  const offer = signal(false);
-  const trust = signal(false);
+  // One opt-in per server: Hui's pinned pairing or Android's screen lock, never both.
+  const trustOffered = signal<"hui" | "screen" | null>(null);
+  const trustWanted = signal(false);
+  function resetTrust() {
+    trustOffered.set(null);
+    trustWanted.set(false);
+  }
   const retry = deviceRetryNeeded;
   const message = signal(currentRoute().query.clearFailed ? localRemovalError : "");
   async function reconnect() {
@@ -137,7 +144,7 @@ export function LoginPage() {
     forgetSession();
     password.set(""); showPassword.set(false); clearFault();
     const removal = await forgetDevice(true);
-    trust.set(false); offer.set(false); retry.set(false);
+    resetTrust(); retry.set(false);
     if (removal !== "blocked") void learnPassword();
     message.set(removal === "blocked" ? localRemovalError : removalWarning() ? "Removed from this phone only." : "Device forgotten.");
     busy.set(false);
@@ -215,16 +222,20 @@ export function LoginPage() {
     const generation = deviceGeneration();
     const config = await fetchConsoleAuthConfig().catch(() => null);
     if (asked !== passwordAsked || generation !== deviceGeneration() || deviceLoginBlocked()) return;
-    // Use one answer for both controls. Unknown means show the field but never offer trust.
-    const canTrust = trustEligible() && config?.password_required === true && config?.device_trust === true;
-    offer.set(canTrust);
-    if (!canTrust) trust.set(false);
+    // Unknown means show the field but never offer either form of trust.
+    resetTrust();
     passwordRequired.set(config?.password_required !== false);
     if (!passwordRequired()) {
       // Nothing typed earlier (for another server) is sent from a field that is not there.
       password.set("");
       showPassword.set(false);
       if (passwordFault()) clearFault();
+    }
+    if (config?.password_required !== true || config?.config_unavailable === true) return;
+    if (protectMobileSession()) {
+      if (trustEligible() && config.device_trust === true) trustOffered.set("hui");
+    } else if (!trustedHere() && (await trustAvailable())) {
+      if (asked === passwordAsked && generation === deviceGeneration()) trustOffered.set("screen");
     }
   }
   /** The console turned out to ask for a password after all: the field is back. */
@@ -289,7 +300,7 @@ export function LoginPage() {
   }
 
   async function submit() {
-    if (busy() || deviceLoginBlocked()) return;
+    if (busy() || serverOpen() || deviceLoginBlocked()) return;
     if (needsServer()) {
       enterServer();
       return;
@@ -323,18 +334,20 @@ export function LoginPage() {
     try {
       invalidateDevice();
       const generation = deviceGeneration();
-      const enroll = offer() && trust() && trustEligible();
+      const wanted = trustWanted() ? trustOffered() : null;
+      const enroll = wanted === "hui" && trustEligible();
       const prepared = enroll ? await deviceCall("prepare") : null;
       const key = prepared?.key;
-      if (generation !== deviceGeneration()) { busy.set(false); return; }
+      if (generation !== deviceGeneration()) return;
       if (prepared?.status === "existing") deviceLoginBlocked.set(true);
       if (enroll && !key) {
         message.set("Could not prepare a secure key. Forget the previous device or sign in without trust.");
-        busy.set(false); return;
+        return;
       }
-      const extra = enroll ? { device_key: key, device_scope: apiURL("") } : {};
-      const body = await apiFetch("/auth/login", { method: "POST", body: { password: password(), ...extra }, noAuth: true });
-      if (generation !== deviceGeneration()) { busy.set(false); return; }
+      const extra = enroll ? { device_key: key, device_scope: apiURL("") } : loginDevice();
+      const submitted = password();
+      const body = await apiFetch("/auth/login", { method: "POST", body: { password: submitted, ...extra }, noAuth: true });
+      if (generation !== deviceGeneration()) return;
       password.set("");
       if (!body.access_token || (body.account && body.account !== "console")) throw new Error("Unexpected login response");
       if (enroll) {
@@ -346,7 +359,7 @@ export function LoginPage() {
           if (!logout?.ok) await warnRemoval();
           await forgetDevice(false);
           message.set("Could not save device trust. Please sign in again.");
-          busy.set(false); return;
+          return;
         }
       } else if (protectMobileSession()) {
         // The request guard already required an empty pairing slot. Clear
@@ -355,7 +368,7 @@ export function LoginPage() {
         if (await forgetDevice(true) === "blocked") {
           await apiFetch("/auth/logout", { method: "POST", noAuth: true, headers: { Authorization: `Bearer ${body.access_token}` } }).catch(() => {});
           message.set(localRemovalError);
-          busy.set(false); return;
+          return;
         }
       }
       authState.device = enroll;
@@ -364,14 +377,19 @@ export function LoginPage() {
       authState.account = "console";
       authState.save();
       markSessionBaseline(authState.token);
+      // Android enrollment uses this login's password and newly saved session.
+      // It is optional; unlike a Hui pairing, a refusal leaves the login intact.
+      if (wanted === "screen") {
+        await trustThisDevice(submitted);
+        if (generation !== deviceGeneration() || authState.token !== body.access_token) return;
+      }
       await finishLogin();
     } catch (e) {
       if (deviceLoginBlocked()) password.set("");
       else await failed(e);
+    } finally {
       busy.set(false);
-      return;
     }
-    busy.set(false);
   }
 
   // Once, after the page's elements exist: log in by itself when the console has no password.
@@ -396,9 +414,34 @@ export function LoginPage() {
       busy.set(false);
     }
     if (deviceLoginBlocked()) return;
+    // A saved screen-lock login belongs only to the ordinary Android app. Do not
+    // start another login while retrying validation or previewing this page.
+    if (!authState.token && !authState.loggedOut() && !stay() && !retry() && trustedHere() && (await logInTrusted())) return;
     // The page stays (a console with a password, or after a logout by hand): with the field or not.
     await learnPassword();
     focusPassword();
+  }
+
+  /** Logs in with this phone's key; false leaves the page to the password. */
+  async function logInTrusted(): Promise<boolean> {
+    busy.set(true);
+    try {
+      const generation = deviceGeneration();
+      const done = await trustedLogin({ title: t("login_trust_prompt_title"), subtitle: server() });
+      if (done.result !== "ok" || generation !== deviceGeneration() || authState.loggedOut()) return false;
+      authState.token = done.session.access_token;
+      authState.expiresAt = done.session.expires_at;
+      authState.account = "console";
+      authState.save();
+      markSessionBaseline(authState.token);
+      await finishLogin();
+      return true;
+    } catch (e) {
+      console.warn("trusted login failed", (e as Error)?.message);
+      return false;
+    } finally {
+      busy.set(false);
+    }
   }
 
   // Vue: centred, 24/16 padding and 10vh under it; on phones (<=480) it sits 12vh from the top.
@@ -587,16 +630,29 @@ export function LoginPage() {
                   <Button variant="outlined" label="Retry connection" testID="session-retry" disabled={busy()} onPress={() => void reconnect()} />
                 </View>
               </If>
-              <If when={passwordRequired() && offer() && !deviceLoginBlocked()}>
+              <If when={passwordRequired() && trustOffered() === "hui" && !deviceLoginBlocked()}>
                 <View class="mt-3 gap-2">
-                  <Button variant="outlined" label={trust() ? "✓ Trust this device" : "Trust this device"} disabled={busy()} testID="trust-device" onPress={() => trust.set(!trust())} />
-                  <Text class="text-xs text-(--text-xs) text-subtle">{trust() ? "On · Anyone who unlocks this phone can sign in. Log out to forget it." : "Off · Only turn on for your personal phone."}</Text>
+                  <Button variant="outlined" label={trustWanted() ? "✓ Trust this device" : "Trust this device"} disabled={busy()} testID="trust-device" onPress={() => trustWanted.set(!trustWanted())} />
+                  <Text class="text-xs text-(--text-xs) text-subtle">{trustWanted() ? "On · Anyone who unlocks this phone can sign in. Log out to forget it." : "Off · Only turn on for your personal phone."}</Text>
                 </View>
               </If>
               <If when={secureHui() && (retry() || Boolean(message()) || removalWarning() || deviceLoginBlocked())}>
                 <Button variant="plain" label="Forget this device" testID="device-forget" disabled={busy()} onPress={() => void forgetHere()} />
               </If>
               <If when={message()}><Text class="text-sm text-(--text-sm) text-subtle">{message()}</Text></If>
+              {/* Only where this phone can be trusted and is not yet. */}
+              <If when={passwordRequired() && trustOffered() === "screen"}>
+                <View class="mt-4">
+                  <Toggle
+                    checked={trustWanted()}
+                    onChange={(checked) => trustWanted.set(checked)}
+                    label={t("login_trust_label")}
+                    hint={t("login_trust_hint")}
+                    disabled={busy()}
+                    testID="login-trust"
+                  />
+                </View>
+              </If>
               <View class="mt-5" onLayout={probe ? (event) => probe("submit", event.bounds) : undefined}>
                 <Button variant="primary" size="md" block label={t("login_button")} loading={busy()} disabled={deviceLoginBlocked()} testID="login-submit" onPress={() => void submit()} />
               </View>
@@ -631,7 +687,7 @@ export function LoginPage() {
             if (server() !== serverOf()) {
               needPassword();
               password.set(""); showPassword.set(false); clearFault();
-              trust.set(false); offer.set(false); retry.set(false); message.set("");
+              resetTrust(); retry.set(false); message.set("");
             }
             server.set(serverOf());
             // Another server (or the same one, looked at again): what was said of the last one is over.

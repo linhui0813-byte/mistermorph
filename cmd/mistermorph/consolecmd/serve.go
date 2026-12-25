@@ -46,15 +46,18 @@ import (
 )
 
 type serveConfig struct {
-	listen           string
-	basePath         string
-	staticDir        string
-	staticFS         fs.FS
-	inspectPrompt    bool
-	inspectRequest   bool
-	sessionTTL       time.Duration
-	password         string
-	passwordHash     string
+	listen         string
+	basePath       string
+	staticDir      string
+	staticFS       fs.FS
+	inspectPrompt  bool
+	inspectRequest bool
+	sessionTTL     time.Duration
+	password       string
+	passwordHash   string
+	// authUnavailable says why the saved password cannot be read (see resolveConsoleAuthPolicy): the
+	// console is locked, not open.
+	authUnavailable  string
 	version          string
 	endpoints        []runtimeEndpointConfig
 	endpointWarnings []string
@@ -125,6 +128,7 @@ type server struct {
 	password                    *passwordVerifier
 	sessions                    *sessionStore
 	streamTickets               *sessionStore
+	trustChallenges             *trustChallenges
 	artifactPreviews            *artifactPreviewStore
 	limiter                     *loginLimiter
 	xaiLogins                   *xaiLoginStore
@@ -146,7 +150,11 @@ type server struct {
 	relayTunnel                 *relaytunnel.Supervisor
 	agentSettingsConnectionTest func(context.Context, llmSettingsPayload, agentSettingsConnectionTestOptions) (agentSettingsTestResult, error)
 	reloadRuntimeConfigFunc     func() error
-	runtimeConfigPollerWG       sync.WaitGroup
+	// runtimeConfigPollInterval and runtimeConfigRetryMaxBackoff replace the config poller's
+	// consoleConfigPollInterval and consoleConfigReloadMaxBackoff when set; tests shorten them.
+	runtimeConfigPollInterval    time.Duration
+	runtimeConfigRetryMaxBackoff time.Duration
+	runtimeConfigPollerWG        sync.WaitGroup
 	// configSaved wakes the config poller now, after the agent saved a config change.
 	configSaved chan struct{}
 	// userName reads the saved name of the Console's human (console.user_name).
@@ -195,6 +203,9 @@ func newServeCmd(version ...string) *cobra.Command {
 			}
 			// Without a password the console needs no login; that is only worth a warning when others
 			// can reach it.
+			if cfg.authLocked() {
+				_, _ = fmt.Fprintf(os.Stderr, "warn: console login is locked: %s. Existing sessions keep working; repair the config (morph config) and restart.\n", cfg.authUnavailable)
+			}
 			if cfg.authDisabled() && !listenIsLoopback(cfg.listen) {
 				_, _ = fmt.Fprintf(os.Stderr, "warn: console listens on %s without a password; anyone who can reach it can use it. Set console.password.\n", cfg.listen)
 			}
@@ -254,6 +265,11 @@ func loadServeConfig(cmd *cobra.Command, version ...string) (serveConfig, error)
 	if err != nil {
 		return serveConfig{}, err
 	}
+	authCtx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		authCtx = cmd.Context()
+	}
+	auth := resolveConsoleAuthPolicy(authCtx, configPath, viper.GetString("console.password"), viper.GetString("console.password_hash"), nil)
 	var rawEndpoints []runtimeEndpointConfigRaw
 	if err := viper.UnmarshalKey("console.endpoints", &rawEndpoints); err != nil {
 		return serveConfig{}, fmt.Errorf("invalid console.endpoints: %w", err)
@@ -267,8 +283,9 @@ func loadServeConfig(cmd *cobra.Command, version ...string) (serveConfig, error)
 		inspectPrompt:    inspectPrompt,
 		inspectRequest:   inspectRequest,
 		sessionTTL:       sessionTTL,
-		password:         viper.GetString("console.password"),
-		passwordHash:     viper.GetString("console.password_hash"),
+		password:         auth.password,
+		passwordHash:     auth.passwordHash,
+		authUnavailable:  auth.unavailable,
 		version:          strings.TrimSpace(buildVersion),
 		endpoints:        endpoints,
 		endpointWarnings: endpointWarnings,
@@ -279,8 +296,15 @@ func loadServeConfig(cmd *cobra.Command, version ...string) (serveConfig, error)
 }
 
 // authDisabled reports whether the console runs without login: no password is set, or it is blank.
+// A console whose saved password cannot be read is not one of these.
 func (c serveConfig) authDisabled() bool {
-	return !consolePasswordConfigured(c.password, c.passwordHash)
+	return !c.authLocked() && !consolePasswordConfigured(c.password, c.passwordHash)
+}
+
+// authLocked reports whether the saved password cannot be read: no password logs in until the
+// config is repaired and the console restarted.
+func (c serveConfig) authLocked() bool {
+	return strings.TrimSpace(c.authUnavailable) != ""
 }
 
 func (c serveConfig) staticAssetsEnabled() bool {
@@ -376,7 +400,7 @@ func newServer(cfg serveConfig) (*server, error) {
 func newServerWithContext(ctx context.Context, cfg serveConfig) (*server, error) {
 	pwdSpan := startupprofile.StartContext(ctx, "console.password_verifier")
 	password, passwordErr := newPasswordVerifier(cfg.password, cfg.passwordHash)
-	if cfg.authDisabled() {
+	if cfg.authDisabled() || cfg.authLocked() {
 		password = nil
 		passwordErr = nil
 	}
@@ -431,6 +455,15 @@ func newServerWithContext(ctx context.Context, cfg serveConfig) (*server, error)
 
 	sessSpan := startupprofile.StartContext(ctx, "console.session_store")
 	sessions := newSessionStore(cfg.stateDir)
+	// Sessions made under another password than the console starts with end here, however the
+	// password was changed. A console that cannot read its password keeps what it has.
+	if !cfg.authLocked() {
+		if ended, err := sessions.SyncPasswordMark(consolePasswordMark(cfg.password, cfg.passwordHash)); err != nil {
+			slog.Default().Warn("console_password_mark_failed", "error", err)
+		} else if ended > 0 {
+			slog.Default().Info("console_sessions_ended_by_password_change", "devices", ended)
+		}
+	}
 	sessSpan.End()
 
 	srv := &server{
@@ -439,6 +472,7 @@ func newServerWithContext(ctx context.Context, cfg serveConfig) (*server, error)
 		password:         password,
 		sessions:         sessions,
 		streamTickets:    newSessionStore(""),
+		trustChallenges:  newTrustChallenges(),
 		artifactPreviews: newArtifactPreviewStore(),
 		limiter:          newLoginLimiter(),
 		xaiLogins:        newXAILoginStore(),
@@ -610,6 +644,11 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc(apiPrefix+"/auth/logout", s.withAuth(s.handleLogout))
 	mux.HandleFunc(apiPrefix+"/auth/me", s.withAuth(s.handleAuthMe))
 	mux.HandleFunc(apiPrefix+"/auth/renew", s.handleAuthRenew)
+	mux.HandleFunc(apiPrefix+"/auth/devices", s.withAuth(s.handleAuthDevices))
+	mux.HandleFunc(apiPrefix+"/auth/devices/revoke", s.withAuth(s.handleAuthDevicesRevoke))
+	mux.HandleFunc(apiPrefix+"/auth/devices/trust", s.withAuth(s.handleAuthDevicesTrust))
+	mux.HandleFunc(apiPrefix+"/auth/trust/challenge", s.handleAuthTrustChallenge)
+	mux.HandleFunc(apiPrefix+"/auth/trust/login", s.handleAuthTrustLogin)
 	s.registerConsoleOwnedSettingsRoutes(mux, apiPrefix, s.withAuth)
 	mux.HandleFunc(apiPrefix+"/settings/wecom", s.withAuth(s.handleWeCom))
 	mux.HandleFunc(apiPrefix+"/secrets/info", s.withAuth(s.handleSecretsInfo))
@@ -708,10 +747,19 @@ func (s *server) startRuntimeConfigPoller(ctx context.Context) {
 	if s == nil || strings.TrimSpace(s.cfg.configPath) == "" {
 		return
 	}
-	lastFingerprint, err := fingerprintConfigPath(s.cfg.configPath)
+	interval := s.runtimeConfigPollInterval
+	if interval <= 0 {
+		interval = consoleConfigPollInterval
+	}
+	maxBackoff := s.runtimeConfigRetryMaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = consoleConfigReloadMaxBackoff
+	}
+	applied, err := fingerprintConfigPath(s.cfg.configPath)
 	if err != nil {
 		s.logger().Warn("console_runtime_config_poll_stat_failed", "error", err.Error())
 	}
+	retry := newConfigReloadRetry(applied, interval, maxBackoff)
 	reloadRuntimeConfig := s.reloadRuntimeConfig
 	if s.reloadRuntimeConfigFunc != nil {
 		reloadRuntimeConfig = s.reloadRuntimeConfigFunc
@@ -719,31 +767,107 @@ func (s *server) startRuntimeConfigPoller(ctx context.Context) {
 	s.runtimeConfigPollerWG.Add(1)
 	go func() {
 		defer s.runtimeConfigPollerWG.Done()
-		ticker := time.NewTicker(consoleConfigPollInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
+			woken := false
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 			case <-s.configSaved:
+				woken = true
 			}
-			nextFingerprint, err := fingerprintConfigPath(s.cfg.configPath)
+			observed, err := fingerprintConfigPath(s.cfg.configPath)
 			if err != nil {
 				s.logger().Warn("console_runtime_config_poll_stat_failed", "error", err.Error())
 				continue
 			}
-			if nextFingerprint == lastFingerprint {
+			if !retry.due(observed, time.Now(), woken) {
 				continue
 			}
-			lastFingerprint = nextFingerprint
+			// The reload runs to its end even when ctx is cancelled meanwhile: the poller's
+			// WaitGroup is how shutdown waits for it.
 			if err := reloadRuntimeConfig(); err != nil {
-				s.logger().Warn("console_runtime_reload_failed", "error", err.Error())
+				retryIn := retry.failed(observed, time.Now())
+				s.logger().Warn("console_runtime_reload_failed",
+					"error", err.Error(),
+					"failed_attempts", retry.failures,
+					"retry_in", retryIn.String(),
+				)
 				continue
 			}
-			s.logger().Info("console_runtime_reloaded", "config_path", strings.TrimSpace(s.cfg.configPath))
+			attrs := []any{"config_path", strings.TrimSpace(s.cfg.configPath)}
+			if failedAttempts := retry.succeeded(observed); failedAttempts > 0 {
+				attrs = append(attrs, "failed_attempts", failedAttempts)
+			}
+			s.logger().Info("console_runtime_reloaded", attrs...)
 		}
 	}()
+}
+
+// configReloadRetry decides when the config poller reloads. The fingerprint of a config counts as
+// applied only once its reload succeeded, so a reload that failed is tried again without the
+// config having to change once more. Retries of the same config back off: the first comes one
+// poll interval after the failure, and the wait doubles with each further failure up to
+// maxBackoff, so a config that cannot be applied does not have the runtime rebuilt every second.
+// A config that changed again, and a save the agent reported (noteConfigSaved), are tried at once.
+type configReloadRetry struct {
+	base       time.Duration
+	maxBackoff time.Duration
+	// applied is the fingerprint of the config the runtime runs with.
+	applied consoleConfigFingerprint
+	// pending is the fingerprint whose reload failed last, failures how many times in a row, and
+	// nextAttempt when the poller tries it again.
+	pending     consoleConfigFingerprint
+	failures    int
+	nextAttempt time.Time
+}
+
+func newConfigReloadRetry(applied consoleConfigFingerprint, base, maxBackoff time.Duration) *configReloadRetry {
+	if maxBackoff < base {
+		maxBackoff = base
+	}
+	return &configReloadRetry{base: base, maxBackoff: maxBackoff, applied: applied}
+}
+
+// due reports whether to reload now, with observed the config's fingerprint at this poll. woken
+// says the poll was asked for by a save rather than by the ticker.
+func (r *configReloadRetry) due(observed consoleConfigFingerprint, now time.Time, woken bool) bool {
+	if observed == r.applied {
+		// Back at the config the runtime runs with: nothing is left to apply.
+		r.pending, r.failures = "", 0
+		return false
+	}
+	if r.failures == 0 || observed != r.pending {
+		r.pending, r.failures = observed, 0
+		return true
+	}
+	return woken || !now.Before(r.nextAttempt)
+}
+
+// failed records a failed reload of observed and returns the wait before its next attempt.
+func (r *configReloadRetry) failed(observed consoleConfigFingerprint, now time.Time) time.Duration {
+	if observed != r.pending {
+		r.pending, r.failures = observed, 0
+	}
+	r.failures++
+	wait := r.base
+	for i := 1; i < r.failures && wait < r.maxBackoff; i++ {
+		wait *= 2
+	}
+	if wait > r.maxBackoff {
+		wait = r.maxBackoff
+	}
+	r.nextAttempt = now.Add(wait)
+	return wait
+}
+
+// succeeded records that observed is applied and returns how many attempts failed before it.
+func (r *configReloadRetry) succeeded(observed consoleConfigFingerprint) int {
+	failures := r.failures
+	r.applied, r.pending, r.failures = observed, "", 0
+	return failures
 }
 
 // noteConfigSaved has the config poller reload the config now, as it would on its next tick: the
@@ -849,13 +973,23 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// loginRequest is the body of POST /auth/login. Device is what the client says of itself, for the
+// list of devices; none of it is trusted for anything else.
+type loginRequest struct {
+	Password string          `json:"password"`
+	Device   loginDeviceSaid `json:"device"`
+}
+
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	var req loginRequest
 	if s != nil && s.cfg.authDisabled() {
-		token, expiresAt, err := s.sessions.Create(s.cfg.sessionTTL)
+		// No password to read: a body that names the device is taken, any other is let be.
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		token, expiresAt, err := s.sessions.CreateFor(s.cfg.sessionTTL, loginDevice(r, req.Device))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to create session")
 			return
@@ -865,6 +999,13 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			"access_token": token,
 			"token_type":   "Bearer",
 			"expires_at":   expiresAt.Format(time.RFC3339),
+		})
+		return
+	}
+	if s != nil && s.cfg.authLocked() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "the saved console password cannot be read; repair the config and restart the console",
+			"code":  authConfigUnavailableCode,
 		})
 		return
 	}
@@ -878,9 +1019,6 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Password string `json:"password"`
-	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
@@ -903,7 +1041,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.limiter.RecordSuccess(ip, key, now)
-	token, expiresAt, err := s.sessions.Create(s.cfg.sessionTTL)
+	token, expiresAt, err := s.sessions.CreateFor(s.cfg.sessionTTL, loginDevice(r, req.Device))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -921,9 +1059,13 @@ func (s *server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"password_required": !s.cfg.authDisabled(),
-	})
+	}
+	if s.cfg.authLocked() {
+		out["config_unavailable"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -932,6 +1074,10 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, _ := bearerToken(r)
+	// A device that logs out is no longer trusted: its owner meant to leave.
+	if id := s.sessions.DeviceOf(token); id != "" {
+		_, _ = s.sessions.UntrustDevice(id)
+	}
 	s.sessions.Delete(token)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

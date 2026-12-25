@@ -33,15 +33,11 @@ import (
 	"github.com/quailyquaily/mistermorph/internal/textutil"
 	"github.com/quailyquaily/mistermorph/internal/topiccontext"
 	"github.com/quailyquaily/mistermorph/internal/workspace"
-	"github.com/quailyquaily/mistermorph/llm"
 	"github.com/quailyquaily/mistermorph/tools"
 	"github.com/quailyquaily/mistermorph/tools/builtin"
 )
 
-const (
-	mode         = link.Channel
-	historyLimit = 8
-)
+const mode = link.Channel
 
 // Options configure the runner.
 type Options struct {
@@ -267,9 +263,10 @@ func Run(ctx context.Context, d depsutil.CommonDependencies, opts Options) error
 		if err := runtimecore.MarkTaskDone(taskStore, j.TaskID, output); err != nil {
 			logger.Error("task_state_write_error", "task_id", j.TaskID, "error", err.Error())
 		}
+		coveredThrough := bundle.TaskRuntime.ContextCoveredThrough(j.ConversationKey)
 		stateMu.Lock()
 		if runner.CurrentVersion(conversationKey) == j.Version {
-			history[conversationKey] = trimHistory(append(history[conversationKey], turnHistory(j, output, time.Now().UTC())...))
+			history[conversationKey] = taskruntime.AppendTurnHistory(history[conversationKey], coveredThrough, turnHistory(j, output, time.Now().UTC())...)
 		}
 		stateMu.Unlock()
 	}, runtimecore.ConversationRunnerOptions[string, job]{
@@ -307,7 +304,7 @@ func Run(ctx context.Context, d depsutil.CommonDependencies, opts Options) error
 		if msg.Hop > opts.MaxHops {
 			// Keep the message in the conversation, but do not answer it.
 			stateMu.Lock()
-			history[conversationKey] = trimHistory(append(history[conversationKey], inboundHistoryItem(j)))
+			history[conversationKey] = chathistory.AppendStored(history[conversationKey], inboundHistoryItem(j))
 			stateMu.Unlock()
 			logger.Info("agentlink_hop_limit", "message_id", msg.MessageID, "from", msg.From, "hop", msg.Hop, "max_hops", opts.MaxHops)
 			return &link.RejectError{Reason: link.ReasonHopLimit}
@@ -402,11 +399,13 @@ func runTask(ctx context.Context, rt *taskruntime.Runtime, logger *slog.Logger, 
 	if err != nil {
 		return taskruntime.RunResult{}, err
 	}
-	checkpoint, err := rt.PrepareContextHistory(ctx, j.ConversationKey, history, inboundHistoryItem(j))
+	inbound := inboundHistoryItem(j)
+	checkpoint, err := rt.PrepareContextHistory(ctx, j.ConversationKey, history, inbound)
 	if err != nil {
 		return taskruntime.RunResult{}, err
 	}
-	current := llm.Message{Role: "user", Content: chathistory.RenderCurrentMessage(inboundHistoryItem(j))}
+	model := strings.TrimSpace(route.ClientConfig.Model)
+	current := buildCurrentMessage(inbound, j.Message.Attachments, model, route.Values.SupportsImageParts)
 	meta := taskruntime.ApplyObservationMeta(map[string]any{
 		"trigger":              mode,
 		"agentlink_from":       j.Message.From,
@@ -415,7 +414,7 @@ func runTask(ctx context.Context, rt *taskruntime.Runtime, logger *slog.Logger, 
 	}, taskruntime.ObservationMetaIDs{TaskID: j.TaskID, TraceID: j.TaskID, TopicID: j.Message.From, OriginEventID: j.Message.MessageID})
 	return rt.Run(ctx, taskruntime.RunRequest{
 		Task:           task,
-		Model:          strings.TrimSpace(route.ClientConfig.Model),
+		Model:          model,
 		Route:          &route,
 		Scene:          mode + ".loop",
 		History:        chathistory.RenderHistoryMessages(checkpoint.History),
@@ -602,13 +601,6 @@ func turnHistory(j job, output string, now time.Time) []chathistory.ChatHistoryI
 		})
 	}
 	return items
-}
-
-func trimHistory(items []chathistory.ChatHistoryItem) []chathistory.ChatHistoryItem {
-	if len(items) > historyLimit {
-		items = items[len(items)-historyLimit:]
-	}
-	return append([]chathistory.ChatHistoryItem(nil), items...)
 }
 
 func markTaskFailed(logger *slog.Logger, store daemonruntime.TaskUpdater, taskID, message string) {

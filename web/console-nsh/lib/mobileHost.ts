@@ -63,10 +63,14 @@ import { deviceCall, probeDevice, protectMobileSession, secureHui } from "./devi
 // "tls"), which the login page words its error from (lib/core/request-error.js). An APK without it
 // and the iOS app do not answer, and a failed connection is then only "unreachable".
 import { effect, host, lifecycle, locale, Picker, signal, Storage, untracked } from "nsh";
-import type { ShellBoot } from "./updateTargets";
 
 /** The saved address of the console server, `https://host[:port][/base]`. */
 export const SERVER_KEY = "mistermorph_console_server_v1";
+/**
+ * The remote server last connected to. Unlike SERVER_KEY it stays when the app goes back to its
+ * local core or chooses where to connect again, so the address field starts from it.
+ */
+export const LAST_SERVER_KEY = "mistermorph_console_last_server_v1";
 /** Where the app was, reopened on the next launch (as the desktop app does). */
 const LOCATION_KEY = "mistermorph_console_mobile_location_v1";
 
@@ -264,6 +268,75 @@ function voiceRelease(id: string) {
   return voiceCall("morph.voice.release", { id }).then(() => null);
 }
 
+/* ---------- files other apps shared (the native part) ---------- */
+
+// Whether the native part answers `morph.share.*` (android/src/.../ShareReceiveActivity.java,
+// SharedFiles.java): asked once at boot. An APK without it, or the iOS app, is no share target.
+let nativeShare = false;
+// The shared files the app was told of: their bytes stay in the native part's store, which uploads
+// them itself and deletes each once the app lets it go.
+const shareFiles = new Set<string>();
+
+async function probeShare(): Promise<boolean> {
+  try {
+    await host.call("morph.share.pending", {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The shares that wait, oldest first, their files as picked files are told (`refused`: why one is
+ * here by name only). Asking takes nothing: a share waits until it is released.
+ */
+async function sharePending() {
+  if (!nativeShare) return [];
+  const answer = await host.call("morph.share.pending", {}, { timeout: 15000 });
+  const shares: { id: string; files: { id: string; name: string; size: number; type: string; preview: string; shared: boolean; refused?: string }[] }[] = [];
+  for (const share of (Array.isArray(answer) ? answer : []) as any[]) {
+    const id = String(share?.id || "");
+    if (!id) continue;
+    const files = [];
+    for (const file of Array.isArray(share?.files) ? share.files : []) {
+      const fileID = String(file?.id || "");
+      if (!fileID) continue;
+      shareFiles.add(fileID);
+      const refused = String(file?.error || "");
+      files.push({
+        id: fileID,
+        name: String(file?.name || "file"),
+        size: Number(file?.size) || 0,
+        type: String(file?.type || "application/octet-stream"),
+        // The native part has no URL to show one by.
+        preview: "",
+        // Kept in the native part's store until it is released (lib/platform PickedFile.shared).
+        shared: true,
+        ...(refused ? { refused } : {}),
+      });
+    }
+    shares.push({ id, files });
+  }
+  return shares;
+}
+
+async function shareUpload(data: { id: string; url: string; method?: string; headers?: Record<string, string>; field?: string; fields?: Record<string, string> }) {
+  const result = (await host.call(
+    "morph.share.upload",
+    { id: data.id, url: data.url, method: data.method || "POST", headers: data.headers ?? {}, field: data.field || "", fields: data.fields ?? {} },
+    { timeout: 0 },
+  )) as { ok?: boolean; status?: number; statusText?: string; body?: string };
+  return { ok: result?.ok === true, status: Number(result?.status) || 0, statusText: String(result?.statusText || ""), body: String(result?.body ?? "") };
+}
+
+/** Lets a shared file go, or a whole share (its id): the native part deletes it. */
+function shareRelease(id: string) {
+  shareFiles.delete(id);
+  for (const fileID of [...shareFiles]) if (fileID.startsWith(`${id}/`)) shareFiles.delete(fileID);
+  if (nativeShare && id) void host.call("morph.share.release", { id }).catch((error: Error) => console.warn("shared files: release failed:", error?.message || error));
+  return null;
+}
+
 /* ---------- task notifications (the native part) ---------- */
 
 // Whether the native part answers `morph.notify.*`: asked once at boot.
@@ -285,9 +358,16 @@ async function probeNotify(): Promise<boolean> {
  * updates it. Null without the native part (an APK `nsh package` built alone, a test, the iOS app):
  * then the app's version is unknown.
  */
-async function probeShell(): Promise<ShellBoot["shell"]> {
+async function probeShell(): Promise<{ version: string; build: string; store: string; huiUpdates?: boolean } | null> {
   try {
-    return (await host.call("morph.shell.info", {})) as ShellBoot["shell"];
+    const info = (await host.call("morph.shell.info", {})) as { version?: unknown; build?: unknown; store?: unknown; huiUpdates?: unknown } | null;
+    return {
+      version: String(info?.version ?? "").trim(),
+      build: String(info?.build ?? "").trim(),
+      store: String(info?.store ?? "").trim(),
+      // Only the Hui shell includes this field, even when updates are disabled.
+      ...(info && typeof info === "object" && "huiUpdates" in info ? { huiUpdates: info.huiUpdates === true } : {}),
+    };
   } catch (error) {
     console.warn("app version: no native part in this app:", (error as Error)?.message || error);
     return null;
@@ -337,6 +417,63 @@ async function askKeyboard(): Promise<boolean> {
   }
   if (news === keyboardNews) keyboard.set(next);
   return answered;
+}
+
+/* ---------- a trusted device's key (the native part) ---------- */
+
+/** The screen lock's prompt waits for the user: as long as they take, within reason. */
+const TRUST_SIGN_TIMEOUT_MS = 120000;
+const TRUST_CALL_TIMEOUT_MS = 15000;
+
+/** Why the native part did not sign (android/src/.../DeviceTrust.java). */
+export type TrustRefusal = "unavailable" | "cancelled" | "no_key" | "failed";
+
+/**
+ * Whether this phone can hold a trusted device's key (`morph.trust.support`,
+ * android/src/.../AndroidDeviceTrust.java): Android 11 or later with a screen lock. False where the
+ * native part does not answer (an APK without it, iOS).
+ */
+export async function trustSupported(): Promise<boolean> {
+  try {
+    const answer = (await host.call("morph.trust.support", {}, { timeout: TRUST_CALL_TIMEOUT_MS })) as { available?: boolean } | null;
+    return answer?.available === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Makes this phone's key for the console at `server` and answers its public half, or null. */
+export async function trustEnroll(server: string): Promise<string | null> {
+  try {
+    const answer = (await host.call("morph.trust.enroll", { server }, { timeout: TRUST_CALL_TIMEOUT_MS })) as { public_key?: string } | null;
+    return typeof answer?.public_key === "string" && answer.public_key ? answer.public_key : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Signs `message` with the key for `server`, after the system asked for the screen lock (`title`
+ * and `subtitle` are its prompt's words). Answers the signature, or why there is none.
+ */
+export async function trustSign(server: string, message: string, words: { title: string; subtitle: string }): Promise<{ signature: string } | { error: TrustRefusal }> {
+  try {
+    const answer = (await host.call("morph.trust.sign", { server, message, ...words }, { timeout: TRUST_SIGN_TIMEOUT_MS })) as { signature?: string; error?: string } | null;
+    if (typeof answer?.signature === "string" && answer.signature) return { signature: answer.signature };
+    const why = answer?.error;
+    return { error: why === "cancelled" || why === "no_key" || why === "unavailable" ? why : "failed" };
+  } catch {
+    return { error: "failed" };
+  }
+}
+
+/** Deletes this phone's key for the console at `server`. */
+export async function trustForget(server: string): Promise<void> {
+  try {
+    await host.call("morph.trust.forget", { server }, { timeout: TRUST_CALL_TIMEOUT_MS });
+  } catch {
+    // No native part: there was no key either.
+  }
 }
 
 /* ---------- why a connection failed (the native part) ---------- */
@@ -451,6 +588,7 @@ async function bootData() {
   nativeAudio = await probeAudio();
   nativeNotify = await probeNotify();
   nativeSave = await probeSave();
+  nativeShare = await probeShare();
   nativeKeyboard = await askKeyboard();
   if (nativeKeyboard) {
     // A keyboard was connected or taken away while the app runs.
@@ -463,6 +601,10 @@ async function bootData() {
   if (nativeNotify) {
     // A pressed notification brought the app back: the console takes its topic.
     host.on("morph.notify.opened", (data: unknown) => emit("morph.notify.opened", data));
+  }
+  if (nativeShare) {
+    // Another app shared files while the app was away: the console takes them.
+    host.on("morph.share.arrived", (data: unknown) => emit("morph.share.arrived", data));
   }
   // Pasted images the native part's runtime could not read (android/src/.../InputBox.java). An
   // APK without the native part, or the iOS app, never sends it.
@@ -514,6 +656,7 @@ async function bootData() {
       ...(nativeLevel ? ["voiceLevel"] : []),
       ...(nativeAudio ? ["audioPlay"] : []),
       ...(nativeNotify ? ["backgroundTaskNotifications"] : []),
+      ...(nativeShare ? ["shareTarget"] : []),
     ],
     secureContext: server ? server.origin.startsWith("https:") : null,
   };
@@ -674,9 +817,15 @@ export async function call(name: string, data?: unknown): Promise<unknown> {
     case "morph.file.pick":
       return pick(args);
     case "morph.file.upload":
+      if (shareFiles.has(String(args.id || ""))) return shareUpload(args);
       return voiceFiles.has(String(args.id || "")) ? voiceUpload(args) : upload(args);
     case "morph.file.release":
+      if (shareFiles.has(String(args.id || ""))) return shareRelease(String(args.id));
       return voiceFiles.has(String(args.id || "")) ? voiceRelease(String(args.id)) : release(args);
+    case "morph.share.pending":
+      return sharePending();
+    case "morph.share.release":
+      return shareRelease(String(args.id || ""));
     case "morph.voice.support":
       return nativeVoice ? voiceCall("morph.voice.support").then((reason) => String(reason ?? "")) : "unsupported";
     case "morph.voice.start":

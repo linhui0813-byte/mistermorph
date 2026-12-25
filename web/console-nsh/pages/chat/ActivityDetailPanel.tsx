@@ -78,7 +78,7 @@ function CloseButton(props: { phone?: boolean; dark?: boolean; onPress: () => vo
       tooltip={<Tip text={t("action_close")} />}
       onPress={props.onPress}
       testID="chat-detail-close"
-      class={`${props.phone ? "size-8" : props.dark ? "size-[30px]" : "size-[38px]"} items-center justify-center ${props.dark ? "rounded-full bg-white/8 hover:bg-white/16" : "rounded-(--radius) hover:bg-hover-soft"} transition-colors duration-[180ms]`}
+      class={`${props.phone ? "size-8" : props.dark ? "size-[30px]" : "size-[38px]"} items-center justify-center rounded-full ${props.dark ? "bg-white/8 hover:bg-white/16" : "hover:bg-hover-soft"} transition-colors duration-[180ms]`}
     >
       {/* On the dark panel the terminal's light ink (no theme token is light on it). */}
       <If when={props.dark} else={<Icon name="PhX" size={props.phone ? 16 : 14} color="subtle" />}>
@@ -252,7 +252,7 @@ export function ActivityDetailPanel(props: {
       >
         <If when={item() && (has() || showTabs())}>
           <If when={kind() === "worker" && worker()} else={<StatusMark state={markState()} testID={`chat-detail-mark-${markState()}`} />}>
-            <WorkerProfileImage profileImageStyle={worker()?.profileImageStyle ?? ""} />
+            <WorkerProfileImage profileImageStyle={worker()?.profileImageStyle ?? ""} coder={worker()?.coder} testID="chat-detail-worker-avatar" />
           </If>
         </If>
         <If

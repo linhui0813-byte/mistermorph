@@ -165,6 +165,7 @@ MisterMorph uses two config lifecycles:
 - **Console Update Path:** The Console Web API and setup repair endpoints never mutate in-memory state directly; they write to the config store (`agent.db` or `--config`), and the snapshot poller rebuilds and atomically swaps the snapshot.
 - **In-flight isolation:** Active tasks finish on the snapshot generation they started with; new tasks pick up the new generation after the swap. If rebuilding a snapshot fails, the previous snapshot keeps serving.
 - **Console Startup With Invalid Config:** If stored config is invalid at `morph console` startup, the HTTP server still starts using a defaults-only fallback snapshot so Console Settings, the setup repair UI, or `morph config` can fix the error. The next valid config save replaces the fallback snapshot.
+- **Console Login With Invalid Config:** The fallback changes what runs, not who may log in. The Console reads `console.password` and `console.password_hash` from the stored config on their own, so a password still applies when another setting does not resolve (an OS secret store that is unavailable, a secret that is gone). If the password itself cannot be read (its `${secret:...}` or `${ENV}` reference does not resolve, or the config does not parse), the Console is locked rather than open: `GET /auth/config` adds `config_unavailable: true`, `POST /auth/login` answers `503` with `code: "config_unavailable"`, and existing sessions keep working. Repair the config and restart; `morph config` runs on a config that does not load. A config that saves no password stays open, as configured.
 
 ## State, Journal, Usage, and Memories
 
@@ -221,7 +222,7 @@ memories:
   enabled: true
 ```
 
-When `memories.enabled` is `true`, runs with an audience (the owner, a direct-message contact, or a group) receive memory tools, audience-scoped memories from `<file_state_dir>/memory.db`, and audience-scoped journal search. Set `enabled: false` to disable both. See [Memories](./memories.md).
+When `memories.enabled` is `true`, runs with an audience (the owner, a direct-message contact, or a group) receive memory tools, audience-scoped memories from `<file_state_dir>/memory.db`, and audience-scoped journal search. Set `enabled: false` to remove the memory tools and the saved-memories note; journal search stays. See [Memories](./memories.md).
 
 ## Common CLI Commands and Flags
 
@@ -298,7 +299,7 @@ When `memories.enabled` is `true`, runs with an audience (the owner, a direct-me
 ### Logging, Limits, Paths, and Skills
 
 - **Logging:** `logging.level`, `logging.format`, `logging.include_thoughts`, `logging.include_tool_params`.
-- **Execution limits:** `max_steps` (default `1024`), `parse_retries` (default `16`), `max_token_budget` (default `0`, unlimited), `tool_repeat_limit` (default `256`), `timeout` (default `60m`).
+- **Execution limits:** `max_steps` (default `1024`), `parse_retries` (default `16`), `max_token_budget` (default `0`, unlimited), `tool_repeat_limit` (default `256`), `timeout` (default `60m`). Apart from these, a run that keeps making one tool call with the same arguments is stopped early: after `4` runs in a row with the same result (`19` runs whatever the result; `tool_search` after `1`) the call is no longer run and the model is told why (`ERR_IDENTICAL_TOOL_CALL_LOOP`), and after `3` such refused repeats in a row (also of a call to an unknown tool, or one a hook or Guard refuses) tool use ends and the model gives its answer, naming the call. Making a different call in between resets the count, so editing and rerunning a test is not affected; cycles of up to three distinct calls are counted, longer ones are not.
 - **Local paths:**
   - `workspace_dir` — default project directory when a Console topic or channel conversation has no attached workspace (empty = no global default; removing a topic attachment restores `workspace_dir`).
   - `file_state_dir` — durable MisterMorph state directory.

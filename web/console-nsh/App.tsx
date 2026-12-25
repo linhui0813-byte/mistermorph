@@ -17,6 +17,7 @@ import { authState, configureApiBase, endpointState, localeState } from "./lib/c
 import { chatModeState, composerModeState, fontSizeState, themeState, voiceVisualState } from "./lib/stores/index.js";
 import { currentLocale } from "./lib/i18n/index.js";
 import { installSystemNotifications } from "./lib/core/system-notifications.js";
+import { installIncomingShares } from "./lib/incomingShares";
 import { startCache } from "./lib/cache";
 import { boot, isMobile, reportFrontendReady, setDocumentLanguage, setThemeColor, startVisibilityTracking } from "./lib/platform";
 import { route, router, sessionCovered, startRouter } from "./lib/router";
@@ -110,6 +111,13 @@ async function start() {
   // The pages' last answers, read before the first page mounts so it opens with them.
   await startCache();
   installSystemNotifications(router);
+  // Files other apps shared to the phone app go to the chat page (lib/incomingShares.ts).
+  // A token alone must not navigate away from a pending login or a failed
+  // session check. Wait for the router to open the authenticated workspace.
+  installIncomingShares(router, () => {
+    const here = route();
+    return here?.meta.public || sessionCovered() ? undefined : here?.page;
+  });
   startRouter();
   mount(App);
 }
