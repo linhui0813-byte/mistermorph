@@ -154,7 +154,7 @@ func (s *sessionStore) Devices() ([]deviceRecord, error) {
 	ctx := context.Background()
 	now := agentdb.FormatTime(s.nowUTC())
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT d.id, d.name, d.platform, d.user_agent, d.last_ip, d.created_at, d.last_seen_at,
+		SELECT d.id AS id, d.name, d.platform, d.user_agent, d.last_ip, d.created_at AS created_at, d.last_seen_at AS last_seen_at,
 			COALESCE(MAX(CASE WHEN s.expires_at > ? THEN s.expires_at END), ''),
 			CASE WHEN d.trust_key <> '' AND d.trust_expires_at > ? THEN d.trust_expires_at ELSE '' END,
 			0, d.client_key <> ''
