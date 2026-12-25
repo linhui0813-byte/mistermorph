@@ -173,14 +173,16 @@ func (s *sessionStore) TrustServerID() (string, error) {
 
 // trustChallenges holds the challenges that wait for an answer.
 type trustChallenges struct {
-	mu      sync.Mutex
-	pending map[string]trustChallenge
-	now     func() time.Time
+	mu        sync.Mutex
+	pending   map[string]trustChallenge
+	nextOrder uint64
+	now       func() time.Time
 }
 
 type trustChallenge struct {
 	clientID  string
 	expiresAt time.Time
+	order     uint64
 }
 
 func newTrustChallenges() *trustChallenges {
@@ -204,15 +206,18 @@ func (c *trustChallenges) Issue(clientID string) (string, error) {
 	}
 	// Full of challenges nobody answered: the oldest go, so asking for them cannot fill memory.
 	for len(c.pending) >= trustChallengeLimit {
-		oldest, at := "", time.Time{}
+		// The clock may return the same instant for consecutive requests.
+		var oldest string
+		var order uint64
 		for key, pending := range c.pending {
-			if oldest == "" || pending.expiresAt.Before(at) {
-				oldest, at = key, pending.expiresAt
+			if oldest == "" || pending.order < order {
+				oldest, order = key, pending.order
 			}
 		}
 		delete(c.pending, oldest)
 	}
-	c.pending[challenge] = trustChallenge{clientID: clientID, expiresAt: now.Add(trustChallengeTTL)}
+	c.nextOrder++
+	c.pending[challenge] = trustChallenge{order: c.nextOrder, clientID: clientID, expiresAt: now.Add(trustChallengeTTL)}
 	return challenge, nil
 }
 

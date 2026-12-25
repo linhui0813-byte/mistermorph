@@ -362,3 +362,23 @@ func TestTrustChallengesAreBounded(t *testing.T) {
 		t.Fatal("the oldest challenge outlived the limit")
 	}
 }
+
+func TestTrustChallengeEvictionWithCoarseClock(t *testing.T) {
+	c := newTrustChallenges()
+	now := time.Now().UTC()
+	c.now = func() time.Time { return now }
+	var first, last string
+	for i := 0; i <= trustChallengeLimit; i++ {
+		id, err := c.Issue(testPhoneID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = id
+		}
+		last = id
+	}
+	if c.Take(first, testPhoneID) || !c.Take(last, testPhoneID) {
+		t.Fatal("expected FIFO eviction on equal timestamps")
+	}
+}
