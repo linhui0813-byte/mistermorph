@@ -268,6 +268,9 @@ func TestTrustedDevicePasswordSave(t *testing.T) {
 		t.Fatalf("password change status %d", w.Code)
 	}
 	trustRequest(t, h, "me", enrollment["access_token"].(string), nil, 401)
+	trustRequest(t, h, "me", other, nil, 200)
+	trustRequest(t, h, "login", "", map[string]string{"password": "fixture"}, 503)
+	trustRequest(t, h, "devices/trust", other, map[string]string{"password": "fixture", "public_key": newTrustTestKey(t).public}, 503)
 	if trustRequest(t, h, "config", "", nil, 200)["device_trust"] != false {
 		t.Fatal("old verifier can still enroll")
 	}
@@ -368,5 +371,74 @@ func TestTrustedDeviceForgetReceipt(t *testing.T) {
 				t.Fatalf("grant remains after receipt: count=%d err=%v", n, err)
 			}
 		})
+	}
+}
+
+func TestScopedGrantsAndConsoleClientsStaySeparate(t *testing.T) {
+	s, h := trustServer(t, t.TempDir(), "fixture")
+	key, grant := trustEnroll(t, h)
+	phone := grant["access_token"].(string)
+	web := trustRequest(t, h, "login", "", map[string]any{
+		"password": "fixture", "device": map[string]string{"id": testLaptopID, "platform": "web"},
+	}, 200)["access_token"].(string)
+	clientKey := newTrustTestKey(t)
+	body := map[string]string{"password": "fixture", "public_key": clientKey.public}
+	trustRequest(t, h, "devices/trust", phone, body, 400)
+	trustRequest(t, h, "devices/trust", web, body, 200)
+	legacy := trustRequest(t, h, "devices", phone, nil, 200)["items"].([]any)
+	if len(legacy) != 1 || legacy[0].(map[string]any)["current"] != true || legacy[0].(map[string]any)["last_used"] == nil {
+		t.Fatal("scoped caller lost the original grant list")
+	}
+	all := trustRequest(t, h, "devices", web, nil, 200)
+	if all["managed"] != true || len(all["items"].([]any)) != 2 {
+		t.Fatal("identified client cannot manage both devices")
+	}
+	for _, row := range all["items"].([]any) {
+		item := row.(map[string]any)
+		if item["trusted"] != true || item["current"] != (item["id"] == s.sessions.DeviceOf(web)) {
+			t.Fatal("wrong trust or current device")
+		}
+	}
+	pending := trustProof(t, h, key, grant)
+	trustRequest(t, h, "devices/revoke", web, map[string]bool{"others": true}, 200)
+	trustRequest(t, h, "me", phone, nil, 401)
+	trustRequest(t, h, "device/renew", "", pending, 401)
+	trustRequest(t, h, "me", web, nil, 200)
+	key, grant = trustEnroll(t, h)
+	phone = grant["access_token"].(string)
+	trustRequest(t, h, "devices/revoke", phone, map[string]bool{"others": true}, 200)
+	trustRequest(t, h, "me", web, nil, 401)
+	trustRequest(t, h, "device/renew", "", trustProof(t, h, key, grant), 200)
+}
+
+func TestLockedStartupDoesNotEraseScopedTrust(t *testing.T) {
+	dir := t.TempDir()
+	s, h := trustServer(t, dir, "fixture")
+	key, grant := trustEnroll(t, h)
+	ordinary := trustRequest(t, h, "login", "", map[string]string{"password": "fixture"}, 200)["access_token"].(string)
+	s.sessions.Close()
+	locked := &server{cfg: serveConfig{basePath: "/", authUnavailable: "unavailable"}, sessions: newSessionStore(dir)}
+	t.Cleanup(func() { locked.sessions.Close() })
+	h = locked.handler()
+	trustRequest(t, h, "me", ordinary, nil, 200)
+	trustRequest(t, h, "me", grant["access_token"].(string), nil, 401)
+	trustRequest(t, h, "device/challenge", "", map[string]any{"id": grant["device_id"], "nonce": deviceRandom()}, 503)
+	locked.sessions.Close()
+	_, h = trustServer(t, dir, "fixture")
+	trustRequest(t, h, "me", ordinary, nil, 200)
+	proof := trustProof(t, h, key, grant)
+	renew := trustRequest(t, h, "device/renew", "", proof, 200)
+	// A newly generated signing key could still verify the phone's proof,
+	// but its receipt would not match the installation pinned at enrollment.
+	pub, err := base64.RawURLEncoding.DecodeString(grant["server_key"].(string))
+	if err != nil || deviceKey(pub) == nil {
+		t.Fatal("invalid server key")
+	}
+	message := "MorphHui/v1/console/renewed\n" + grant["device_id"].(string) + "\n" + proof["nonce"].(string) + "\n" + proof["challenge"].(string) +
+		"\nhttp://127.0.0.1:8765/api\n" + renew["access_token"].(string) + "\n" + renew["expires_at"].(string)
+	digest := sha256.Sum256([]byte(message))
+	sig, err := base64.RawURLEncoding.DecodeString(renew["receipt"].(string))
+	if err != nil || !ecdsa.VerifyASN1(deviceKey(pub), digest[:], sig) {
+		t.Fatal("renewal receipt does not match the original pin")
 	}
 }

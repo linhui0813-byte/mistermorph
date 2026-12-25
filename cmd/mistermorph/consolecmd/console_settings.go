@@ -441,6 +441,7 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "new_password and clear_password cannot be combined")
 		return
 	}
+	newPasswordHash := ""
 	if req.NewPassword != nil {
 		if *req.NewPassword == "" {
 			writeError(w, http.StatusBadRequest, "new_password cannot be empty")
@@ -454,6 +455,7 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 		if configUpdate.Changes == nil {
 			configUpdate.Changes = map[string]json.RawMessage{}
 		}
+		newPasswordHash = string(hash)
 		configUpdate.Changes["console.password_hash"], _ = json.Marshal(string(hash))
 		configUpdate.Reset = append(configUpdate.Reset, "console.password")
 	} else if req.ClearPassword {
@@ -547,7 +549,8 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "WeCom revocation could not be confirmed")
 		return
 	}
-	if req.NewPassword != nil || req.ClearPassword || devicePasswordChanged(snapshot.Data, serialized) {
+	passwordChanged := req.NewPassword != nil || req.ClearPassword || devicePasswordChanged(snapshot.Data, serialized)
+	if passwordChanged {
 		if err := s.disableDevices(); err != nil {
 			writeError(w, 503, "device revocation unavailable")
 			return
@@ -558,6 +561,15 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 		return
 	}
 	committed = true
+	if passwordChanged {
+		// Raw edits may contain unresolved references. Without a known new
+		// verifier, keep no session and determine the mark at restart.
+		if err := s.endSessionsForPasswordChange(r, newPasswordHash, req.ClearPassword); err != nil {
+			s.logger().Warn("console_sessions_end_failed", "reason", "password_change", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "password saved; session revocation failed, restart the console")
+			return
+		}
+	}
 	_ = s.noteConfigSaved(r.Context())
 	s.syncRelayTunnelFromSavedConfig()
 	s.syncSecretKeyLedger(snapshot.Data, serialized)
@@ -1383,4 +1395,50 @@ func currentConsoleSettingsEnvManaged() consoleSettingsEnvManagedPayload {
 		out.Bluesky = map[string]agentsettings.EnvManagedField{"app_password": field}
 	}
 	return out
+}
+
+// Keep only the ordinary session that saved the new password. A client ID
+// alone does not prove that its other sessions belong to the same caller.
+func (s *server) endSessionsForPasswordChange(r *http.Request, newPasswordHash string, cleared bool) error {
+	if s == nil || s.sessions == nil {
+		return nil
+	}
+	s.devices.mu.Lock()
+	defer s.devices.mu.Unlock()
+	s.devices.fence()
+	store := s.sessions
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	token, _ := bearerToken(r)
+	if newPasswordHash == "" || s.cfg.authDisabled() {
+		token = ""
+	}
+	if store.db == nil {
+		for hash := range store.sessions {
+			if token == "" || hash != tokenHash(token) {
+				delete(store.sessions, hash)
+			}
+		}
+		return nil
+	}
+	tx, err := store.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := clearDeviceTrust(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM console_sessions WHERE ? OR token_hash <> ?`, token == "", tokenHash(token)); err != nil {
+		return err
+	}
+	if err := forgetIdleDevices(context.Background(), tx, store.nowUTC()); err != nil {
+		return err
+	}
+	if newPasswordHash != "" || cleared {
+		if err := savePasswordMark(tx, consolePasswordMark("", newPasswordHash)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

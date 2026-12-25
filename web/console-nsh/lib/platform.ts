@@ -161,7 +161,7 @@ export const secureContext = (): boolean | null => {
   void serverSeq();
   return typeof config.secureContext === "boolean" ? config.secureContext : null;
 };
-/** Whether the host offers an optional feature: `remoteServer` (the desktop app can open on a remote server), `notifications`, `pickDirectory`, `checkUpdate`, `restart`, `quit`, `saveFile`, `pickFile`, `voiceRecord`, `voicePreview`, `backgroundTaskNotifications`, `fileDrop`, `filePaste`, `pasteIntent`, `vmStats`. */
+/** Whether the host offers an optional feature: `remoteServer` (the desktop app can open on a remote server), `notifications`, `pickDirectory`, `checkUpdate`, `restart`, `quit`, `saveFile`, `pickFile`, `voiceRecord`, `voicePreview`, `backgroundTaskNotifications`, `shareTarget`, `fileDrop`, `filePaste`, `pasteIntent`, `vmStats`. */
 export const hasFeature = (name: string) => config.features.includes(name);
 
 /* ---------- the hardware keyboard (phone app) ---------- */
@@ -184,6 +184,18 @@ export const physicalKeyboard = (): PhysicalKeyboard => (MOBILE ? mobileHost.phy
  * desktop app, iOS, an APK without the native part).
  */
 export const diagnoseConnection = (url: string): Promise<unknown> => (MOBILE ? mobileHost.diagnoseConnection(url) : Promise.resolve(null));
+
+/* ---------- a trusted device's key (phone app; lib/deviceTrust.ts) ---------- */
+
+// Only a stock Android app may use the screen-lock protocol. A Hui package
+// is protected even if the secure bridge failed or the screen lock was removed.
+const screenLockHost = () => isMobile() && platform.os === "android" && !protectMobileSession();
+export const screenLockServer = () => screenLockHost() ? serverAddress() : "";
+export const trustSupported = (): Promise<boolean> => (screenLockHost() ? mobileHost.trustSupported() : Promise.resolve(false));
+export const trustEnroll = (server: string): Promise<string | null> => (screenLockHost() ? mobileHost.trustEnroll(server) : Promise.resolve(null));
+export const trustSign = (server: string, message: string, words: { title: string; subtitle: string }) =>
+  screenLockHost() ? mobileHost.trustSign(server, message, words) : Promise.resolve({ error: "unavailable" as mobileHost.TrustRefusal });
+export const trustForget = (server: string): Promise<void> => (screenLockHost() ? mobileHost.trustForget(server) : Promise.resolve());
 
 /* ---------- the server (phone app) ---------- */
 
@@ -351,6 +363,37 @@ function store(area: "local" | "session", values: () => Record<string, string>) 
 export const localStore = store("local", () => config.kv);
 /** What `sessionStorage` was to the Vue console. */
 export const sessionStore = store("session", () => config.session);
+
+/* ---------- this client, as a device ---------- */
+
+const DEVICE_ID_KEY = "morph-console-device-id";
+
+/** What this client is, of the kinds the console tells apart in its list of devices. */
+export type DevicePlatform = "web" | "desktop" | "android" | "ios";
+
+/**
+ * What this client says of itself when it logs in, so the console lists it as one device however
+ * often it logs in (Settings, Devices). `id` is made once and kept with the saved values: it names
+ * this install and proves nothing, a login still needs the password.
+ */
+export function deviceIdentity(): { id: string; name: string; platform: DevicePlatform } {
+  let id = localStore.getItem(DEVICE_ID_KEY) || "";
+  if (!/^[0-9a-f]{32}$/.test(id)) {
+    const bytes = new Uint8Array(16);
+    const random = (globalThis as { crypto?: { getRandomValues?: (into: Uint8Array) => void } }).crypto;
+    if (typeof random?.getRandomValues === "function") random.getRandomValues(bytes);
+    else for (let at = 0; at < bytes.length; at++) bytes[at] = Math.floor(Math.random() * 256);
+    id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    localStore.setItem(DEVICE_ID_KEY, id);
+  }
+  return { id, name: "", platform: shellInfo()?.kind ?? "web" };
+}
+
+/** Hui's pinned pairing has its own server-issued id. Keep the legacy login
+ * payload on those phones, including passwordless and ordinary sign-ins. */
+export function loginDevice() {
+  return protectMobileSession() ? {} : { device: deviceIdentity() };
+}
 
 /* ---------- the address bar and the window ---------- */
 
@@ -669,6 +712,17 @@ export interface PickedFile {
   preview: string;
   /** The name to upload it under when it is not its own (a pasted image named after its bytes). */
   uploadName?: string;
+  /**
+   * A file another app shared that the host could not keep, told by name: why (`too_large`,
+   * `unreadable`, `too_many`, `no_space`). It has no bytes: it is never uploaded.
+   */
+  refused?: string;
+  /**
+   * A file another app shared (`pendingShares`). The host keeps it over a restart of the app, and
+   * until it is released: only a file that was sent, removed or discarded is given back, never one
+   * that was merely uploaded, so a share that was not sent yet can be attached again.
+   */
+  shared?: boolean;
 }
 
 export interface UploadTarget {
@@ -831,6 +885,46 @@ export async function uploadFile(
 
 export function releaseFile(file: PickedFile) {
   void hostChannel.call("morph.file.release", { id: file.id }).catch(() => {});
+}
+
+/* ---------- files other apps shared (phone app) ---------- */
+
+/**
+ * What another app shared to this one through the system's share sheet (`hasFeature("shareTarget")`:
+ * the Android app's native part). The files are held by the host as picked files are: upload them
+ * with `uploadFile`, give each back with `releaseFile` once it is sent, removed or discarded (not
+ * when it is uploaded: `PickedFile.shared`). One without files was text or a link alone.
+ */
+export interface IncomingShare {
+  id: string;
+  files: PickedFile[];
+}
+
+/**
+ * The shares that wait, oldest first. Asking takes nothing: a share waits, also over a restart of
+ * the app, until its files are released (or `releaseShare`), or it is too old.
+ */
+export async function pendingShares(): Promise<IncomingShare[]> {
+  if (!hosted || !hasFeature("shareTarget")) return [];
+  const shares = await hostChannel.call("morph.share.pending", {}, { timeout: 0 });
+  if (!Array.isArray(shares)) return [];
+  // Whatever the host says of them, a share's files are shared ones (PickedFile.shared).
+  return (shares as IncomingShare[]).map((share) => ({
+    ...share,
+    files: (Array.isArray(share?.files) ? share.files : []).map((file) => ({ ...file, shared: true })),
+  }));
+}
+
+/** Lets a whole share go: what is left of its files is deleted. */
+export function releaseShare(id: string) {
+  if (!hosted || !hasFeature("shareTarget")) return;
+  void hostChannel.call("morph.share.release", { id }).catch(() => {});
+}
+
+/** Hears that another app shared files while the app runs. */
+export function onShareArrived(listener: () => void) {
+  if (!hosted || !hasFeature("shareTarget")) return () => {};
+  return hostChannel.on("morph.share.arrived", () => listener());
 }
 
 /** What to save: a URL the host downloads (with headers), or text or base64 bytes the app has. */

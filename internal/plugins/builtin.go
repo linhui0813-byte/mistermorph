@@ -37,7 +37,12 @@ const BuiltinSource = "builtin"
 // ($MISTERMORPH_BIN) would run that package's tests again.
 var builtinsInTests bool
 
-const previousAchievements = "ce6695282b565df993e9c0f45494ee52e4fc606388867bcaec5702cf3e84e993"
+// Only stamps from shipped copies count, including the one written after an upgrade.
+const (
+	previousAchievements     = "ce6695282b565df993e9c0f45494ee52e4fc606388867bcaec5702cf3e84e993"
+	achievementsBeforeSchema = "7b79ab48376acf08b6871d9dfbdb7e9afcc2de9caa90338a2d1596663bd7f33a"
+	currentAchievements      = "60ec819c7d53200212c9797c44ca3594d66eee0cccb2f6ed1c116bf6feb5d100"
+)
 
 // builtinNames are the built-in plugins, by name.
 func (s *Store) builtinNames() []string {
@@ -54,7 +59,12 @@ func (s *Store) builtinNames() []string {
 				continue
 			}
 			stamp, err := os.ReadFile(filepath.Join(s.builtinDir(), "achievements.sum"))
-			if err != nil || (string(stamp) != previousAchievements && string(stamp) != "7b79ab48376acf08b6871d9dfbdb7e9afcc2de9caa90338a2d1596663bd7f33a") {
+			if err != nil {
+				continue
+			}
+			switch string(stamp) {
+			case previousAchievements, achievementsBeforeSchema, currentAchievements:
+			default:
 				continue
 			}
 		}

@@ -268,7 +268,6 @@ func TestCanvasWorkspaceContext(t *testing.T) {
 	}
 
 	for _, plugin := range []string{"board", "legacy"} {
-		// The capability at the manifest's root, or as older manifests wrote it, under canvas.
 		code, body, _ := call(http.MethodGet, contextPath+"?name="+plugin+"&topic_id=bound", "")
 		got, _ := body["context"].(map[string]any)
 		if code != http.StatusOK || body["ok"] != true || !same(got["workspace"], wantBound) {
@@ -315,8 +314,10 @@ func TestCanvasWorkspaceContext(t *testing.T) {
 		kept, _ := left["state"].(map[string]any)
 		return code, body, kept
 	}
-	if code, body, kept := input("board", "bound"); code != http.StatusOK || !same(kept["workspace"], wantBound) || kept["action"] != "show" || kept["session"] != "console:bound" {
-		t.Fatalf("command input = %d %v", code, body)
+	for _, plugin := range []string{"board", "legacy"} {
+		if code, body, kept := input(plugin, "bound"); code != http.StatusOK || !same(kept["workspace"], wantBound) || kept["action"] != "show" || kept["session"] != "console:bound" {
+			t.Fatalf("%s command input = %d %v", plugin, code, body)
+		}
 	}
 	if code, body, kept := input("board", "free"); code != http.StatusOK || len(kept) != 5 || kept["session"] != "console:free" || kept["workspace"] != nil {
 		t.Fatalf("command input without a workspace = %d %v", code, body)
@@ -337,9 +338,11 @@ func TestCanvasWorkspaceContext(t *testing.T) {
 	}
 
 	// The person is shown the capability before installing.
-	preview, err := NewStore(t.TempDir()).Preview(context.Background(), InstallOptions{Source: manifestDir(t, store, "legacy"), FromPerson: true})
-	if err != nil || len(preview.Capabilities) != 1 || preview.Capabilities[0] != CapabilityWorkspace {
-		t.Fatalf("preview = %+v, %v", preview.Capabilities, err)
+	for _, plugin := range []string{"board", "legacy"} {
+		preview, err := NewStore(t.TempDir()).Preview(context.Background(), InstallOptions{Source: manifestDir(t, store, plugin), FromPerson: true})
+		if err != nil || len(preview.Capabilities) != 1 || preview.Capabilities[0] != CapabilityWorkspace {
+			t.Fatalf("%s preview = %+v, %v", plugin, preview.Capabilities, err)
+		}
 	}
 }
 

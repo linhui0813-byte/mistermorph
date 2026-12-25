@@ -46,7 +46,8 @@ test("trusted restart asks native once and validates the new session before open
  expect(app.host.calls().filter(c=>c.name==="morph.device.resume").length).toBe(1);
  expect(calls.findIndex(c=>c.path==="/auth/me")<calls.findIndex(c=>c.path==="/endpoints")).toBe(true);
  await app.press("id:settings-logout");await app.waitFor("id:login-password");
- expect(app.host.calls().some(c=>c.name==="morph.device.forget")).toBe(true);
+ expect(app.host.calls().filter(c => c.name === "morph.device.forget").map(c => c.data)).toEqual([{ api: root + "/api", remote: true }]);
+ expect(calls.filter(c => c.path === "/auth/logout")).toHaveLength(0);
 });
 
 test("an unreachable tunnel with saved trust never loads a workspace or requests a new password login automatically", async()=>{
@@ -427,4 +428,40 @@ test("a Hui shell without its trust bridge cannot quietly sign in as an ordinary
   await app.waitFor("id:device-server-mismatch");
   expect(app.enabled("id:login-submit")).toBe(false);
   expect(calls.some(c=>c.path==="/auth/login" || c.path==="/auth/me")).toBe(false);
+});
+
+test("Hui ignores a stock Android trust record and bridge, including when its own bridge is unavailable", async () => {
+  for (const supported of [true, false]) {
+    const { app, calls } = await openConsole({
+      platform: "android", location: "/login", password: true, api: capable,
+      kv: { ...mobile, "morph-console-device-trust": JSON.stringify({ [root]: "stock-console" }) },
+      host: {
+        ...(supported ? native : {}),
+        "morph.shell.info": { build: "3207", huiUpdates: false },
+        "morph.trust.support": { available: true },
+      },
+    });
+    await app.waitFor(supported ? "id:trust-device" : "id:device-server-mismatch");
+    expect(app.count("id:login-trust")).toBe(0);
+    expect(app.enabled("id:login-submit")).toBe(supported);
+    expect(app.host.calls().some((call) => call.name.startsWith("morph.trust."))).toBe(false);
+    expect(calls.some((call) => call.path.startsWith("/auth/trust/") || call.path === "/auth/login")).toBe(false);
+  }
+});
+
+test("the General pairing list never labels or revokes ordinary clients or screen-lock devices as Hui", async () => {
+  const items = [
+    { id: "ordinary", current: true, trusted: false, trust_expires_at: "" },
+    { id: "screen", current: false, trusted: true, trust_expires_at: expires },
+    { id: "paired", current: false, trusted: true, trust_expires_at: "", created_at: "today", last_used: "now" },
+  ];
+  const { app } = await openConsole({
+    kv, password: true, location: settings,
+    api: { ...capable, "GET /auth/devices": { body: { managed: true, items } } },
+  });
+  await app.waitFor("id:trusted-devices");
+  await app.press("id:trusted-devices");
+  await app.waitFor("id:revoke-paired");
+  expect(app.count("id:revoke-ordinary")).toBe(0);
+  expect(app.count("id:revoke-screen")).toBe(0);
 });

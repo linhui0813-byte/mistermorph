@@ -1,6 +1,7 @@
 package consolecmd
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -34,6 +35,7 @@ var b64device = base64.RawURLEncoding.Strict()
 type deviceAuthority struct {
 	mu      sync.Mutex
 	once    sync.Once
+	fenced  bool // the restart-scoped password verifier is stale
 	key     *ecdsa.PrivateKey
 	pending map[string]deviceFlight
 }
@@ -42,6 +44,13 @@ func (a *deviceAuthority) available() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.key != nil
+}
+
+// Called with the authority locked. Both protocols use the same restart-scoped verifier.
+func (a *deviceAuthority) fence() {
+	a.fenced = true
+	a.key = nil
+	a.pending = nil
 }
 
 func devicePasswordChanged(before, after []byte) bool {
@@ -62,7 +71,12 @@ func (s *server) initDevices() {
 	a.once.Do(func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if s.sessions == nil || s.sessions.db == nil {
+		if s.trustChallenges == nil {
+			s.trustChallenges = newTrustChallenges()
+		}
+		// An unreadable configuration is not a password removal. Keep the
+		// identity and grants at rest, but never activate them while locked.
+		if a.fenced || s.cfg.authLocked() || s.sessions == nil || s.sessions.db == nil {
 			return
 		}
 		db := s.sessions.db
@@ -76,10 +90,13 @@ func (s *server) initDevices() {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return
 		}
-		if s.cfg.authDisabled() || s.password == nil {
-			if _, err = tx.Exec(`DELETE FROM console_devices`); err == nil {
+		if s.cfg.authDisabled() {
+			if err = clearDeviceTrust(tx); err == nil {
 				_ = tx.Commit()
 			}
+			return
+		}
+		if s.password == nil {
 			return
 		}
 		verifier := sha256.Sum256([]byte(deviceDomain + "epoch\x00" + s.password.hash + "\x00" + s.password.plain))
@@ -118,12 +135,26 @@ func (s *server) disableDevices() error {
 	a := &s.devices
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.key = nil
-	a.pending = nil
+	a.fence()
 	if s.sessions == nil || s.sessions.db == nil {
 		return nil
 	}
-	_, err := s.sessions.db.Exec(`DELETE FROM console_devices`)
+	tx, err := s.sessions.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := clearDeviceTrust(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func clearDeviceTrust(tx *sql.Tx) error {
+	if _, err := tx.Exec(`DELETE FROM console_devices`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE console_clients SET trust_key = '', trusted_at = '', trust_expires_at = '' WHERE trust_key <> ''`)
 	return err
 }
 
@@ -441,11 +472,7 @@ func (s *server) deviceList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 
-func (s *server) deviceRevoke(w http.ResponseWriter, r *http.Request) {
-	var d deviceRequest
-	if !readDevice(w, r, &d) {
-		return
-	}
+func (s *server) deviceRevoke(w http.ResponseWriter, id string) {
 	a := &s.devices
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -453,7 +480,7 @@ func (s *server) deviceRevoke(w http.ResponseWriter, r *http.Request) {
 		deviceUnavailable(w)
 		return
 	}
-	if _, err := s.sessions.db.ExecContext(r.Context(), `DELETE FROM console_devices WHERE id=?`, d.ID); err != nil {
+	if _, err := s.sessions.RevokeDevice(id); err != nil {
 		deviceUnavailable(w)
 		return
 	}
@@ -468,6 +495,8 @@ func (s *server) logoutDevice(token string) bool {
 	a := &s.devices
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
 	tx, err := s.sessions.db.Begin()
 	if err != nil {
 		return false
@@ -476,8 +505,14 @@ func (s *server) logoutDevice(token string) bool {
 	if _, err = tx.Exec(`DELETE FROM console_devices WHERE id=(SELECT device_id FROM console_sessions WHERE token_hash=?)`, tokenHash(token)); err != nil {
 		return false
 	}
-	_, err = tx.Exec(`DELETE FROM console_sessions WHERE token_hash=?`, tokenHash(token))
-	return err == nil && tx.Commit() == nil
+	// Ordinary logout ends client trust but not the client's other sessions.
+	if _, err = tx.Exec(`UPDATE console_clients SET trust_key='',trusted_at='',trust_expires_at='' WHERE id=(SELECT client_id FROM console_sessions WHERE token_hash=?)`, tokenHash(token)); err != nil {
+		return false
+	}
+	if _, err = tx.Exec(`DELETE FROM console_sessions WHERE token_hash=?`, tokenHash(token)); err != nil {
+		return false
+	}
+	return forgetIdleDevices(context.Background(), tx, s.sessions.nowUTC()) == nil && tx.Commit() == nil
 }
 
 // Bind derived permissions to the issuing session, without retaining its bearer.

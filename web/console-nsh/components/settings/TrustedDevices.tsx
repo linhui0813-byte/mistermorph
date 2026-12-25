@@ -3,7 +3,15 @@ import { apiFetch, authState, fetchConsoleAuthConfig } from "../../lib/core/cont
 import { logOut } from "../../lib/logout";
 import { Button } from "../ui";
 
-interface Device { id: string; created_at: string; last_used: string; current: boolean }
+interface Device { id: string; created_at: string; last_used: string; current: boolean; trusted?: boolean; trust_expires_at?: string }
+
+// Older servers and Hui sessions list just scoped grants. Identified clients
+// get all devices: screen-lock trust has a deadline, a Hui pairing has none.
+// Never offer to revoke an ordinary login as if it were a paired Hui phone.
+function pairedPhones(result: { managed?: boolean; items: Device[] }) {
+  return result.items.filter((item) => result.managed === undefined || (item.trusted === true && item.trust_expires_at === ""));
+}
+
 export function TrustedDevices() {
   const supported = signal(false);
   const devices = signal<Device[]>([]);
@@ -23,8 +31,9 @@ export function TrustedDevices() {
       }
       const result = await apiFetch("/auth/devices");
       if (sent !== authState.token) return;
-      devices.set(result.items);
-      message.set(result.items.length ? "" : "No trusted devices.");
+      const phones = pairedPhones(result);
+      devices.set(phones);
+      message.set(phones.length ? "" : "No trusted devices.");
     } catch { message.set("Could not confirm device status. Retry when connected."); }
     finally { busy.set(false); }
   }

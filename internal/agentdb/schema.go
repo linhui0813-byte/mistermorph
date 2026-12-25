@@ -38,7 +38,10 @@ func migrations() []sqlitedb.Migration {
 		{Name: "reconcile fork WeCom targets and direct coder jobs", Apply: reconcileJobSchema},
 		// Step 16 on stock has role tools but not the fork's WeCom schema.
 		{Name: "reconcile role tools with fork job targets", Apply: reconcileRoleTools},
-		{Name: "bind Console sessions to revocable device keys", SQL: deviceKeysSQL},
+		// Stock 17 already has an unrelated console_devices. Apply exactly the
+		// original step 18 for each lineage, then converge in step 19.
+		{Name: "bind Console sessions to revocable device keys", Apply: consoleStep18},
+		{Name: "track Console clients separately from signed device grants", Apply: reconcileConsoleClients},
 	}
 }
 
@@ -554,3 +557,70 @@ CREATE TRIGGER console_device_revoked AFTER DELETE ON console_devices BEGIN
     DELETE FROM console_sessions WHERE device_id=OLD.id;
 END;
 `
+
+// Stock 17/18 uses device_id for every client. Here device_id is *only* a
+// signed grant: it is never extended by a bearer or pruned for being idle.
+// Test the schema rather than the number, even when upgrading an empty DB.
+func stockConsoleDevices(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var stock bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('console_devices') WHERE name = 'client_key')`).Scan(&stock)
+	return stock, err
+}
+
+func consoleStep18(ctx context.Context, tx *sql.Tx) error {
+	stock, err := stockConsoleDevices(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if stock {
+		_, err = tx.ExecContext(ctx, `
+ALTER TABLE console_devices ADD COLUMN trust_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE console_devices ADD COLUMN trusted_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE console_devices ADD COLUMN trust_expires_at TEXT NOT NULL DEFAULT '';`)
+	} else {
+		_, err = tx.ExecContext(ctx, deviceKeysSQL)
+	}
+	return err
+}
+
+func reconcileConsoleClients(ctx context.Context, tx *sql.Tx) error {
+	stock, err := stockConsoleDevices(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if stock {
+		if err := ensureWeComTargets(ctx, tx); err != nil {
+			return err
+		}
+		// Keep stock sessions, client keys, trust deadlines and indexes in place.
+		_, err = tx.ExecContext(ctx, `
+ALTER TABLE console_devices RENAME TO console_clients;
+ALTER TABLE console_sessions RENAME COLUMN device_id TO client_id;
+`+deviceKeysSQL)
+		return err
+	}
+	// Leave the signing identity, grant rows, session bindings and revocation
+	// trigger untouched. Only ordinary pre-upgrade sessions need client IDs.
+	_, err = tx.ExecContext(ctx, `
+CREATE TABLE console_clients (
+	id               TEXT PRIMARY KEY,
+	client_key       TEXT NOT NULL DEFAULT '',
+	name             TEXT NOT NULL DEFAULT '',
+	platform         TEXT NOT NULL DEFAULT '',
+	user_agent       TEXT NOT NULL DEFAULT '',
+	last_ip          TEXT NOT NULL DEFAULT '',
+	created_at       TEXT NOT NULL,
+	last_seen_at     TEXT NOT NULL,
+	trust_key        TEXT NOT NULL DEFAULT '',
+	trusted_at       TEXT NOT NULL DEFAULT '',
+	trust_expires_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX console_devices_by_client_key ON console_clients (client_key) WHERE client_key <> '';
+ALTER TABLE console_sessions ADD COLUMN client_id TEXT NOT NULL DEFAULT '';
+UPDATE console_sessions SET client_id = lower(hex(randomblob(12))) WHERE device_id IS NULL;
+INSERT INTO console_clients (id, created_at, last_seen_at)
+	SELECT client_id, created_at, created_at FROM console_sessions WHERE device_id IS NULL;
+CREATE INDEX console_sessions_by_device ON console_sessions (client_id);
+`)
+	return err
+}

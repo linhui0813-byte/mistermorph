@@ -46,15 +46,18 @@ import (
 )
 
 type serveConfig struct {
-	listen           string
-	basePath         string
-	staticDir        string
-	staticFS         fs.FS
-	inspectPrompt    bool
-	inspectRequest   bool
-	sessionTTL       time.Duration
-	password         string
-	passwordHash     string
+	listen         string
+	basePath       string
+	staticDir      string
+	staticFS       fs.FS
+	inspectPrompt  bool
+	inspectRequest bool
+	sessionTTL     time.Duration
+	password       string
+	passwordHash   string
+	// authUnavailable says why the saved password cannot be read (see resolveConsoleAuthPolicy): the
+	// console is locked, not open.
+	authUnavailable  string
 	version          string
 	endpoints        []runtimeEndpointConfig
 	endpointWarnings []string
@@ -126,6 +129,7 @@ type server struct {
 	password                    *passwordVerifier
 	sessions                    *sessionStore
 	streamTickets               *sessionStore
+	trustChallenges             *trustChallenges
 	artifactPreviews            *artifactPreviewStore
 	limiter                     *loginLimiter
 	xaiLogins                   *xaiLoginStore
@@ -200,6 +204,9 @@ func newServeCmd(version ...string) *cobra.Command {
 			}
 			// Without a password the console needs no login; that is only worth a warning when others
 			// can reach it.
+			if cfg.authLocked() {
+				_, _ = fmt.Fprintf(os.Stderr, "warn: console login is locked: %s. Existing ordinary sessions keep working; repair the config (morph config) and restart.\n", cfg.authUnavailable)
+			}
 			if cfg.authDisabled() && !listenIsLoopback(cfg.listen) {
 				_, _ = fmt.Fprintf(os.Stderr, "warn: console listens on %s without a password; anyone who can reach it can use it. Set console.password.\n", cfg.listen)
 			}
@@ -259,6 +266,11 @@ func loadServeConfig(cmd *cobra.Command, version ...string) (serveConfig, error)
 	if err != nil {
 		return serveConfig{}, err
 	}
+	authCtx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		authCtx = cmd.Context()
+	}
+	auth := resolveConsoleAuthPolicy(authCtx, configPath, viper.GetString("console.password"), viper.GetString("console.password_hash"), nil)
 	var rawEndpoints []runtimeEndpointConfigRaw
 	if err := viper.UnmarshalKey("console.endpoints", &rawEndpoints); err != nil {
 		return serveConfig{}, fmt.Errorf("invalid console.endpoints: %w", err)
@@ -272,8 +284,9 @@ func loadServeConfig(cmd *cobra.Command, version ...string) (serveConfig, error)
 		inspectPrompt:    inspectPrompt,
 		inspectRequest:   inspectRequest,
 		sessionTTL:       sessionTTL,
-		password:         viper.GetString("console.password"),
-		passwordHash:     viper.GetString("console.password_hash"),
+		password:         auth.password,
+		passwordHash:     auth.passwordHash,
+		authUnavailable:  auth.unavailable,
 		version:          strings.TrimSpace(buildVersion),
 		endpoints:        endpoints,
 		endpointWarnings: endpointWarnings,
@@ -284,8 +297,15 @@ func loadServeConfig(cmd *cobra.Command, version ...string) (serveConfig, error)
 }
 
 // authDisabled reports whether the console runs without login: no password is set, or it is blank.
+// A console whose saved password cannot be read is not one of these.
 func (c serveConfig) authDisabled() bool {
-	return !consolePasswordConfigured(c.password, c.passwordHash)
+	return !c.authLocked() && !consolePasswordConfigured(c.password, c.passwordHash)
+}
+
+// authLocked reports whether the saved password cannot be read: no password logs in until the
+// config is repaired and the console restarted.
+func (c serveConfig) authLocked() bool {
+	return strings.TrimSpace(c.authUnavailable) != ""
 }
 
 func (c serveConfig) staticAssetsEnabled() bool {
@@ -381,7 +401,7 @@ func newServer(cfg serveConfig) (*server, error) {
 func newServerWithContext(ctx context.Context, cfg serveConfig) (*server, error) {
 	pwdSpan := startupprofile.StartContext(ctx, "console.password_verifier")
 	password, passwordErr := newPasswordVerifier(cfg.password, cfg.passwordHash)
-	if cfg.authDisabled() {
+	if cfg.authDisabled() || cfg.authLocked() {
 		password = nil
 		passwordErr = nil
 	}
@@ -436,6 +456,19 @@ func newServerWithContext(ctx context.Context, cfg serveConfig) (*server, error)
 
 	sessSpan := startupprofile.StartContext(ctx, "console.session_store")
 	sessions := newSessionStore(cfg.stateDir)
+	// Sessions made under another password than the console starts with end here, however the
+	// password was changed. A console that cannot read its password keeps what it has.
+	if !cfg.authLocked() {
+		if ended, err := sessions.SyncPasswordMark(consolePasswordMark(cfg.password, cfg.passwordHash)); err != nil {
+			sessSpan.End()
+			_ = sessions.Close()
+			managed.Close()
+			localRuntime.Close()
+			return nil, fmt.Errorf("check console password change: %w", err)
+		} else if ended > 0 {
+			slog.Default().Info("console_sessions_ended_by_password_change", "devices", ended)
+		}
+	}
 	sessSpan.End()
 
 	srv := &server{
@@ -444,6 +477,7 @@ func newServerWithContext(ctx context.Context, cfg serveConfig) (*server, error)
 		password:         password,
 		sessions:         sessions,
 		streamTickets:    newSessionStore(""),
+		trustChallenges:  newTrustChallenges(),
 		artifactPreviews: newArtifactPreviewStore(),
 		limiter:          newLoginLimiter(),
 		xaiLogins:        newXAILoginStore(),
@@ -616,13 +650,16 @@ func (s *server) handler() http.Handler {
 	s.initDevices()
 	mux.HandleFunc(apiPrefix+"/auth/device/challenge", s.deviceChallenge)
 	mux.HandleFunc(apiPrefix+"/auth/device/renew", s.deviceRenew)
-	mux.HandleFunc(apiPrefix+"/auth/devices", s.withAuth(s.deviceList))
-	mux.HandleFunc(apiPrefix+"/auth/devices/revoke", s.withAuth(s.deviceRevoke))
 	mux.HandleFunc(apiPrefix+"/auth/config", s.handleAuthConfig)
 	mux.HandleFunc(apiPrefix+"/auth/login", s.handleLogin)
 	mux.HandleFunc(apiPrefix+"/auth/logout", s.withAuth(s.handleLogout))
 	mux.HandleFunc(apiPrefix+"/auth/me", s.withAuth(s.handleAuthMe))
 	mux.HandleFunc(apiPrefix+"/auth/renew", s.handleAuthRenew)
+	mux.HandleFunc(apiPrefix+"/auth/devices", s.withAuth(s.handleAuthDevices))
+	mux.HandleFunc(apiPrefix+"/auth/devices/revoke", s.withAuth(s.handleAuthDevicesRevoke))
+	mux.HandleFunc(apiPrefix+"/auth/devices/trust", s.withAuth(s.handleAuthDevicesTrust))
+	mux.HandleFunc(apiPrefix+"/auth/trust/challenge", s.handleAuthTrustChallenge)
+	mux.HandleFunc(apiPrefix+"/auth/trust/login", s.handleAuthTrustLogin)
 	s.registerConsoleOwnedSettingsRoutes(mux, apiPrefix, s.withAuth)
 	mux.HandleFunc(apiPrefix+"/settings/wecom", s.withAuth(s.handleWeCom))
 	mux.HandleFunc(apiPrefix+"/secrets/info", s.withAuth(s.handleSecretsInfo))
@@ -879,7 +916,8 @@ func (s *server) reloadRuntimeConfig() error {
 	// Also fence file edits and resolved secret changes *before* preparing
 	// other runtimes. Any of those preparations can fail.
 	s.revokeWeComForReload(context.Background(), reader)
-	if s.devices.available() && (strings.TrimSpace(reader.GetString("console.password")) != strings.TrimSpace(s.cfg.password) || strings.TrimSpace(reader.GetString("console.password_hash")) != strings.TrimSpace(s.cfg.passwordHash)) {
+	// Client trust can be active even if the scoped signing key is unavailable.
+	if !s.cfg.authLocked() && (strings.TrimSpace(reader.GetString("console.password")) != strings.TrimSpace(s.cfg.password) || strings.TrimSpace(reader.GetString("console.password_hash")) != strings.TrimSpace(s.cfg.passwordHash)) {
 		if err := s.disableDevices(); err != nil {
 			return err
 		}
@@ -963,23 +1001,33 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// loginRequest is the body of POST /auth/login. Device is what the client says of itself, for the
+// list of devices; none of it is trusted for anything else.
+type loginRequest struct {
+	Password string          `json:"password"`
+	Device   loginDeviceSaid `json:"device"`
+	// Explicit scoped enrollment never falls back to an ordinary client session.
+	DeviceKey   string `json:"device_key"`
+	DeviceScope string `json:"device_scope"`
+}
+
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	var req loginRequest
 	if s != nil && s.cfg.authDisabled() {
-		token, expiresAt, err := s.sessions.Create(s.cfg.sessionTTL)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to create session")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":           true,
-			"access_token": token,
-			"token_type":   "Bearer",
-			"expires_at":   expiresAt.Format(time.RFC3339),
+		// No password to read: a body that names the device is taken, any other is let be.
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		s.loginClient(w, loginDevice(r, req.Device))
+		return
+	}
+	if s != nil && s.cfg.authLocked() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "the saved console password cannot be read; repair the config and restart the console",
+			"code":  authConfigUnavailableCode,
 		})
 		return
 	}
@@ -993,11 +1041,6 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Password    string `json:"password"`
-		DeviceKey   string `json:"device_key"`
-		DeviceScope string `json:"device_scope"`
-	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
@@ -1024,7 +1067,19 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.enrollDevice(w, r, req.DeviceKey, req.DeviceScope)
 		return
 	}
-	token, expiresAt, err := s.sessions.Create(s.cfg.sessionTTL)
+	s.loginClient(w, loginDevice(r, req.Device))
+}
+
+// Never record a new session under the new password mark using the old verifier.
+func (s *server) loginClient(w http.ResponseWriter, dev sessionDevice) {
+	s.devices.mu.Lock()
+	if s.devices.fenced {
+		s.devices.mu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "password changed; restart the console")
+		return
+	}
+	token, expiresAt, err := s.sessions.CreateFor(s.cfg.sessionTTL, dev)
+	s.devices.mu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -1042,10 +1097,14 @@ func (s *server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"password_required": !s.cfg.authDisabled(),
 		"device_trust":      s.devices.available(),
-	})
+	}
+	if s.cfg.authLocked() {
+		out["config_unavailable"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {

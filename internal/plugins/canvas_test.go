@@ -20,10 +20,15 @@ func TestCanvasClaim(t *testing.T) {
 		claim    string // the manifest's "canvas"
 		entry    string // want
 		title    string
-		problem  string
+		// root is put at the manifest's root, before the claim.
+		root    string
+		problem string
 	}{
-		{name: "claimed", manifest: NativeManifest, claim: `{"entry":"./canvas/index.html","title":"Wall"}`, entry: "canvas/index.html", title: "Wall"},
-		{name: "with voice capability", manifest: NativeManifest, claim: `{"entry":"canvas/index.html","title":"Call","capabilities":["voice"]}`, entry: "canvas/index.html", title: "Call"},
+		{name: "claimed", manifest: NativeManifest, root: `"title":"Wall",`, claim: `{"entry":"./canvas/index.html"}`, entry: "canvas/index.html", title: "Wall"},
+		{name: "with voice capability", manifest: NativeManifest, root: `"title":"Call",`, claim: `{"entry":"canvas/index.html","capabilities":["voice"]}`, entry: "canvas/index.html", title: "Call"},
+		// The plugin's title names the page. A root capability list supersedes even a malformed legacy one.
+		{name: "a title of its own", manifest: NativeManifest, root: `"capabilities":[],`, claim: `{"entry":"canvas/index.html","title":"Call","capabilities":["camera"]}`, entry: "canvas/index.html", title: "demo"},
+		{name: "a title of two lines", manifest: NativeManifest, root: `"title":"Wall\nof fame",`, claim: `{"entry":"canvas/index.html"}`, entry: "canvas/index.html", title: "demo"},
 		{name: "no title", manifest: NativeManifest, claim: `{"entry":"canvas/index.html"}`, entry: "canvas/index.html", title: "demo"},
 		{name: "no claim", manifest: NativeManifest, claim: `null`},
 		{name: "not this runtime's manifest", manifest: claudeManifest, claim: `{"entry":"canvas/index.html"}`},
@@ -55,7 +60,7 @@ func TestCanvasClaim(t *testing.T) {
 			dir := t.TempDir()
 			root := filepath.Join(dir, "demo")
 			writeFile(t, filepath.Join(dir, "secret.html"), "<p>secret</p>")
-			writeFile(t, filepath.Join(root, filepath.FromSlash(tc.manifest)), `{"name":"demo","canvas":`+tc.claim+`}`)
+			writeFile(t, filepath.Join(root, filepath.FromSlash(tc.manifest)), `{"name":"demo",`+tc.root+`"canvas":`+tc.claim+`}`)
 			writeFile(t, filepath.Join(root, "canvas", "index.html"), "<p>page</p>")
 			if err := os.Symlink(filepath.Join(dir, "secret.html"), filepath.Join(root, "canvas", "link.html")); err != nil {
 				t.Skip("no symlinks here")
@@ -152,7 +157,7 @@ func TestCanvasStartExpanded(t *testing.T) {
 
 func TestCanvasRoutes(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "demo")
-	writeFile(t, filepath.Join(source, filepath.FromSlash(NativeManifest)), `{"name":"demo","canvas":{"entry":"canvas/index.html","title":"Wall"}}`)
+	writeFile(t, filepath.Join(source, filepath.FromSlash(NativeManifest)), `{"name":"demo","title":"Wall","canvas":{"entry":"canvas/index.html"}}`)
 	writeFile(t, filepath.Join(source, "canvas", "index.html"), "<p>page</p>")
 	writeFile(t, filepath.Join(source, "canvas", "state.json"), `{"n":0}`)
 	plain := filepath.Join(t.TempDir(), "plain")
@@ -436,7 +441,7 @@ printf '{"n":1,"input":%s}' "$input" > "$MORPH_PLUGIN_DATA/state.json"
 
 func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "rich")
-	writeFile(t, filepath.Join(source, filepath.FromSlash(NativeManifest)), `{"name":"rich","capabilities":["voice"],"canvas":{"entry":"canvas/index.html","title":"Call"}}`)
+	writeFile(t, filepath.Join(source, filepath.FromSlash(NativeManifest)), `{"name":"rich","title":"Call","capabilities":["voice"],"canvas":{"entry":"canvas/index.html"}}`)
 	// A 512 KB HTML entry (> 256 KB, <= 1 MB) loads cleanly.
 	bigPage := "<p>" + strings.Repeat("a", 512*1024) + "</p>"
 	writeFile(t, filepath.Join(source, "canvas", "index.html"), bigPage)
@@ -486,8 +491,17 @@ func TestCanvasSizeLimitsAndCapabilities(t *testing.T) {
 	writeFile(t, filepath.Join(legacy, filepath.FromSlash(NativeManifest)), `{"name":"legacy-voice","canvas":{"entry":"canvas/index.html","capabilities":["voice"]}}`)
 	writeFile(t, filepath.Join(legacy, "canvas", "index.html"), "<p>Legacy</p>")
 	legacyLoaded, err := Load(legacy, LoadOptions{})
-	if err != nil || !legacyLoaded.HasCapability(CapabilityVoice) || !legacyLoaded.Canvas.HasCapability(CapabilityVoice) {
+	if err != nil || !legacyLoaded.HasCapability(CapabilityVoice) || !legacyLoaded.Canvas.HasCapability(CapabilityVoice) || len(legacyLoaded.Skipped) != 0 {
 		t.Fatalf("Load(legacy canvas.capabilities) = %+v, %v", legacyLoaded, err)
+	}
+
+	// When the plugin has its own list, the page's request is skipped and reported.
+	writeFile(t, filepath.Join(legacy, filepath.FromSlash(NativeManifest)), `{"name":"legacy-voice","capabilities":["workspace"],"canvas":{"entry":"canvas/index.html","capabilities":["voice"]}}`)
+	shadowed, err := Load(legacy, LoadOptions{})
+	if err != nil || shadowed.Canvas == nil || !slices.Equal(shadowed.Capabilities, []string{CapabilityWorkspace}) ||
+		!slices.Equal(shadowed.Canvas.Capabilities, shadowed.Capabilities) ||
+		!slices.Equal(shadowed.Skipped, []string{"manifest field canvas.capabilities (use capabilities)"}) {
+		t.Fatalf("Load(shadowed canvas.capabilities) = %+v, %v", shadowed, err)
 	}
 
 	// state.json stays bounded at 256 KB.

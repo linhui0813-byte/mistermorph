@@ -3,6 +3,7 @@ import { forgetDevice, secureHui } from "./deviceAccess";
 // gallery's header): the console ends the session, and this device forgets it and what it was
 // shown, then shows the login page in place of the page it left. Only the session and the router:
 // a page that offers it does not load another page's state to do so.
+import { forgetTrustHere } from "./deviceTrust";
 import { signal } from "nsh";
 import { apiFetch, authState, beginSessionLogout, endSessionLogout, markSessionBaseline } from "./core/context.js";
 import { invalidateResource } from "./core/resources.js";
@@ -38,9 +39,9 @@ export async function logOut(): Promise<void> {
   const logout = wasTrusted ? null : apiFetch("/auth/logout", { method: "POST", noAuth: true, headers: { Authorization: `Bearer ${authState.token}` } });
   if (secureHui()) { sessionCovered.set(true); authState.clear(); }
   try {
-    if (logout) await logout;
-  } catch (error) {
-    // An ordinary offline logout still ends all local access.
+    // An ordinary Android login may also have a screen-lock key. Remove it even
+    // offline, but never send a second logout for a signed Hui removal.
+    await Promise.allSettled([forgetTrustHere(), logout]);
   } finally {
     const blocked = (await forgetting) === "blocked";
     authState.clear();
