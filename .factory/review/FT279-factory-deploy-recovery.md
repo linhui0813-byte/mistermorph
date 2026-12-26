@@ -35,3 +35,15 @@ Built `2600332e6eb88cb03f8537ba56c3ba7fa47323bf` from `2c971e22`. The portable a
 The initial regression run reproduced all three gaps in the isolated FT278 boundary. Passed: 27 portable Python tests (including worker interruption at seven boundaries), Node shell-to-host test with no cards, 13 prior gate tests, one renderer integration, Node canvas checks and isolated patch application. Formatting clean, Go vet passed, and 179 Go packages with tests passed in the manager run after the coder sandbox denied local socket binds. No installs. Temporary socket paths observed outside the task directory were recorded locally and not removed.
 
 No private updater or native host bindings are in this base. See `RECOVERY.md` for trust, storage, fencing, supervisor and UI prerequisites. Shell and canvas interactions exercised with test DOMs only; no visual browser or device check. No service, deployment, APK, authorization or live plugin changes. Deploy remains disabled. Independent review required before Ready, including the build and review cleanup checks in `.factory/AGENTS.md`.
+
+## factory · review · 2026-12-26 17:14
+head: 2600332e6eb88cb03f8537ba56c3ba7fa47323bf
+verdict: fix
+fix:
+- [P1] docs/factory-done-deploy/recovery.py:382: a worker exit after the switching marker is saved but before same-directory publication leaves the predecessor image unchanged, yet recovery treats every switching record as irreversible and returns without closing or retrying it. A crash during that final read-only authorization therefore wedges the only server target permanently. Publication must be the durable uncertain boundary: a switching attempt whose installed image is still the exact predecessor is a proven no-effect and must close, while a changed or unreadable image stays blocked and is never rolled back or republished.
+notes:
+- The lost-response hold, authenticated reconciliation, restart readback and pre-publication revocation checks behave as requested. `operator()` remains unset, so this does not activate a live rollout.
+- [P2] recovery.py:407: an authorization failure after the image is replaced but before `restart()` is journaled as starting. Recovery can only probe, so the old process keeps running the new image with no sanctioned restart. Persist the restart request immediately before that call, and keep an unrequested replacement blocked rather than indistinguishable from a restart already issued.
+- [P2] recovery.py:399: the staged image is not fenced like the journal. A writable install directory can replace the temporary file after its digest check and before publication. Refuse a directory or file writable by anyone else before staging.
+- Go formatting and vet passed. `go test ./...` reached the live user database and was stopped; that failure is outside this diff. The portable suite, 13 gate tests, canvas renderer and patch application passed. No merge conflict with `release/hui-v0.3.182`.
+- Cleanup skipped — busy: the build task directory could not be confirmed idle while this review was running. Nothing was removed.
