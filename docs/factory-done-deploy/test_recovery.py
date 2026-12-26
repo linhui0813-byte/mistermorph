@@ -1,5 +1,6 @@
 """Exercise the trusted endpoints with separate stores and a disposable running server."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 import copy
@@ -8,6 +9,7 @@ import json
 import os
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,6 +56,7 @@ class Boundary(unittest.TestCase):
             secrets.token_bytes(32) for _ in range(5))
         self.inventory()
         self.image.write_bytes(OLD)
+        self.image.chmod(0o750)
         self.requests, self.dialogs, self.displays, self.restarts = [], [], [], []
         self.send = self.exchange
         self.answer = True
@@ -157,7 +160,12 @@ class Boundary(unittest.TestCase):
         self.assertEqual(self.pending(), self.dialogs[-1])
         self.assertEqual(self.dialogs[-1]['args'], self.args)
 
+    def record(self):
+        with self.operator().locked() as records:
+            return records[self.dialogs[-1]['attempt']]
+
     def test_lost_response_restart_no_cards_and_authenticated_recovery(self):
+        self.image.chmod(0o755)
         def disconnect(request):
             if request['body']['action'] == 'submit':
                 self.pending()  # already durable and visible before first network write
@@ -173,6 +181,7 @@ class Boundary(unittest.TestCase):
         self.operator().work()
         self.operator().work()
         self.assertEqual(self.image.read_bytes(), NEW)
+        self.assertEqual(stat.S_IMODE(self.image.stat().st_mode), 0o755)
         self.assertEqual(len(self.restarts), 1)
         self.assertEqual(self.host().reconcile()['state'], 'applied')
         self.assertEqual(self.host().status()['state'], 'applied')
@@ -483,11 +492,111 @@ class Boundary(unittest.TestCase):
                 self.reading = replace(self.reading, observed=self.now)
         with patch.object(self.api, 'publish', delayed), self.assertRaises(r.Block):
             self.operator().work()
+        self.assertEqual(self.record()['phase'], 'published')
+        self.assertNotIn('launch', self.record())
         self.operator().work()
         self.host().reconcile()
         self.pending()
         self.assertFalse(self.restarts)
         self.assertEqual(self.image.read_bytes(), NEW)
+
+    def test_revocation_after_publication_never_requests_restart(self):
+        self.submit()
+        approval = self.requests[-1]
+        self.authorized = lambda *_: self.image.read_bytes() == OLD
+        with self.assertRaises(r.Block):
+            self.operator().work()
+        del self.authorized
+        for _ in range(2):
+            self.operator().work()
+            self.host().reconcile()
+            self.pending()
+            self.assertEqual(self.record()['phase'], 'published')
+            self.assertNotIn('launch', self.record())
+        with self.assertRaises(r.Block):
+            self.operator().handle(approval)
+        self.assertFalse(self.restarts)
+        self.assertEqual(self.image.read_bytes(), NEW)
+
+    @contextmanager
+    def unsafe(self, path, fault):
+        original = path.lstat()
+        if fault == 'owner':
+            lstat = Path.lstat
+            def wrong_owner(p):
+                info = list(lstat(p))
+                if p == path:
+                    info[stat.ST_UID] += 1
+                return os.stat_result(info)
+            with patch.object(Path, 'lstat', wrong_owner):
+                yield
+        else:
+            try:
+                path.chmod(original.st_mode | fault)
+                yield
+            finally:
+                if path.exists():
+                    path.chmod(original.st_mode)
+
+    def test_unprotected_install_paths_block_selection(self):
+        for path in (self.image.parent, self.image):
+            for fault in (0o020, 0o002, 'owner'):
+                with self.subTest(path=path.name, fault=fault), self.unsafe(path, fault):
+                    self.assertEqual(self.operator().view(self.build.repo, 'FT101')['state'], 'blocked')
+        alias = self.root / 'alias'
+        alias.symlink_to(self.image.parent, target_is_directory=True)
+        with patch.object(self, 'image', alias / self.image.name):
+            self.assertEqual(self.operator().view(self.build.repo, 'FT101')['state'], 'blocked')
+
+    def test_install_path_rechecked_before_staging(self):
+        for path in (self.image.parent, self.image):
+            with self.subTest(path=path.name):
+                self.submit()
+                def prepare(build):
+                    path.chmod(path.stat().st_mode | 0o020)
+                    return NEW
+                self.prepare = prepare
+                mode = path.stat().st_mode
+                try:
+                    with patch.object(tempfile, 'NamedTemporaryFile',
+                                      wraps=tempfile.NamedTemporaryFile) as create:
+                        self.operator().work()
+                    self.assertFalse(any(c.kwargs['dir'] == self.image.parent
+                                         for c in create.call_args_list), 'Staged in unsafe path')
+                finally:
+                    path.chmod(mode)
+                self.assertEqual(self.host().reconcile()['state'], 'closed')
+                self.assertFalse(self.restarts)
+                self.assertEqual(self.image.read_bytes(), OLD)
+
+    def test_unprotected_staged_image_never_published(self):
+        staged = self.api.staged
+        for fault in (0o020, 0o002, 'owner', 'symlink', 'after digest'):
+            @contextmanager
+            def changed(path, data, mode):
+                with staged(path, data, mode) as temp:
+                    if path != self.image:
+                        yield temp
+                    elif fault == 'symlink':
+                        candidate = self.root / 'candidate'
+                        temp.rename(candidate)
+                        temp.symlink_to(candidate)
+                        yield temp
+                    elif fault == 'after digest':
+                        def allow(*_):
+                            temp.chmod(mode | 0o020)
+                            return True
+                        with patch.object(self, 'authorized', allow):
+                            yield temp
+                    else:
+                        with self.unsafe(temp, fault):
+                            yield temp
+            with self.subTest(fault=fault), patch.object(self.api, 'staged', changed):
+                self.submit()
+                self.operator().work()
+                self.assertEqual(self.image.read_bytes(), OLD)
+                self.assertFalse(self.restarts)
+                self.assertEqual(self.host().reconcile()['state'], 'closed')
 
     def test_missing_and_corrupt_journals(self):
         self.submit()
@@ -547,7 +656,7 @@ class Boundary(unittest.TestCase):
         self.assertEqual(self.host().reconcile()['state'], 'applied')
         self.assertEqual(len(self.restarts), 1)
 
-    def interrupt(self, point):
+    def crash(self, point):
         """Kill a separate worker. Its supervisor and serving process survive."""
         self.submit()
         with subprocess.Popen([sys.executable, __file__, 'worker', point], text=True,
@@ -559,12 +668,69 @@ class Boundary(unittest.TestCase):
                 response = {'probe': self.probe, 'restart': self.restart}[method](data)
                 print(json.dumps(response), file=child.stdin, flush=True)
             self.assertEqual(child.wait(timeout=5), 72)
+
+    def test_before_rename_closes_once_and_requires_new_approval(self):
+        self.crash('before_rename')
+        approval = self.requests[-1]
+        self.assertEqual(self.record()['phase'], 'switching')
+        with patch.object(self, 'prepare', side_effect=AssertionError('Repeated preparation')):
+            self.operator().work()
+            self.operator().work()
+        self.assertEqual(self.record()['phase'], 'closed')
+        self.assertEqual(self.host().reconcile()['state'], 'closed')
+        self.assertEqual(self.image.read_bytes(), OLD)
+        self.assertFalse(self.restarts)
+        with self.assertRaises(r.Block):
+            self.operator().handle(approval)
+        self.submit()
+        self.assertNotEqual(self.dialogs[0]['attempt'], self.dialogs[1]['attempt'])
+        self.operator().work()
+        self.assertEqual(self.host().reconcile()['state'], 'applied')
+        self.assertEqual(len(self.restarts), 1)
+
+    def test_switching_requires_trusted_exact_predecessor(self):
+        self.crash('switching')
+
+        def blocked():
+            self.operator().work()
+            self.host().reconcile()
+            self.pending()
+            self.assertEqual(self.record()['phase'], 'switching')
+            self.assertFalse(self.restarts)
+
+        for path in (self.image.parent, self.image):
+            for fault in (0o020, 0o002, 'owner'):
+                with self.subTest(path=path.name, fault=fault), self.unsafe(path, fault):
+                    blocked()
+        self.image.chmod(0o100)
+        blocked()
+        self.image.unlink()
+        blocked()
+        self.image.mkdir()
+        blocked()
+        self.image.rmdir()
+        saved = self.root / 'saved'
+        saved.write_bytes(OLD)
+        saved.chmod(0o750)
+        self.image.symlink_to(saved)
+        blocked()
+        self.image.unlink()
+        for data in (b'damaged', NEW):
+            self.image.write_bytes(data)
+            self.image.chmod(0o750)
+            blocked()
+            self.assertEqual(self.image.read_bytes(), data)
+
+    def interrupt(self, point):
+        self.crash(point)
+        if point in ('switched', 'published', 'starting'):
+            self.assertEqual(self.record()['phase'], 'switching' if point == 'switched' else point)
         self.granted = False
         self.enrolled = None
         self.operator().work()
         reply = self.host().reconcile()
         self.operator().work()
-        if point == 'prepared':
+        if point in ('prepared', 'switching'):
             self.assertEqual(reply['state'], 'closed')
         elif point in ('restarted', 'verified', 'applied'):
             self.assertEqual(reply['state'], 'applied')
@@ -580,7 +746,8 @@ def interrupt_case(point):
     return lambda self: self.interrupt(point)
 
 
-for boundary in ('prepared', 'switching', 'switched', 'starting', 'restarted', 'verified', 'applied'):
+for boundary in ('prepared', 'switching', 'switched', 'published', 'starting', 'restarted',
+                 'verified', 'applied'):
     setattr(Boundary, 'test_worker_exit_' + boundary, interrupt_case(boundary))
 
 
@@ -604,13 +771,19 @@ def run_worker(point):
         stop_at('restarted')
     fixture.restart = restart
     worker = fixture.operator()
+    rename = os.replace
+    def replace_image(src, dst):
+        if dst == fixture.image:
+            stop_at('before_rename')
+        rename(src, dst)
+        if dst == fixture.image:
+            stop_at('switched')
+    os.replace = replace_image
     save = worker.store.save
     def checkpoint(records):
         phase = next(iter(records.values()))['phase']
         if phase == 'switching':
             stop_at('prepared')
-        if phase == 'starting':
-            stop_at('switched')
         if phase == 'applied':
             stop_at('verified')
         save(records)

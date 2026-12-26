@@ -176,6 +176,21 @@ class Host:
         return view
 
 
+def protected_mode(path, kind):
+    info = path.lstat()
+    require(kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022,
+            'Unprotected image path')
+    return stat.S_IMODE(info.st_mode)
+
+
+def image_mode(path):
+    """The operator lock and trusted ancestors keep these names stable."""
+    protected_mode(path.parent, stat.S_ISDIR)
+    mode = protected_mode(path, stat.S_ISREG)
+    require(mode & stat.S_IRUSR, 'Unreadable image')
+    return mode
+
+
 class Server:
     """One fixed image and supervisor. The process authenticates its boot measurement."""
     def __init__(self, target, image, key, probe, restart):
@@ -195,13 +210,12 @@ class Server:
         return live
 
     def check_image(self, expected):
-        info = self.image.lstat()
-        require(stat.S_ISREG(info.st_mode) and digest(self.image.read_bytes()) == expected,
-                'Installed image changed')
-        return stat.S_IMODE(info.st_mode)
+        mode = image_mode(self.image)
+        require(digest(self.image.read_bytes()) == expected, 'Installed image changed')
+        return mode
 
 
-ACTIVE = ('queued', 'switching', 'starting')
+ACTIVE = ('queued', 'switching', 'published', 'starting')
 
 
 @dataclass(frozen=True)
@@ -370,6 +384,10 @@ class Operator:
         record.update(phase='applied', observation=live)
         self.store.save(records)
 
+    def _close(self, records, record):
+        record['phase'] = 'closed'
+        self.store.save(records)
+
     def work(self):
         """Explicit worker tick. Only queued preparation is repeatable."""
         with self.locked() as records:
@@ -379,35 +397,46 @@ class Operator:
             if record['phase'] == 'starting':
                 self._observe(records, record)
                 return
+            if record['phase'] == 'published':
+                return  # No restart intent. Never resume on the consumed approval.
+            offer = record['offer']
             if record['phase'] == 'switching':
-                return  # Cannot establish whether publication happened. Never replay it.
+                try:
+                    self.server.check_image(offer['predecessor'])
+                except (Block, OSError):
+                    return  # Replacement cannot be ruled out.
+                return self._close(records, record)
             try:
                 build = self._authorize(record)
             except Block:
-                record['phase'] = 'closed'
-                self.store.save(records)
-                return
-            offer = record['offer']
-            mode = self.server.check_image(offer['predecessor'])
+                return self._close(records, record)
 
         data = self.source.prepare(build)
         require(type(data) is bytes and digest(data) == build.digest, 'Wrong artifact')
-        with staged(self.server.image, data, mode) as temp, self.locked() as records:
+        with self.locked() as records:
             record = active(records)
             if not record or record['offer'] != offer or record['phase'] != 'queued':
                 return
-            record['phase'] = 'switching'
-            self.store.save(records)
             try:
-                require(digest(temp.read_bytes()) == build.digest, 'Staged bytes changed')
-                self._authorize(record)
+                mode = self.server.check_image(offer['predecessor'])
             except Block:
-                record['phase'] = 'closed'  # This worker knows publication has not begun.
+                return self._close(records, record)
+            with staged(self.server.image, data, mode) as temp:
+                record['phase'] = 'switching'
                 self.store.save(records)
-                return
-            publish(temp, self.server.image)
-            record.update(phase='starting', launch=nonce())
+                try:
+                    require(image_mode(temp) == mode and digest(temp.read_bytes()) == build.digest,
+                            'Staged image changed')
+                    self._authorize(record)
+                    require(image_mode(self.server.image) == image_mode(temp) == mode,
+                            'Image permissions changed')
+                except Block:
+                    return self._close(records, record)  # Publication has not begun.
+                publish(temp, self.server.image)
+            record['phase'] = 'published'
             self.store.save(records)
             self._authorize(record, switched=True)
+            record.update(phase='starting', launch=nonce())
+            self.store.save(records)
             self.server.restart(record['launch'])
             self._observe(records, record)
