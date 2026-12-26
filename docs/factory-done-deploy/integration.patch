@@ -1,0 +1,168 @@
+--- a/scripts/canvas.py
++++ b/scripts/canvas.py
+@@ -32,4 +32,5 @@
+
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import rollout
+ import board  # noqa: E402
+ from run_gate import site_root  # noqa: E402
+@@ -416,4 +417,7 @@
+     entry["prefix"] = prefix
+     entry.update(parts)
++    visible = {d["id"] for d in parts["details"] if d["folder"] == "done"}
++    entry["done_ids"] = [it["label"] for it in board.by_folder(items)["done"][:board.DONE_SHOWN]
++                         if it["id"] in visible]
+     if stale:
+         entry["note"] = stale
+@@ -494,4 +498,5 @@
+         entries.sort(key=lambda e: ("problem" in e, -e.get("yours", 0), e["repo"].lower()))
+         state = {"version": 1, "at": int(time.time()), "root": display_root(root), "repos": entries}
++        rollout.update(entries)
+         fit(state)
+         for e in entries:
+@@ -528,5 +533,8 @@
+             entry["active"] = active
+             changed = True
+-    if changed:
++    before = [e.get("rollouts") for e in state["repos"]]
++    rollout.update(state["repos"])
++    if changed or before != [e.get("rollouts") for e in state["repos"]]:
++        fit(state)
+         write_state(data, state)
+     return changed
+@@ -654,4 +662,21 @@
+
+
++def deploy():
++    data = plugin_data()
++    try:
++        with open(os.path.join(data, "boards", ".lock"), "w") as lock:
++            fcntl.flock(lock, fcntl.LOCK_EX)
++            with open(os.path.join(data, STATE), encoding="utf-8") as f:
++                state = json.load(f)
++
++            def save():
++                fit(state)
++                write_state(data, state)
++
++            rollout.execute(state["repos"], json.load(sys.stdin), save)
++    except Exception:
++        sys.exit("Deployment unavailable or changed. Refresh and check evidence.")
++
++
+ def page():
+     """Keep the page's copy of the board's styles in step with board.py."""
+@@ -679,4 +704,6 @@
+     elif what == "mark":
+         mark(sys.argv[2:])
++    elif what == "deploy":
++        deploy()
+     elif what == "page":
+         page()
+--- a/canvas/index.html
++++ b/canvas/index.html
+@@ -317,4 +317,10 @@
+ /* Empty / problem state and initial loading spinner. */
+ .state-box{display:flex;align-items:center;justify-content:center;min-height:140px;margin:18px 0 0;font-size:.84rem;color:var(--ink-3);text-align:center;text-wrap:balance}
++.rollout,.deploy-filter{position:relative;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;color:var(--ink-3);font-size:.76rem;overflow-wrap:anywhere}
++.rollout details{min-width:0;max-width:100%}
++.rollout summary,.deploy-filter{cursor:pointer}
++.rollout details[open]{flex-basis:100%}
++.item[data-folder="done"][hidden]{display:none}
++@media(max-width:600px){.rollout button,.deploy-filter,.rollout summary{min-height:44px;display:flex;align-items:center}}
+ .state-box:empty{display:none}
+ .state-box.bad{justify-content:flex-start;min-height:0;margin-top:16px;color:var(--stop);text-align:left}
+@@ -845,4 +851,76 @@
+
+   // What the page adds to the drawn board: per-item live states, checkboxes on ready items, and stage chips.
++  let readyOnly = false, expiryTimer;
++  const uncertain = new Map();
++  const cardKey = (repo, id) => JSON.stringify([repo, id]);
++  function trackDeploy(args, cancelled = false) {
++    for (const id of args.changes.split(", ")) {
++      const key = cardKey(args.repo, id);
++      if (!cancelled) uncertain.set(key, args.token);
++      else if (uncertain.get(key) === args.token) uncertain.delete(key);
++    }
++  }
++  function doneControls(repo) {
++    const cards = [...$("line").querySelectorAll('.item[data-folder="done"]')];
++    clearTimeout(expiryTimer);
++    if (!cards.length) return;
++    let expiry = Infinity;
++    const stage = cards[0].closest(".st");
++    let filter = stage.querySelector(".deploy-filter");
++    if (!filter) {
++      filter = document.createElement("label");
++      filter.className = "deploy-filter";
++      filter.innerHTML = '<input type="checkbox"> Ready to deploy';
++      stage.querySelector(".head").after(filter);
++    }
++    filter.firstChild.onchange = () => { readyOnly = filter.firstChild.checked; doneControls(repo); };
++    filter.firstChild.checked = readyOnly;
++    for (const card of cards) {
++      const cached = repo.rollouts?.[card.dataset.id] || {};
++      const expired = cached.until && cached.until * 1000 <= Date.now();
++      if (cached.until && !expired) expiry = Math.min(expiry, cached.until * 1000);
++      const view = expired ? {...cached, state:"blocked", reason:"Refresh target readings"} : cached;
++      const args = view.args;
++      const id = cardKey(repo.repo, card.dataset.id);
++      if (view.state === "none" && view.confirmed && view.confirmed === uncertain.get(id)) uncertain.delete(id);
++      const pending = uncertain.has(id) || view.state === "pending";
++      const ready = view.state === "ready" && can("deploy") && args && !pending;
++      card.hidden = !!(readyOnly && !ready && !pending && !view.outcome);
++      let row = card.querySelector(".rollout");
++      if (!row) {
++        row = document.createElement("div");
++        row.className = "rollout";
++        card.append(row);
++      }
++      const key = JSON.stringify([view, !!pending, !!ready, !!busy && !isBg(busy)]);
++      if (row.dataset.key === key) continue;
++      row.dataset.key = key;
++      const expanded = row.querySelector("details")?.open;
++      row.replaceChildren();
++      if (!pending && view.state === "none") row.append("No deployment needed");
++      else {
++        const button = document.createElement("button");
++        button.type = "button";
++        button.className = "chip go";
++        button.textContent = "Deploy";
++        button.disabled = !ready || (!!busy && !isBg(busy));
++        button.onclick = () => ask("deploy", args);
++        row.append(button);
++        if (!ready) row.append(pending ? "Result not confirmed" : view.reason || "No deployment path");
++      }
++      if (view.evidence) {
++        const details = document.createElement("details");
++        const summary = document.createElement("summary");
++        summary.textContent = "Evidence";
++        details.open = !!expanded;
++        details.append(summary, view.evidence);
++        row.append(details);
++      }
++    }
++    if (Number.isFinite(expiry)) {
++      expiryTimer = setTimeout(() => { if (current() === repo) doneControls(repo); }, Math.max(1, expiry - Date.now()));
++    }
++  }
++
+   function decorate(repo) {
+     for (const old of document.querySelectorAll(".acts,.pick,.live")) old.remove();
+@@ -911,4 +989,5 @@
+     }
+
++    doneControls(repo);
+     const stages = document.querySelectorAll("#line > .st");
+     const add = (stage, html) => {
+@@ -989,4 +1068,5 @@
+   function sendNow(action, args) {
+     if (action === "refresh") lastRequest = Date.now() / 1000;
++    if (action === "deploy") trackDeploy(args);
+     busy = action;
+     busyRepo = (args && args.repo) || "";
+@@ -1018,3 +1098,4 @@
+     const finishedRepo = busyRepo;
+     const finishedArgs = busyArgs;
++    if (action === "deploy" && message.code === "cancelled") trackDeploy(finishedArgs, true);
+     clearBusy();
