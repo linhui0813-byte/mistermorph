@@ -5,7 +5,7 @@
 // the panel, says the agent can make mistakes, and the room it took is the page's (FT293). How it
 // moves (after the page switch, as one panel, turned round part-way): tests/mobile-nav-morph.test.tsx.
 import { expect, test } from "nsh/test";
-import { openConsole, type ApiHandler, type ApiRequest } from "./harness";
+import { navPanel, openConsole, type ApiHandler, type ApiRequest } from "./harness";
 import { MOBILE_NAV_HANDLE_HEIGHT, MOBILE_NAV_PEEK_HEIGHT, MOBILE_NAV_SINK_TRAVEL } from "../components/frame/mobileBar";
 
 const T0 = new Date(Date.now() - 60_000).toISOString();
@@ -66,10 +66,16 @@ test("Solo opened on a phone: the navigation is there but sunk, and its panel sh
 });
 
 test("a press on the panel brings the navigation back, and its handle sends it down again", async () => {
-  const { app } = await openConsole({ ...PHONE, location: "/e/default/chat/_solo" });
+  const { app } = await openConsole({ ...PHONE, navPanel: true, location: "/e/default/chat/_solo" });
+  const panel = navPanel(app);
   await app.waitFor("id:mobile-nav-peek-button");
   await app.press("id:mobile-nav-peek-button");
   await app.waitUntil(() => app.enabled("id:mobile-nav-handle"));
+  // The handle can take a press before the last frame of the transition.
+  await app.waitUntil(() => {
+    const at = panel.now();
+    return at.state === "raised" && at.progress === 0 && at.reveal === 0;
+  });
   expect(app.shows("id:mobile-nav-peek-button")).toBe(false);
   // Up, it is the navigation as on every page: its tabs take presses.
   expect(app.shows("id:mobile-nav-todo")).toBe(true);

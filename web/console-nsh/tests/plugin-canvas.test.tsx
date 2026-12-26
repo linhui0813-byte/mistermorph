@@ -348,7 +348,8 @@ test("a workspace that could not be read is said to be that, never a chat withou
   expect(s.posted[0].context_error).toEqual({ code: "workspace_unavailable", error: "the workspace could not be read: the store is locked" });
   // Still not, then it is: the page is told once it is known, with no one asking.
   s.answers.push(unavailable(), ALPHA);
-  await tick(80);
+  // Let the two asynchronous attempts complete even on a busy test host.
+  for (let turn = 0; turn < 100 && s.after(1).length === 0; turn++) await tick(10);
   expect(s.after(1)).toEqual([{ type: "context_changed", context: ALPHA }]);
   expect(s.reads()).toBe(2);
   // Read, it is not read again by itself.
