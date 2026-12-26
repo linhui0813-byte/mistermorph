@@ -77,3 +77,9 @@ notes:
 - Portable recovery, 34 tests, host reconciliation, 13 FT278 gate tests, canvas renderer and isolated patch application passed. Go formatting and vet passed. `go test ./...` passed all 179 packages with a fresh absolute HOME, isolated caches and live runtime data denied. No installs.
 - Cleanup: review removed its throwaway homes, caches and logs. Build had no lock and no files newer than 10 minutes; nothing to remove. Ship was idle and was not cleaned.
 - `operator()` remains unset. This does not activate a live rollout. Native integration, provisioning and signed settlement remain separate prerequisites.
+
+## factory · 2026-12-26 19:29
+
+Merged `c86d6be37533c60efda417c9119c530595dcb3cc` into `release/hui-v0.3.182` at `f619b0617da260927b76f2252ef30288b49ec891`, tagged `v0.3.184`. Verified the remote branch and annotated tag. No linked issues or pull requests to close. The feature branch was retained.
+
+On the merged tree: 34 recovery tests, host reconciliation, 13 gate tests, the canvas renderer, interaction checks and isolated patch application passed. Formatting, vet and all 179 Go packages with tests passed in isolation. No installs. This ships the portable adapter only. The live deployment operator remains disabled.
