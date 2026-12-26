@@ -25,39 +25,63 @@ type consoleAuthPolicy struct {
 	unavailable string
 }
 
-// resolveConsoleAuthPolicy settles the console's login from the loaded config, and where that has
-// no password, from the saved config itself. The loaded config has none both when none is saved and
-// when the config did not load (repair mode, on defaults only) or a reference in the password
-// resolved to nothing; only the first of these means an open console. So the saved config is read
-// again for the two password keys alone: other settings that do not resolve do not matter here.
-// A nil source is the process's own (the environment, the OS secret store, AWS Secrets Manager).
+// Use the loaded policy unless a missing reference could have produced an
+// empty or partial credential. Resolve those from the password keys alone;
+// unrelated settings that failed to load must not open the console.
 func resolveConsoleAuthPolicy(ctx context.Context, configPath, loadedPassword, loadedHash string, source secref.Source) consoleAuthPolicy {
-	if consolePasswordConfigured(loadedPassword, loadedHash) {
+	if strings.TrimSpace(loadedHash) != "" {
 		return consoleAuthPolicy{password: loadedPassword, passwordHash: loadedHash}
 	}
 	raw, err := configstore.ReadFile(configPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			// Nothing is saved yet: a first run.
-			return consoleAuthPolicy{}
+			// A first run may still have an environment password.
+			return consoleAuthPolicy{password: loadedPassword}
 		}
 		return consoleAuthPolicy{unavailable: fmt.Sprintf("the saved config cannot be read: %v", err)}
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return consoleAuthPolicy{unavailable: fmt.Sprintf("the saved config cannot be parsed: %v", err)}
+	if strings.TrimSpace(loadedPassword) != "" {
+		// A missing hash reference must not enable a lower-priority plaintext
+		// password on restart. A partially expanded password is unsafe too.
+		hash, _ := yamlScalarAtPath(raw, "console.password_hash")
+		plain, _ := yamlScalarAtPath(raw, "console.password")
+		ref, single := secref.ParseSingleRef(plain)
+		if strings.TrimSpace(hash) == "" && (!strings.Contains(plain, "${") || (single && ref.Kind == secref.RefKindOS)) {
+			return consoleAuthPolicy{password: loadedPassword}
+		}
 	}
-	saved := map[string]string{}
-	for _, key := range []string{"console.password", "console.password_hash"} {
-		value, _ := yamlScalarAtPath(raw, key)
+	return savedConsoleAuthPolicy(ctx, raw, source, nil)
+}
+
+// Resolve just the password keys, with the same per-key overrides as the
+// runtime. General expansion replaces missing references with empty strings,
+// which can drop a hash or silently shorten an interpolated password.
+func savedConsoleAuthPolicy(ctx context.Context, raw []byte, source secref.Source, overrides consoleRuntimeOverrides) consoleAuthPolicy {
+	var doc struct {
+		Console struct {
+			Password     string `yaml:"password"`
+			PasswordHash string `yaml:"password_hash"`
+		} `yaml:"console"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return consoleAuthPolicy{unavailable: "the saved config cannot be parsed"}
+	}
+	if source == nil {
+		source = configutil.DefaultSecretRefSource()
+	}
+	saved := map[string]string{"console.password": doc.Console.Password, "console.password_hash": doc.Console.PasswordHash}
+	for key, value := range saved {
+		if env, ok := source.LookupEnv(consoleRuntimeEnvPrefix + "_" + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))); ok && env != "" {
+			value = env
+		}
+		if override, ok := overrides[key].(string); ok {
+			value = override
+		}
 		saved[key] = strings.TrimSpace(value)
 	}
 	if !consolePasswordConfigured(saved["console.password"], saved["console.password_hash"]) {
 		// The saved config has no password: the console is open, as configured.
 		return consoleAuthPolicy{}
-	}
-	if source == nil {
-		source = configutil.DefaultSecretRefSource()
 	}
 	resolver := secref.NewResolver(source)
 	policy := consoleAuthPolicy{}
@@ -72,7 +96,7 @@ func resolveConsoleAuthPolicy(ctx context.Context, configPath, loadedPassword, l
 		case len(result.MissingEnv) > 0:
 			return consoleAuthPolicy{unavailable: fmt.Sprintf("%s names an environment variable that is not set: %s", key, strings.Join(result.MissingEnv, ", "))}
 		case len(result.Warnings) > 0:
-			return consoleAuthPolicy{unavailable: fmt.Sprintf("%s cannot be read: %s", key, result.Warnings[0].String())}
+			return consoleAuthPolicy{unavailable: key + " cannot be resolved"}
 		case strings.TrimSpace(result.Value) == "":
 			return consoleAuthPolicy{unavailable: key + " resolves to nothing"}
 		}

@@ -233,14 +233,14 @@ func (c *trustChallenges) Take(challenge, clientID string) bool {
 
 // trustUnavailable answers the requests a console cannot take: one without a password trusts no
 // device (anyone is in), and one that cannot read its password trusts nobody.
-func (s *server) trustUnavailable(w http.ResponseWriter) bool {
+func (s *server) trustUnavailable(w http.ResponseWriter, auth consoleAuthState) bool {
 	switch {
-	case s.cfg.authLocked():
+	case auth.locked():
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": "the saved console password cannot be read; repair the config and restart the console",
 			"code":  authConfigUnavailableCode,
 		})
-	case s.cfg.authDisabled():
+	case auth.disabled():
 		writeError(w, http.StatusConflict, "a console without a password trusts no device")
 	case s.sessions == nil || s.sessions.db == nil:
 		writeError(w, http.StatusConflict, errDevicesUnavailable.Error())
@@ -258,7 +258,8 @@ func (s *server) handleAuthDevicesTrust(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if s.trustUnavailable(w) {
+	auth := s.authState()
+	if s.trustUnavailable(w, auth) {
 		return
 	}
 	var req struct {
@@ -269,6 +270,10 @@ func (s *server) handleAuthDevicesTrust(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if !s.requestAuthCurrent(r) {
+		writeError(w, http.StatusUnauthorized, "console login changed; retry")
 		return
 	}
 	token, _ := bearerToken(r)
@@ -306,16 +311,16 @@ func (s *server) handleAuthDevicesTrust(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusTooManyRequests, "too many failed attempts")
 		return
 	}
-	if !s.password.Verify(req.Password) {
+	if !auth.verifier.Verify(req.Password) {
 		s.limiter.RecordFailure(ip, key, now)
 		time.Sleep(s.limiter.FailureDelay())
 		// Not 401: the session is good, the password given with it is not.
 		writeError(w, http.StatusForbidden, "invalid credentials")
 		return
 	}
-	// A password edit fences both enrollment protocols until restart.
+	// Recheck after verification: the caller might survive a password change.
 	s.devices.mu.Lock()
-	if s.devices.fenced {
+	if s.devices.fenced || auth != s.authState() {
 		s.devices.mu.Unlock()
 		deviceUnavailable(w)
 		return
@@ -352,7 +357,8 @@ func (s *server) handleAuthTrustChallenge(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if s.trustUnavailable(w) {
+	auth := s.authState()
+	if s.trustUnavailable(w, auth) {
 		return
 	}
 	var req struct {
@@ -391,7 +397,8 @@ func (s *server) handleAuthTrustLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if s.trustUnavailable(w) {
+	auth := s.authState()
+	if s.trustUnavailable(w, auth) {
 		return
 	}
 	now := time.Now().UTC()
@@ -430,7 +437,7 @@ func (s *server) handleAuthTrustLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	proof := &clientProof{serverID: serverID, challenge: strings.TrimSpace(req.Challenge), signature: signature}
 	s.devices.mu.Lock()
-	if s.devices.fenced {
+	if s.devices.fenced || auth != s.authState() {
 		s.devices.mu.Unlock()
 		refuse()
 		return

@@ -24,10 +24,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
 	"github.com/quailyquaily/mistermorph/internal/coderusage"
+	"github.com/quailyquaily/mistermorph/internal/configstore"
 	"github.com/quailyquaily/mistermorph/internal/configutil"
 	"github.com/quailyquaily/mistermorph/internal/consoleuser"
 	"github.com/quailyquaily/mistermorph/internal/daemonruntime"
@@ -123,10 +125,13 @@ type endpointCachedState struct {
 }
 
 type server struct {
-	devices                     deviceAuthority
-	cfg                         serveConfig
-	startedAt                   time.Time
-	password                    *passwordVerifier
+	devices   deviceAuthority
+	cfg       serveConfig
+	startedAt time.Time
+	password  *passwordVerifier
+	// liveAuth is the login policy a password saved in Settings put in place of the one the
+	// console started with (cfg and password above); nil until then. Read it with authState.
+	liveAuth                    atomic.Pointer[consoleAuthState]
 	sessions                    *sessionStore
 	streamTickets               *sessionStore
 	trustChallenges             *trustChallenges
@@ -392,6 +397,107 @@ func resolveRuntimeEndpointsForServe(raw []runtimeEndpointConfigRaw) ([]runtimeE
 func buildRuntimeEndpointRef(name, url string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(name) + "\n" + strings.TrimSpace(url)))
 	return "ep_" + hex.EncodeToString(sum[:8])
+}
+
+// consoleAuthState is the login policy of a running console, as one value that is never changed:
+// what the password is (or why it cannot be read) and the verifier made of it. Handlers that serve
+// at the same time as a password is saved see the old one or the new one, never a mix.
+type consoleAuthState struct {
+	revision      uint64
+	blockSessions bool // a password change has not committed successfully
+	password      string
+	passwordHash  string
+	unavailable   string
+	// verifier is nil for a console that is open or locked: it then takes no password.
+	verifier *passwordVerifier
+}
+
+func (a consoleAuthState) config() serveConfig {
+	return serveConfig{password: a.password, passwordHash: a.passwordHash, authUnavailable: a.unavailable}
+}
+
+// disabled and locked are serveConfig's authDisabled and authLocked, of the policy in force now.
+func (a consoleAuthState) disabled() bool { return a.config().authDisabled() }
+func (a consoleAuthState) locked() bool   { return a.config().authLocked() }
+
+// authState is the login policy in force: the one the console started with, until a password is
+// set or cleared in Settings (syncAuthFromSavedConfig).
+func (s *server) authState() consoleAuthState {
+	if s == nil {
+		return consoleAuthState{}
+	}
+	if live := s.liveAuth.Load(); live != nil {
+		return *live
+	}
+	return consoleAuthState{
+		password:     s.cfg.password,
+		passwordHash: s.cfg.passwordHash,
+		unavailable:  s.cfg.authUnavailable,
+		verifier:     s.password,
+	}
+}
+
+// syncAuthFromSavedConfig puts the login policy of the config as it is saved now in force, without
+// a restart: called once a password set or cleared in Settings is written, under settingsWriteMu.
+// Resolve only the saved password fields, not unrelated OS secrets. Missing
+// configuration after a write is an error, not a passwordless first run.
+func (s *server) syncAuthFromSavedConfig(ctx context.Context, configPath string, source secref.Source) error {
+	if s == nil {
+		return nil
+	}
+	raw, err := configstore.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	if source == nil {
+		source = s.setupRepairSecretSource()
+	}
+	policy := savedConsoleAuthPolicy(ctx, raw, source, s.cfg.runtimeOverrides)
+	next := &consoleAuthState{password: policy.password, passwordHash: policy.passwordHash, unavailable: policy.unavailable}
+	if !next.disabled() && !next.locked() {
+		verifier, err := newPasswordVerifier(next.password, next.passwordHash)
+		if err != nil {
+			return err
+		}
+		next.verifier = verifier
+	}
+	// A direct synchronization must not promote anonymous sessions either.
+	current := s.authState()
+	if !current.blockSessions && (current.password != next.password || current.passwordHash != next.passwordHash || current.locked() != next.locked()) {
+		if err := s.beginPasswordChange(nil, "", false); err != nil {
+			return err
+		}
+	}
+	// Serialize the switch with all three session issuers. Raw password
+	// changes have no known mark until the saved references are resolved.
+	s.devices.mu.Lock()
+	defer s.devices.mu.Unlock()
+	if !next.locked() {
+		if _, err := s.sessions.SyncPasswordMark(consolePasswordMark(next.password, next.passwordHash)); err != nil {
+			return err
+		}
+	}
+	s.devices.fence()
+	s.publishAuthLocked(next)
+	if next.locked() {
+		s.logger().Warn("console_login_locked", "reason", next.unavailable)
+		return nil
+	}
+	s.devices.fenced = false
+	if !next.disabled() {
+		s.initDevicesLocked(*next)
+	}
+	return nil
+}
+
+// Caller holds devices.mu. Requests admitted before this publication cannot
+// later issue a session or replace this policy with an already queued save.
+func (s *server) publishAuthLocked(next *consoleAuthState) {
+	next.revision = s.authState().revision + 1
+	if s.localRuntime != nil {
+		s.localRuntime.wecomAuthActive.Store(!next.disabled() && !next.locked())
+	}
+	s.liveAuth.Store(next)
 }
 
 func newServer(cfg serveConfig) (*server, error) {
@@ -917,7 +1023,8 @@ func (s *server) reloadRuntimeConfig() error {
 	// other runtimes. Any of those preparations can fail.
 	s.revokeWeComForReload(context.Background(), reader)
 	// Client trust can be active even if the scoped signing key is unavailable.
-	if !s.cfg.authLocked() && (strings.TrimSpace(reader.GetString("console.password")) != strings.TrimSpace(s.cfg.password) || strings.TrimSpace(reader.GetString("console.password_hash")) != strings.TrimSpace(s.cfg.passwordHash)) {
+	auth := s.authState()
+	if !auth.locked() && (strings.TrimSpace(reader.GetString("console.password")) != strings.TrimSpace(auth.password) || strings.TrimSpace(reader.GetString("console.password_hash")) != strings.TrimSpace(auth.passwordHash)) {
 		if err := s.disableDevices(); err != nil {
 			return err
 		}
@@ -958,14 +1065,33 @@ func (s *server) reloadRuntimeConfig() error {
 	return nil
 }
 
+// A console request can queue behind a password save after passing withAuth.
+// Runtime requests have their own authorization and carry no console policy.
+type consoleRequestAuthKey struct{}
+
+func (s *server) requestAuthCurrent(r *http.Request) bool {
+	prior, ok := r.Context().Value(consoleRequestAuthKey{}).(uint64)
+	return !ok || prior == s.authState().revision
+}
+
 func (s *server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("X-Console-Token-Expires-At")
-		if s != nil && s.cfg.authDisabled() {
+		auth := s.authState()
+		if auth.blockSessions {
+			writeError(w, http.StatusServiceUnavailable, "console login unavailable")
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), consoleRequestAuthKey{}, auth.revision))
+		if s != nil && auth.disabled() {
 			if token, ok := bearerToken(r); ok {
 				if expiresAt, valid := s.sessions.Validate(token); valid {
 					r.Header.Set("X-Console-Token-Expires-At", expiresAt.Format(time.RFC3339))
 				}
+			}
+			if !s.requestAuthCurrent(r) {
+				writeError(w, http.StatusUnauthorized, "console login changed; retry")
+				return
 			}
 			next(w, r)
 			return
@@ -980,7 +1106,7 @@ func (s *server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			deviceUnavailable(w)
 			return
 		}
-		if !ok {
+		if !ok || !s.requestAuthCurrent(r) {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -1018,13 +1144,15 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req loginRequest
-	if s != nil && s.cfg.authDisabled() {
+	// One policy for the whole request, whatever is saved meanwhile.
+	auth := s.authState()
+	if auth.disabled() {
 		// No password to read: a body that names the device is taken, any other is let be.
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
-		s.loginClient(w, loginDevice(r, req.Device))
+		s.loginClient(w, loginDevice(r, req.Device), auth)
 		return
 	}
-	if s != nil && s.cfg.authLocked() {
+	if auth.locked() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": "the saved console password cannot be read; repair the config and restart the console",
 			"code":  authConfigUnavailableCode,
@@ -1046,7 +1174,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.password.Verify(req.Password) {
+	if !auth.verifier.Verify(req.Password) {
 		lockUntil := s.limiter.RecordFailure(ip, key, now)
 		time.Sleep(s.limiter.FailureDelay())
 		if !lockUntil.IsZero() {
@@ -1064,18 +1192,18 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	s.limiter.RecordSuccess(ip, key, now)
 	if req.DeviceKey != "" || req.DeviceScope != "" {
-		s.enrollDevice(w, r, req.DeviceKey, req.DeviceScope)
+		s.enrollDevice(w, r, req.DeviceKey, req.DeviceScope, auth)
 		return
 	}
-	s.loginClient(w, loginDevice(r, req.Device))
+	s.loginClient(w, loginDevice(r, req.Device), auth)
 }
 
 // Never record a new session under the new password mark using the old verifier.
-func (s *server) loginClient(w http.ResponseWriter, dev sessionDevice) {
+func (s *server) loginClient(w http.ResponseWriter, dev sessionDevice, auth consoleAuthState) {
 	s.devices.mu.Lock()
-	if s.devices.fenced {
+	if s.devices.fenced || auth != s.authState() {
 		s.devices.mu.Unlock()
-		writeError(w, http.StatusServiceUnavailable, "password changed; restart the console")
+		writeError(w, http.StatusServiceUnavailable, "password policy changed; retry login")
 		return
 	}
 	token, expiresAt, err := s.sessions.CreateFor(s.cfg.sessionTTL, dev)
@@ -1097,11 +1225,15 @@ func (s *server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	s.devices.mu.Lock()
+	auth := s.authState()
+	available := s.devices.key != nil && !auth.locked() && !auth.disabled()
+	s.devices.mu.Unlock()
 	out := map[string]any{
-		"password_required": !s.cfg.authDisabled(),
-		"device_trust":      s.devices.available(),
+		"password_required": !auth.disabled(),
+		"device_trust":      available,
 	}
-	if s.cfg.authLocked() {
+	if auth.locked() {
 		out["config_unavailable"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -1139,7 +1271,12 @@ func (s *server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleAuthRenew(w http.ResponseWriter, r *http.Request) {
-	if s != nil && s.cfg.authDisabled() {
+	auth := s.authState()
+	if auth.blockSessions {
+		writeError(w, http.StatusServiceUnavailable, "console login unavailable")
+		return
+	}
+	if s != nil && auth.disabled() {
 		if r.Method != http.MethodPost {
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
@@ -1178,7 +1315,7 @@ func (s *server) handleAuthRenew(w http.ResponseWriter, r *http.Request) {
 	if _, valid, err := s.sessions.checkHash(tokenHash(token), s.devices.available()); err != nil {
 		deviceUnavailable(w)
 		return
-	} else if !valid {
+	} else if !valid || auth.revision != s.authState().revision {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}

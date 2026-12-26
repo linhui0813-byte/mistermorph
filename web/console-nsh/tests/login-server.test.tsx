@@ -38,21 +38,22 @@ async function startScan(app: App) {
   await app.waitFor("id:login-server-camera");
 }
 
-test("the card names the server and a labeled button changes it; a typed address is checked, saved and shown", async () => {
+test("the card names the server and an outlined icon button in the Console head changes it; a typed address is checked, saved and shown", async () => {
   const { app, calls } = await openLogin();
-  // What the server is and what the button does are words, not an icon to guess at.
   await app.waitFor("id:login-server >> text:SERVER");
   await app.waitFor(`id:login-server >> text:${ORIGIN}`);
   await app.waitFor("role:button[Change server]");
-  // Nothing under the row describes the server: the label, the address and the button are the card.
+  // Icon-only button: accessible by its name, not drawn as body copy.
+  expect(app.texts().includes("Change server")).toBe(false);
+  // Nothing under the row describes the server: the label, the readout box and the head's button are the card.
   expect(app.texts().includes("The Morph console this app signs in to.")).toBe(false);
-  // The button ends the label's row, which is as tall as the label; 8pt under it the address has
-  // the card's whole width (tests/login-errors.test.tsx measures the rest).
-  const card = await loginProbe(app).frames(["server", "server.head", "server.change", "server.address"]);
-  expect(Math.round(card["server.head"].h)).toBeLessThan(Math.round(card["server.change"].h));
-  expect(Math.round(card["server.address"].y - card["server.head"].h)).toBe(8);
-  expect(Math.round(card["server.address"].w)).toBe(Math.round(card.server.w));
-  expect(Math.round(card.server.h)).toBe(Math.round(card["server.address"].y + card["server.address"].h));
+  // 8pt under the SERVER label, the readout box spans the card's whole width.
+  const card = await loginProbe(app).frames(["server", "server.head", "server.change", "server.box", "server.address"]);
+  expect(Math.round(card["server.change"].w)).toBe(32);
+  expect(Math.round(card["server.change"].h)).toBe(32);
+  expect(Math.round(card["server.box"].y - card["server.head"].h)).toBe(8);
+  expect(Math.round(card["server.box"].w)).toBe(Math.round(card.server.w));
+  expect(Math.round(card.server.h)).toBe(Math.round(card["server.box"].y + card["server.box"].h));
 
   await openDialog(app);
   expect(app.value("id:login-server-input")).toBe(ORIGIN);
@@ -133,6 +134,37 @@ test("Setup's first step in the phone app: Previous opens the Remote server page
   await app.press("id:remote-server-next");
   await app.waitFor("id:setup-stage-user");
   expect(saved(app)).toBe(ORIGIN);
+});
+
+test("after the server is changed the password field is away until the new console says whether it has a password", async () => {
+  for (const required of [true, false]) {
+    let askings = 0;
+    const { app } = await openLogin({
+      api: {
+        // The dialog's own check of the new address is answered at once; what the page asks after
+        // it is slow.
+        "GET /auth/config": (request) =>
+          String(request.url).includes("192.168.1.20") ? { body: { password_required: required }, delay: ++askings > 1 ? 1200 : 0 } : { body: { password_required: true } },
+        ...(required ? {} : { "POST /auth/login": { status: 503, body: { error: "starting" } } }),
+      },
+    });
+    await openDialog(app);
+    await app.clear("id:login-server-input");
+    await app.type("id:login-server-input", "192.168.1.20:9080");
+    await app.press("id:login-server-save");
+    await app.waitFor("id:login-server-dialog", { state: "gone" });
+    await app.waitFor("id:login-server >> text:http://192.168.1.20:9080");
+    // The last console had a password; this one has not said yet.
+    expect({ required, field: app.count("id:login-password"), reveal: app.count("id:login-password-reveal") }).toEqual({ required, field: 0, reveal: 0 });
+    expect(app.shows("id:login-submit")).toBe(true);
+    if (required) {
+      await app.waitFor("id:login-password");
+    } else {
+      await app.waitUntil(() => askings > 2);
+      await app.wait(1500);
+      expect(app.count("id:login-password")).toBe(0);
+    }
+  }
 });
 
 test("a server that does not answer is not saved", async () => {
@@ -363,4 +395,50 @@ test("leaving the login page during a scan stops the camera", async () => {
   expect(sentTo(calls, "evil.test")).toHaveLength(0);
   expect(calls.length).toBe(before);
   expect(String(app.storage()[MOBILE_SERVER_KEY])).toBe(ORIGIN);
+});
+
+for (const password of [true, false]) {
+  test(`leaving login discards a late ${password ? "password" : "passwordless"} sign-in`, async () => {
+    const { app, calls } = await openConsole({
+      platform: "android", loginProbe: true, location: "/login?stay=1", password,
+      api: { "POST /auth/login": { delay: 1200, body: { access_token: "late", expires_at: "2099-01-01T00:00:00Z", account: "console" } } },
+    });
+    await app.waitFor("id:login-submit");
+    if (password) {
+      await app.waitFor("id:login-password");
+      await app.type("id:login-password", "secret");
+    }
+    await app.press("id:login-submit");
+    await app.waitUntil(() => logins(calls).length === 1);
+    await app.host.send("morph.fixture.navigate", { to: "/connection-remote" });
+    await app.waitFor("id:remote-server-input");
+    await app.wait(1400);
+    expect(app.shows("id:remote-server-input")).toBe(true);
+    expect(app.storage().mistermorph_console_auth_v1).toBeUndefined();
+    expect(calls.some(c => c.path === "/auth/me" || c.path === "/endpoints")).toBe(false);
+  });
+}
+
+test("a passwordless Android server cannot inherit a password or consent to trust the phone", async () => {
+  const { app, calls } = await openLogin({
+    location: "/login?stay=1", password: false,
+    host: { "morph.trust.support": { available: true } },
+    api: { "GET /auth/config": request => ({ body: { password_required: !String(request.url).includes("next.example.org"), device_trust: true } }) },
+  });
+  await app.waitFor("id:login-trust");
+  await app.press("id:login-trust");
+  await app.type("id:login-password", "old draft");
+  await openDialog(app);
+  await app.clear("id:login-server-input");
+  await app.type("id:login-server-input", "https://next.example.org");
+  await app.press("id:login-server-save");
+  await app.waitFor("id:login-server-dialog", { state: "gone" });
+  await app.waitUntil(() => sentTo(calls, "next.example.org").length >= 2);
+  expect(app.count("id:login-password")).toBe(0);
+  expect(app.count("id:login-trust")).toBe(0);
+  await app.press("id:login-submit");
+  await app.waitFor("id:mobile-bottom-nav");
+  expect(logins(calls)).toHaveLength(1);
+  expect(Object.keys(logins(calls)[0].json)).toEqual(["device"]);
+  expect(app.host.calls().some(c => c.name === "morph.trust.enroll")).toBe(false);
 });

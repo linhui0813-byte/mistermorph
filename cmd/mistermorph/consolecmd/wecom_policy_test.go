@@ -106,7 +106,11 @@ func TestWeComConsoleRequiresLiveAuthentication(t *testing.T) {
 	if r.weComBridge(v) != nil {
 		t.Fatal("saved password alone enabled an unauthenticated process")
 	}
-	r.wecomAuthActive = true
+	srv := &server{localRuntime: r}
+	path := writePolicyConfig(t, "console:\n  password: fixture\n")
+	if err := srv.syncAuthFromSavedConfig(context.Background(), path, &policySecretSource{}); err != nil {
+		t.Fatal(err)
+	}
 	if r.weComBridge(v) == nil {
 		t.Fatal("protected bridge unavailable")
 	}
@@ -117,6 +121,13 @@ func TestWeComConsoleRequiresLiveAuthentication(t *testing.T) {
 			t.Fatalf("bridge without %s", k)
 		}
 		v.Set(k, old)
+	}
+	path = writePolicyConfig(t, "console: {}\n")
+	if err := srv.syncAuthFromSavedConfig(context.Background(), path, &policySecretSource{}); err != nil {
+		t.Fatal(err)
+	}
+	if r.weComBridge(v) != nil {
+		t.Fatal("stale runtime config enabled the bridge after clearing the password")
 	}
 }
 

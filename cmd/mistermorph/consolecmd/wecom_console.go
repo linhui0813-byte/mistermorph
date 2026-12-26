@@ -32,8 +32,12 @@ func consoleBridgeAllowed(v *viper.Viper) bool {
 	return v != nil && weComMacSupported && v.GetBool("guard.enabled") && v.GetBool("guard.redaction.enabled") && v.GetBool("memories.enabled") && consolePasswordConfigured(v.GetString("console.password"), v.GetString("console.password_hash"))
 }
 
+func (r *consoleLocalRuntime) weComAuthAllowed(reader *viper.Viper) bool {
+	return r.wecomAuthActive.Load() && consoleBridgeAllowed(reader)
+}
+
 func (r *consoleLocalRuntime) weComBridge(reader *viper.Viper) *wecom.ConsoleBridge {
-	if r == nil || !r.wecomAuthActive || !consoleBridgeAllowed(reader) || r.store == nil || r.consoleExecutionState == nil || r.runner == nil {
+	if r == nil || !r.weComAuthAllowed(reader) || r.store == nil || r.consoleExecutionState == nil || r.runner == nil {
 		return nil
 	}
 	// No raw input logging or provider call during local admission.
@@ -43,7 +47,7 @@ func (r *consoleLocalRuntime) weComBridge(reader *viper.Viper) *wecom.ConsoleBri
 			return false
 		}
 		defer g.release()
-		return consoleBridgeAllowed(g.reader) && usableContext(approvalGuardForGeneration(g), s)
+		return r.weComAuthAllowed(g.reader) && usableContext(approvalGuardForGeneration(g), s)
 	}, Run: r.runWeComConsole, Chat: func(ctx context.Context, text string) (string, error) {
 		g, err := r.captureGeneration()
 		if err != nil {
@@ -51,7 +55,7 @@ func (r *consoleLocalRuntime) weComBridge(reader *viper.Viper) *wecom.ConsoleBri
 		}
 		defer g.release()
 		policy := approvalGuardForGeneration(g)
-		if !consoleBridgeAllowed(g.reader) || !usableContext(policy, text) || ctx.Err() != nil {
+		if !r.weComAuthAllowed(g.reader) || !usableContext(policy, text) || ctx.Err() != nil {
 			return "", errWeComSession
 		}
 		client, route, err := newWeComClient(g.reader, "")
@@ -77,7 +81,7 @@ func (r *consoleLocalRuntime) runWeComConsole(ctx context.Context, ch *wecom.Run
 	}
 	defer gen.release()
 	policy := approvalGuardForGeneration(gen)
-	if ch == nil || ch != r.wecomRuntime.Load() || ch.OwnerSuspended() || !consoleBridgeAllowed(gen.reader) || !usableContext(policy, q.Text) {
+	if ch == nil || ch != r.wecomRuntime.Load() || ch.OwnerSuspended() || !r.weComAuthAllowed(gen.reader) || !usableContext(policy, q.Text) {
 		return "", errWeComSession
 	}
 	var job consoleLocalTaskJob
@@ -151,7 +155,7 @@ func (r *consoleLocalRuntime) enqueueWeComOwner(origin *weComOrigin, gen *consol
 
 func (r *consoleLocalRuntime) weComWorkerContext(parent context.Context, job consoleLocalTaskJob) (context.Context, func(), error) {
 	o := job.weCom
-	if o == nil || o.channel == nil || r.wecomRuntime.Load() != o.channel || o.ctx.Err() != nil || parent.Err() != nil || job.Generation != r.currentGeneration() || job.Trigger.Source != weComTaskSource || !consoleBridgeAllowed(job.Generation.reader) || job.Task != strings.TrimSpace(o.request.Text) {
+	if o == nil || o.channel == nil || r.wecomRuntime.Load() != o.channel || o.ctx.Err() != nil || parent.Err() != nil || job.Generation != r.currentGeneration() || job.Trigger.Source != weComTaskSource || !r.weComAuthAllowed(job.Generation.reader) || job.Task != strings.TrimSpace(o.request.Text) {
 		return nil, nil, errWeComSession
 	}
 	if err := o.channel.CheckConsole(o.ctx, o.request, job.ResumeApprovalID != ""); err != nil {

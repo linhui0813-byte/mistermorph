@@ -299,6 +299,10 @@ func (s *server) handleConsoleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut {
 		s.settingsWriteMu.Lock()
 		defer s.settingsWriteMu.Unlock()
+		if !s.requestAuthCurrent(r) {
+			writeError(w, http.StatusUnauthorized, "console login changed; retry")
+			return
+		}
 	}
 	switch r.Method {
 	case http.MethodGet:
@@ -551,8 +555,11 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 	}
 	passwordChanged := req.NewPassword != nil || req.ClearPassword || devicePasswordChanged(snapshot.Data, serialized)
 	if passwordChanged {
-		if err := s.disableDevices(); err != nil {
-			writeError(w, 503, "device revocation unavailable")
+		// Revoke before committing the configuration. In particular, a failed
+		// revocation must not leave a newly protected console open, even on restart.
+		if err := s.beginPasswordChange(r, newPasswordHash, req.ClearPassword); err != nil {
+			s.logger().Warn("console_sessions_end_failed", "reason", "password_change", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "password not saved; session revocation failed")
 			return
 		}
 	}
@@ -562,11 +569,11 @@ func (s *server) handleConsoleSettingsPut(w http.ResponseWriter, r *http.Request
 	}
 	committed = true
 	if passwordChanged {
-		// Raw edits may contain unresolved references. Without a known new
-		// verifier, keep no session and determine the mark at restart.
-		if err := s.endSessionsForPasswordChange(r, newPasswordHash, req.ClearPassword); err != nil {
-			s.logger().Warn("console_sessions_end_failed", "reason", "password_change", "error", err)
-			writeError(w, http.StatusServiceUnavailable, "password saved; session revocation failed, restart the console")
+		// Also resolve raw changes and resets. An unreadable reference is a
+		// locked console, never permission to bypass login.
+		if err := s.syncAuthFromSavedConfig(context.WithoutCancel(r.Context()), configPath, nil); err != nil {
+			s.logger().Warn("console_auth_sync_failed", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "password saved; login locked until the configuration is repaired")
 			return
 		}
 	}
@@ -1397,21 +1404,45 @@ func currentConsoleSettingsEnvManaged() consoleSettingsEnvManagedPayload {
 	return out
 }
 
+// No bypass, bearer or ticket is valid during the write, or if it fails.
+// A normal locked startup, in contrast, still accepts ordinary repair sessions.
+func (s *server) beginPasswordChange(r *http.Request, newPasswordHash string, cleared bool) error {
+	s.devices.mu.Lock()
+	defer s.devices.mu.Unlock()
+	// Only withAuth can vouch for the saving session. In particular, don't
+	// carry a passwordless bearer or a separately authorized runtime token.
+	if r != nil {
+		_, consoleRequest := r.Context().Value(consoleRequestAuthKey{}).(uint64)
+		if prior := s.authState(); !consoleRequest || prior.disabled() || prior.locked() {
+			r = nil
+		}
+	}
+	s.publishAuthLocked(&consoleAuthState{unavailable: "password change pending", blockSessions: true})
+	s.devices.fence()
+	if c := s.trustChallenges; c != nil {
+		c.mu.Lock()
+		clear(c.pending)
+		c.mu.Unlock()
+	}
+	return s.endSessionsForPasswordChange(r, newPasswordHash, cleared)
+}
+
 // Keep only the ordinary session that saved the new password. A client ID
 // alone does not prove that its other sessions belong to the same caller.
 func (s *server) endSessionsForPasswordChange(r *http.Request, newPasswordHash string, cleared bool) error {
-	if s == nil || s.sessions == nil {
+	store := s.sessions
+	if strings.TrimSpace(s.cfg.stateDir) != "" && (store == nil || store.db == nil) {
+		// An in-memory fallback cannot revoke grants in an unavailable database.
+		return errDevicesUnavailable
+	}
+	if store == nil {
 		return nil
 	}
-	s.devices.mu.Lock()
-	defer s.devices.mu.Unlock()
-	s.devices.fence()
-	store := s.sessions
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	token, _ := bearerToken(r)
-	if newPasswordHash == "" || s.cfg.authDisabled() {
-		token = ""
+	var token string
+	if r != nil && newPasswordHash != "" && !cleared && !s.authState().disabled() {
+		token, _ = bearerToken(r)
 	}
 	if store.db == nil {
 		for hash := range store.sessions {
@@ -1429,8 +1460,16 @@ func (s *server) endSessionsForPasswordChange(r *http.Request, newPasswordHash s
 	if err := clearDeviceTrust(tx); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM console_sessions WHERE ? OR token_hash <> ?`, token == "", tokenHash(token)); err != nil {
+	const revoke = ` WHERE ? OR device_id IS NOT NULL OR token_hash <> ?`
+	if _, err := tx.Exec(`DELETE FROM console_sessions`+revoke, token == "", tokenHash(token)); err != nil {
 		return err
+	}
+	var remaining bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM console_sessions`+revoke+`)`, token == "", tokenHash(token)).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining {
+		return fmt.Errorf("session revocation incomplete")
 	}
 	if err := forgetIdleDevices(context.Background(), tx, store.nowUTC()); err != nil {
 		return err

@@ -257,9 +257,19 @@ func TestTrustedDevicePasswordSave(t *testing.T) {
 	prior := viper.Get("config")
 	viper.Set("config", config)
 	t.Cleanup(func() { viper.Set("config", prior) })
-	_, h := trustServer(t, dir, "fixture")
-	_, enrollment := trustEnroll(t, h)
-	other := trustRequest(t, h, "login", "", map[string]string{"password": "fixture"}, 200)["access_token"].(string)
+	s, h := trustServer(t, dir, "fixture")
+	s.cfg.configPath = config
+	s.limiter.delayMin = 0
+	phone, enrollment := trustEnroll(t, h)
+	login := map[string]any{"password": "fixture", "device": map[string]string{"id": testLaptopID}}
+	other := trustRequest(t, h, "login", "", login, 200)["access_token"].(string)
+	sibling := trustRequest(t, h, "login", "", login, 200)["access_token"].(string)
+	client := newTrustTestKey(t)
+	trustRequest(t, h, "devices/trust", other, map[string]string{"password": "fixture", "public_key": client.public}, 200)
+	liveAuthSave(t, s, other, `{"guard":{"enabled":true}}`)
+	enrollment["access_token"] = trustRequest(t, h, "device/renew", "", trustProof(t, h, phone, enrollment), 200)["access_token"]
+	pending := trustProof(t, h, phone, enrollment)
+	priorAuth := s.authState()
 	req := httptest.NewRequest("PUT", "/api/settings/console", bytes.NewBufferString(`{"new_password":"replacement-fixture"}`))
 	req.Header.Set("Authorization", "Bearer "+other)
 	w := httptest.NewRecorder()
@@ -269,10 +279,126 @@ func TestTrustedDevicePasswordSave(t *testing.T) {
 	}
 	trustRequest(t, h, "me", enrollment["access_token"].(string), nil, 401)
 	trustRequest(t, h, "me", other, nil, 200)
-	trustRequest(t, h, "login", "", map[string]string{"password": "fixture"}, 503)
-	trustRequest(t, h, "devices/trust", other, map[string]string{"password": "fixture", "public_key": newTrustTestKey(t).public}, 503)
+	trustRequest(t, h, "me", sibling, nil, 401)
+	trustRequest(t, h, "login", "", login, 401)
+	trustRequest(t, h, "device/renew", "", pending, 409)
+	trustRequest(t, h, "device/challenge", "", map[string]any{"id": enrollment["device_id"], "nonce": deviceRandom()}, 401)
+	trustRequest(t, h, "devices/trust", other, map[string]string{"password": "fixture", "public_key": client.public}, 403)
+	if err := s.reloadRuntimeConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if trustRequest(t, h, "config", "", nil, 200)["device_trust"] != true {
+		t.Fatal("reload fenced the newly installed verifier")
+	}
+	challenge := trustRequest(t, h, "trust/challenge", "", map[string]string{"device_id": testLaptopID}, 200)
+	nonce := challenge["challenge"].(string)
+	trustRequest(t, h, "trust/login", "", map[string]any{
+		"device": login["device"], "challenge": nonce, "signature": client.sign(t, challenge["server_id"].(string), testLaptopID, nonce),
+	}, 401)
+	stale := httptest.NewRecorder()
+	s.loginClient(stale, sessionDevice{}, priorAuth)
+	if stale.Code != http.StatusServiceUnavailable {
+		t.Fatal("in-flight login accepted the old verifier")
+	}
+	trustRequest(t, h, "devices/trust", other, map[string]string{"password": "replacement-fixture", "public_key": client.public}, 200)
+	pub, _ := x509.MarshalPKIXPublicKey(&phone.PublicKey)
+	fresh := trustRequest(t, h, "login", "", map[string]string{
+		"password": "replacement-fixture", "device_key": b64device.EncodeToString(pub), "device_scope": "http://127.0.0.1:8765/api",
+	}, 200)
+	trustRequest(t, h, "device/renew", "", trustProof(t, h, phone, fresh), 200)
+}
+
+func TestLiveAuthOpenSessionsNeverBecomeAuthenticated(t *testing.T) {
+	consoleUserYAMLConfig(t, "console:\n  password: fixture\n")
+	s, h := trustServer(t, t.TempDir(), "fixture")
+	_, grant := trustEnroll(t, h)
+	liveAuthSave(t, s, grant["access_token"].(string), `{"clear_password":true}`)
 	if trustRequest(t, h, "config", "", nil, 200)["device_trust"] != false {
-		t.Fatal("old verifier can still enroll")
+		t.Fatal("device trust available after clearing")
+	}
+	trustRequest(t, h, "trust/challenge", "", map[string]string{"device_id": testLaptopID}, 409)
+	open := trustRequest(t, h, "login", "", struct{}{}, 200)["access_token"].(string)
+	ticket, _, err := s.streamTickets.Create(time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := httptest.NewRequest(http.MethodPut, "/api/settings/console", bytes.NewBufferString(`{"clear_password":true}`))
+	w := httptest.NewRecorder()
+	s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		liveAuthSave(t, s, open, `{"new_password":"fixture"}`)
+		s.handleConsoleSettings(w, r)
+	})(w, queued)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("queued unauthenticated settings save: status %d", w.Code)
+	}
+	trustRequest(t, h, "me", open, nil, 401)
+	trustRequest(t, h, "renew", open, struct{}{}, 401)
+	trustRequest(t, h, "me", grant["access_token"].(string), nil, 401)
+	if _, ok := s.consumeTicket(ticket); ok {
+		t.Fatal("anonymous ticket crossed the password boundary")
+	}
+	trustEnroll(t, h)
+}
+
+func TestLiveAuthRawPasswordReferenceLocks(t *testing.T) {
+	t.Setenv("HUI217_MISSING_HASH", "")
+	path := consoleUserYAMLConfig(t, "console:\n  password: fixture\n")
+	s, h := trustServer(t, t.TempDir(), "fixture")
+	_, grant := trustEnroll(t, h)
+	liveAuthSave(t, s, grant["access_token"].(string), `{"config_changes":{"console.password_hash":"${HUI217_MISSING_HASH}"}}`)
+	if required, unavailable := liveAuthPasswordRequired(t, s); !required || !unavailable {
+		t.Fatal("missing hash fell back to the previous plaintext password")
+	}
+	if policy := resolveConsoleAuthPolicy(t.Context(), path, "fixture", "", &policySecretSource{}); policy.unavailable == "" {
+		t.Fatal("a restart would expose the old plaintext fallback")
+	}
+	trustRequest(t, h, "me", grant["access_token"].(string), nil, 401)
+	trustRequest(t, h, "login", "", map[string]string{"password": "fixture"}, 503)
+	trustRequest(t, h, "trust/challenge", "", map[string]string{"device_id": testLaptopID}, 503)
+	trustRequest(t, h, "device/challenge", "", map[string]any{"id": grant["device_id"], "nonce": deviceRandom()}, 503)
+}
+
+func TestLiveAuthRawPasswordUsesSavedSecretStore(t *testing.T) {
+	path := consoleUserYAMLConfig(t, "console:\n  password: fixture\n")
+	s := liveAuthServer(t, path, "fixture")
+	s.secretStore = &consoleSettingsTestOSStore{}
+	_, old := liveAuthLogin(t, s, `{"password":"fixture"}`)
+	liveAuthSave(t, s, old, `{"config_changes":{"console.password":"replacement-fixture"}}`)
+	if liveAuthGuarded(s, old) != http.StatusUnauthorized {
+		t.Fatal("raw update retained the saving bearer")
+	}
+	status, fresh := liveAuthLogin(t, s, `{"password":"replacement-fixture"}`)
+	if status != http.StatusOK || fresh == "" {
+		t.Fatalf("saved reference was not used: %d", status)
+	}
+	liveAuthSave(t, s, fresh, `{"reset":["console.password"]}`)
+	if !s.authState().disabled() {
+		t.Fatal("raw password reset did not reopen the console")
+	}
+}
+
+func TestLiveAuthRevocationFailureDoesNotCommit(t *testing.T) {
+	for _, table := range []string{"console_devices", "console_sessions"} {
+		t.Run(table, func(t *testing.T) {
+			const before = "console:\n  password: fixture\n"
+			path := consoleUserYAMLConfig(t, before)
+			s, h := trustServer(t, t.TempDir(), "fixture")
+			trustEnroll(t, h)
+			token := trustRequest(t, h, "login", "", map[string]string{"password": "fixture"}, 200)["access_token"].(string)
+			if _, err := s.sessions.db.Exec(`CREATE TRIGGER deny_delete BEFORE DELETE ON ` + table + ` BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodPut, "/api/settings/console", bytes.NewBufferString(`{"clear_password":true}`))
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if raw, err := os.ReadFile(path); err != nil || string(raw) != before || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("failed revocation: save status %d, read error %v", w.Code, err)
+			}
+			trustRequest(t, h, "me", token, nil, 503)
+			trustRequest(t, h, "renew", token, struct{}{}, 503)
+			trustRequest(t, h, "login", "", map[string]string{"password": "fixture"}, 503)
+		})
 	}
 }
 

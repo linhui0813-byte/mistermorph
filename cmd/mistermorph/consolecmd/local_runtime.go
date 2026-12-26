@@ -144,7 +144,7 @@ type consoleLocalRuntimeGeneration struct {
 
 type consoleLocalRuntime struct {
 	wecomRuntime                atomic.Pointer[wecom.Runtime]
-	wecomAuthActive             bool // Console authentication is a process-start setting.
+	wecomAuthActive             atomic.Bool
 	inspectors                  *consoleInspectors
 	store                       *daemonruntime.ConsoleFileStore
 	taskUpdater                 daemonruntime.TaskUpdater
@@ -221,10 +221,10 @@ func newConsoleLocalRuntimeWithContext(ctx context.Context, cfg serveConfig, rea
 		return nil, err
 	}
 	out := &consoleLocalRuntime{
-		wecomAuthActive:       !cfg.authDisabled(),
 		inspectors:            inspectors,
 		managedRuntimeRunning: map[string]bool{},
 	}
+	out.wecomAuthActive.Store(!cfg.authDisabled() && !cfg.authLocked())
 	out.consoleExecutionState = newConsoleExecutionState(out.expirePendingApproval, out.closePendingApproval)
 	out.consoleExecutionState.onDrop = out.handleDroppedTaskJob
 	workersCtx := out.workersCtx
@@ -3354,7 +3354,7 @@ func (r *consoleLocalRuntime) runTask(ctx context.Context, conversationKey strin
 	}
 	reactTool := newConsoleMessageReactTool(r.store, r.streamHub, job)
 	reg := bundle.taskRuntime.BaseRegistry.Clone()
-	if ownerRun && !soloRun && consoleAsksUser(job.Trigger) &&
+	if ownerRun && !soloRun && consoleAsksUser(job.Trigger) && r.wecomAuthActive.Load() &&
 		consolePasswordConfigured(generation.reader.GetString("console.password"), generation.reader.GetString("console.password_hash")) {
 		if err := r.installWeComContactSend(ctx, reg, job); err != nil {
 			return nil, nil, err

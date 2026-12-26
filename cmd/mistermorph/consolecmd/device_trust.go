@@ -35,7 +35,7 @@ var b64device = base64.RawURLEncoding.Strict()
 type deviceAuthority struct {
 	mu      sync.Mutex
 	once    sync.Once
-	fenced  bool // the restart-scoped password verifier is stale
+	fenced  bool // deny issuance until revocation and policy installation both succeed
 	key     *ecdsa.PrivateKey
 	pending map[string]deviceFlight
 }
@@ -46,7 +46,7 @@ func (a *deviceAuthority) available() bool {
 	return a.key != nil
 }
 
-// Called with the authority locked. Both protocols use the same restart-scoped verifier.
+// Called with the authority locked. Both protocols share the same password policy.
 func (a *deviceAuthority) fence() {
 	a.fenced = true
 	a.key = nil
@@ -74,63 +74,70 @@ func (s *server) initDevices() {
 		if s.trustChallenges == nil {
 			s.trustChallenges = newTrustChallenges()
 		}
-		// An unreadable configuration is not a password removal. Keep the
-		// identity and grants at rest, but never activate them while locked.
-		if a.fenced || s.cfg.authLocked() || s.sessions == nil || s.sessions.db == nil {
-			return
-		}
-		db := s.sessions.db
-		tx, err := db.Begin()
-		if err != nil {
-			return
-		}
-		defer tx.Rollback()
-		var der, epoch []byte
-		err = tx.QueryRow(`SELECT signing_key,password_epoch FROM console_device_identity WHERE singleton=1`).Scan(&der, &epoch)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return
-		}
-		if s.cfg.authDisabled() {
-			if err = clearDeviceTrust(tx); err == nil {
-				_ = tx.Commit()
-			}
-			return
-		}
-		if s.password == nil {
-			return
-		}
-		verifier := sha256.Sum256([]byte(deviceDomain + "epoch\x00" + s.password.hash + "\x00" + s.password.plain))
-		if len(der) == 0 || bcrypt.CompareHashAndPassword(epoch, verifier[:]) != nil {
-			if _, err = tx.Exec(`DELETE FROM console_devices`); err != nil {
-				return
-			}
-			epoch, err = bcrypt.GenerateFromPassword(verifier[:], bcrypt.DefaultCost)
-			if err != nil {
-				return
-			}
-			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				return
-			}
-			der, err = x509.MarshalECPrivateKey(key)
-			if err != nil {
-				return
-			}
-			if _, err = tx.Exec(`INSERT OR REPLACE INTO console_device_identity VALUES(1,?,?)`, der, epoch); err != nil {
-				return
-			}
-		}
-		key, err := x509.ParseECPrivateKey(der)
-		if err != nil || key.Curve != elliptic.P256() || tx.Commit() != nil {
-			return
-		}
-		a.pending = make(map[string]deviceFlight)
-		a.key = key
+		s.initDevicesLocked(s.authState())
 	})
 }
 
-// The existing Console verifier is restart-scoped. Fence old enrollments from
-// the instant a password edit is saved until that verifier has been replaced.
+// Called under devices.mu on startup and after a password save. Never reuse
+// an old key for a new verifier or rotate it on an unrelated settings save.
+func (s *server) initDevicesLocked(auth consoleAuthState) {
+	a := &s.devices
+	// An unreadable configuration is not a password removal. Keep the
+	// identity and grants at rest, but never activate them while locked.
+	if a.fenced || auth.locked() || s.sessions == nil || s.sessions.db == nil {
+		return
+	}
+	db := s.sessions.db
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	var der, epoch []byte
+	err = tx.QueryRow(`SELECT signing_key,password_epoch FROM console_device_identity WHERE singleton=1`).Scan(&der, &epoch)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if auth.disabled() {
+		if err = clearDeviceTrust(tx); err == nil {
+			_ = tx.Commit()
+		}
+		return
+	}
+	if auth.verifier == nil {
+		return
+	}
+	verifier := sha256.Sum256([]byte(deviceDomain + "epoch\x00" + auth.verifier.hash + "\x00" + auth.verifier.plain))
+	if len(der) == 0 || bcrypt.CompareHashAndPassword(epoch, verifier[:]) != nil {
+		if _, err = tx.Exec(`DELETE FROM console_devices`); err != nil {
+			return
+		}
+		epoch, err = bcrypt.GenerateFromPassword(verifier[:], bcrypt.DefaultCost)
+		if err != nil {
+			return
+		}
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return
+		}
+		der, err = x509.MarshalECPrivateKey(key)
+		if err != nil {
+			return
+		}
+		if _, err = tx.Exec(`INSERT OR REPLACE INTO console_device_identity VALUES(1,?,?)`, der, epoch); err != nil {
+			return
+		}
+	}
+	key, err := x509.ParseECPrivateKey(der)
+	if err != nil || key.Curve != elliptic.P256() || tx.Commit() != nil {
+		return
+	}
+	a.pending = make(map[string]deviceFlight)
+	a.key = key
+}
+
+// A password edited outside Settings has not been installed in the console.
+// Keep issuance fenced even if persistent revocation fails.
 func (s *server) disableDevices() error {
 	a := &s.devices
 	a.mu.Lock()
@@ -154,8 +161,17 @@ func clearDeviceTrust(tx *sql.Tx) error {
 	if _, err := tx.Exec(`DELETE FROM console_devices`); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE console_clients SET trust_key = '', trusted_at = '', trust_expires_at = '' WHERE trust_key <> ''`)
-	return err
+	if _, err := tx.Exec(`UPDATE console_clients SET trust_key = '', trusted_at = '', trust_expires_at = '' WHERE trust_key <> ''`); err != nil {
+		return err
+	}
+	var remaining bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM console_devices) OR EXISTS(SELECT 1 FROM console_clients WHERE trust_key <> '')`).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining {
+		return errors.New("device revocation incomplete")
+	}
+	return nil
 }
 
 func deviceKey(b []byte) *ecdsa.PublicKey {
@@ -206,11 +222,11 @@ func deviceUnavailable(w http.ResponseWriter) {
 
 func deviceRejected(w http.ResponseWriter) { writeError(w, 401, "device rejected") }
 
-func (s *server) enrollDevice(w http.ResponseWriter, r *http.Request, encoded, scope string) {
+func (s *server) enrollDevice(w http.ResponseWriter, r *http.Request, encoded, scope string, auth consoleAuthState) {
 	a := &s.devices
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.key == nil {
+	if a.key == nil || auth != s.authState() {
 		deviceUnavailable(w)
 		return
 	}
@@ -517,21 +533,28 @@ func (s *server) logoutDevice(token string) bool {
 
 // Bind derived permissions to the issuing session, without retaining its bearer.
 func (s *server) ticketParent(r *http.Request) string {
-	if t, ok := bearerToken(r); ok && !s.cfg.authDisabled() {
+	if t, ok := bearerToken(r); ok && !s.authState().disabled() {
 		return tokenHash(t)
 	}
 	return ""
 }
 
+// Runtime streams use server.auth_token, independently of console login.
+const runtimeStreamParent = "runtime"
+
 func (s *server) parentActive(hash string) bool {
-	if hash == "" {
+	switch hash {
+	case runtimeStreamParent:
 		return true
+	case "":
+		// A ticket issued on an open console is not an authenticated session.
+		return s.authState().disabled()
 	}
-	if s.sessions == nil {
+	if s.sessions == nil || s.authState().blockSessions {
 		return false
 	}
 	_, ok, _ := s.sessions.checkHash(hash, s.devices.available())
-	return ok
+	return ok && !s.authState().blockSessions
 }
 
 func (s *server) consumeTicket(ticket string) (string, bool) {

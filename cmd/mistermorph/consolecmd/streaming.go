@@ -695,7 +695,7 @@ func (s *server) handleRuntimeStreamWebSocket(w http.ResponseWriter, r *http.Req
 	}
 	frames, unsubscribe := s.localRuntime.streamHub.Subscribe(taskID)
 	defer unsubscribe()
-	s.serveStreamWebSocket(w, r, taskID, frames, "")
+	s.serveStreamWebSocket(w, r, taskID, frames, runtimeStreamParent)
 }
 
 func (s *server) serveStreamWebSocket(
