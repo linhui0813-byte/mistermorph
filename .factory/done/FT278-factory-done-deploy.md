@@ -51,3 +51,9 @@ fix:
 notes:
 - Builder cleanup: nothing to remove. The build worktree was idle, with no build lock or task files.
 - Review cleanup: removed the isolated plugin copy, reference snapshots, rollout home and test logs from review/tmp/review-FT278/. Removed the review-FT278 worktree. Nothing else was this task's. The shared Go 1.25.5 toolchain and earlier download files in review/tools/ and review/ were left in place; ownership was not certain. review/outside was left as found.
+
+## factory · 2026-12-26 11:49
+
+Merged the independently reviewed `ec22f966d43138399b083d7ca773649c1737319c` into `release/hui-v0.3.182` at `2c971e22ae3715b5c395c7cc043b999743551250`, tagged `v0.3.183`. Verified the remote branch and annotated tag. No linked issues or PRs to close. Branch retained. No installs.
+
+The merge tree matches the reviewed head. The integration patch applied to a disposable plugin copy. All 13 offline rollout tests, the board renderer integration, JavaScript interactions and compact layout checks passed. Formatting was clean, go vet passed, and all 179 Go packages with tests passed on the merged tree. No live deployment or plugin changes. Deploy remains disabled without a trusted adapter and current authorization.
