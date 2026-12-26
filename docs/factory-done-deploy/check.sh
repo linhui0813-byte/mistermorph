@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 case ${TMPDIR:?} in /*) ;; *) exit 2 ;; esac
+sh check-portable.sh
 home=$(mktemp -d "$TMPDIR/rollout.XXXXXXXX")
 trap 'rm -rf "$home"' EXIT
 env -i HOME="$home" PATH="$PATH" TMPDIR="$home" XDG_CACHE_HOME="$home/cache" \
