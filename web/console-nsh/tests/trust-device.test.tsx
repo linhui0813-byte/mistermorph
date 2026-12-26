@@ -6,24 +6,27 @@ const auth = "mistermorph_console_auth_v1";
 const expires = new Date(Date.now() + 86400000).toISOString();
 const kv = { [auth]: JSON.stringify({ token: "still-valid", expiresAt: expires, account: "console" }) };
 
-test("a 503 during validation locks the workspace without deleting a good session; retry checks it again", async () => {
-  let offline = true;
-  const { app, calls } = await openConsole({ password: true, kv, location: "/e/default/todo",
-    api: { "GET /auth/me": () => offline ? { status: 503, body: {} } : { body: { account: "console", expires_at: expires } } } });
-  await app.waitUntil(() => calls.some(c => c.path === "/auth/me"));
-  await app.waitFor("id:login-password");
-  expect(app.host.calls().some((c: {name:string;data:any}) => c.name === "morph.kv.set" && c.data?.key === auth && !c.data.value)).toBe(false);
-  expect(calls.some(c => c.path === "/endpoints")).toBe(false);
-  offline = false;
-  await app.press("id:session-retry");
-  await app.waitFor("id:nav-todo");
-  expect(calls.some(c => c.path === "/auth/login")).toBe(false);
-});
-
 const root = "http://127.0.0.1:8765";
 const mobile = { mistermorph_console_server_v1: root };
 const native = { "morph.device.identity": {status:"none"}, "morph.device.support": {storage:true,trust:true}, "morph.device.load": { status: "none" }, "morph.device.resume": { status: "none" }, "morph.device.save": true, "morph.device.clear": true, "morph.device.forget": {status:"none"} };
 const capable = { "GET /auth/config": { body: { password_required: true, device_trust: true } } };
+test("Hui: a 503 locks the workspace without deleting the restored session; retry checks it again", async () => {
+  let offline = true;
+  const { app, calls } = await openConsole({
+    platform: "android", password: true, kv: mobile, location: "/e/default/settings/general",
+    host: { ...native, "morph.device.load": { status: "ok", value: kv[auth] } },
+    api: { "GET /auth/me": () => offline ? { status: 503, body: {} } : { body: { account: "console", expires_at: expires } } },
+  });
+  await app.waitFor("id:session-retry");
+  expect(app.count("id:settings-logout")).toBe(0);
+  expect(app.host.calls().some(c => c.name === "morph.device.clear" || c.name === "morph.device.forget")).toBe(false);
+  expect(calls.some(c => c.path === "/endpoints")).toBe(false);
+  offline = false;
+  await app.press("id:session-retry");
+  await app.waitFor("id:settings-logout");
+  expect(calls.some(c => c.path === "/auth/login")).toBe(false);
+});
+
 test("only Hui with a capable server and a deliberate choice requests a device key", async () => {
  const {app,calls}=await openConsole({platform:"android",kv:mobile,location:"/login",password:true,
  host:{...native,"morph.device.prepare":{key:"fixture-public"},"morph.device.commit":true},api:{...capable,
@@ -251,8 +254,8 @@ test("a switch clears the password, targets the old server once and warns if it 
   await app.press("id:login-server-save");
   await app.waitFor("id:login-server-dialog",{state:"gone"});
   expect(app.storage().mistermorph_console_server_v1).toBe("https://next.example.org");
-  expect(app.value("id:login-password")).toBe("");
   await app.waitFor("id:trust-device");
+  expect(app.value("id:login-password")).toBe("");
   await app.waitFor("text:Off · Only turn on for your personal phone.");
   await app.waitFor(warning, {timeout:1500});
   const forget = app.host.calls().filter(c=>c.name==="morph.device.forget");
@@ -335,6 +338,23 @@ test("a different server key at the saved address cannot trigger a password post
 // These are the native outcomes of HTTP 401/403, 404/405, 503 or a failed
 // exchange. No unverified server answer can authorize a password downgrade.
 const paired = { ...native, "morph.device.identity": { status: "existing" } };
+test("Hui: losing /auth/me after a signed resume never opens a workspace or forgets the pairing", async () => {
+  let offline = true;
+  const { app, calls } = await openConsole({
+    platform: "android", kv: mobile, location: settings,
+    host: { ...paired, "morph.device.resume": resumed },
+    api: { ...passwordless, "GET /auth/me": () => offline ? { error: "401 unauthorized" } : { body: { account: "console", expires_at: expires } } },
+  });
+  await app.waitFor("id:session-retry");
+  expect(app.count("id:settings-logout")).toBe(0);
+  expect(calls.some(c => c.path === "/endpoints" || c.path === "/setup/integrity")).toBe(false);
+  offline = false;
+  await app.press("id:session-retry");
+  await app.waitFor("id:settings-logout");
+  expect(calls.some(c => c.path === "/auth/login")).toBe(false);
+  expect(app.host.calls().some(c => c.name === "morph.device.forget")).toBe(false);
+});
+
 for (const status of ["rejected", "unsupported", "retry", "unexpected"]) {
   test(`saved pairing blocks keyboard password submission on ${status}, then verifies the original server`, async () => {
     let restored = false;
@@ -379,6 +399,7 @@ test("logged out restart: failed forget keeps the fence; confirmed local removal
   expect(app.enabled("id:login-submit")).toBe(false);
   await app.press("id:device-forget");
   await app.waitFor("text:Removed from this phone only.");
+  await app.waitFor("id:login-password");
   expect(app.value("id:login-password")).toBe("");
   expect(calls.filter(c=>c.path==="/auth/login").length).toBe(0);
   await app.type("id:login-password","secret");

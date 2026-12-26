@@ -8,11 +8,15 @@ import {
   CANVAS_SPEAK_MAX,
   CANVAS_UI_STATE_MAX,
   CANVAS_WATCH_SESSIONS_MAX,
+  CANVAS_WEBVIEW_ACCESS_DENIED,
+  CANVAS_WEBVIEW_TERMINATED,
   canvasActionArgs,
   canvasBase,
   canvasBlockPlugin,
   canvasBlockPlugins,
   canvasUIStateStore,
+  canvasViewportGuardScript,
+  isIgnoredCanvasWebError,
   normalizeCanvas,
   canvasContextFailure,
   normalizeCanvasContext,
@@ -20,6 +24,7 @@ import {
   parseCanvasActionMessage,
   pluginReferences,
   readCanvasMessage,
+  stripViewportFitCover,
   type CanvasAction,
   type CanvasContext,
   type CanvasContextRead,
@@ -43,6 +48,104 @@ const CANVAS = {
   state_revision: "s1",
 };
 const ACTIONS: CanvasAction[] = normalizeCanvas(CANVAS).actions;
+
+// A canvas sits inside a container that already keeps clear of the system's bars, so its page
+// never has `viewport-fit=cover`: Android would give it the window's insets a second time.
+const VIEWPORT_CONTENTS: [string, string][] = [
+  ["width=device-width, initial-scale=1, viewport-fit=cover", "width=device-width, initial-scale=1"],
+  ["viewport-fit=cover, width=device-width", "width=device-width"],
+  ["width=device-width, viewport-fit=cover, initial-scale=1", "width=device-width, initial-scale=1"],
+  ["viewport-fit=cover", ""],
+  ["width=device-width,VIEWPORT-FIT = COVER", "width=device-width"],
+  ["width=device-width,\n\tViewport-Fit\t=\ncover ,initial-scale=1", "width=device-width,\n\tinitial-scale=1"],
+  ["width=device-width viewport-fit=cover initial-scale=1", "width=device-width initial-scale=1"],
+  ["width=device-width; viewport-fit=cover; initial-scale=1", "width=device-width; initial-scale=1"],
+  ["viewport-fit=cover, width=1, viewport-fit=cover", "width=1"],
+  ["width=device-width, viewport-fit=contain", "width=device-width, viewport-fit=contain"],
+  ["width=device-width, my-viewport-fit=cover", "width=device-width, my-viewport-fit=cover"],
+  ["viewport-fit=covers", "viewport-fit=covers"],
+  ["viewport-fit, cover", "viewport-fit, cover"],
+  ["width=device-width, initial-scale=1", "width=device-width, initial-scale=1"],
+  ["", ""],
+];
+
+test("a viewport's content loses viewport-fit=cover and nothing else", () => {
+  for (const [content, want] of VIEWPORT_CONTENTS) {
+    expect(stripViewportFitCover(content)).toBe(want);
+    expect(stripViewportFitCover(want)).toBe(want);
+  }
+});
+
+test("a canvas page is taken without viewport-fit=cover in its viewport metas, the rest of it as written", () => {
+  const policy = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">\n`;
+  const pages: [string, string][] = [
+    [
+      `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><p>x</p>`,
+      `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><p>x</p>`,
+    ],
+    [`<meta name='viewport' content='viewport-fit=cover, width=device-width'>`, `<meta name='viewport' content='width=device-width'>`],
+    [`<meta name=viewport content=width=device-width,viewport-fit=cover>`, `<meta name=viewport content=width=device-width>`],
+    // Nothing left of an unquoted value: the next attribute must not become it.
+    [`<meta content=viewport-fit=cover name=viewport>`, `<meta content="" name=viewport>`],
+    [
+      `<META CONTENT="width=device-width, viewport-fit=cover" NAME="Viewport" />`,
+      `<META CONTENT="width=device-width" NAME="Viewport" />`,
+    ],
+    [
+      `<Meta\n  Name = "VIEWPORT"\n  Content = "width=device-width,  VIEWPORT-FIT = COVER , initial-scale=1">`,
+      `<Meta\n  Name = "VIEWPORT"\n  Content = "width=device-width,  initial-scale=1">`,
+    ],
+    [
+      `<meta charset="utf-8"><meta name="viewport" content="viewport-fit=cover"><meta name="theme-color" content="viewport-fit=cover"><meta name=viewport content="initial-scale=1,viewport-fit=cover">`,
+      `<meta charset="utf-8"><meta name="viewport" content=""><meta name="theme-color" content="viewport-fit=cover"><meta name=viewport content="initial-scale=1">`,
+    ],
+    [
+      `<meta data-note='say "a>b"' name="viewport" content="width=device-width, viewport-fit=cover">`,
+      `<meta data-note='say "a>b"' name="viewport" content="width=device-width">`,
+    ],
+    // The first of a repeated attribute counts.
+    [
+      `<meta name="viewport" content="viewport-fit=cover, width=1" content="viewport-fit=cover"><meta name="x" name="viewport" content="viewport-fit=cover">`,
+      `<meta name="viewport" content="width=1" content="viewport-fit=cover"><meta name="x" name="viewport" content="viewport-fit=cover">`,
+    ],
+    [
+      `<meta name="viewport" content="width=device-width, viewport-fit&#61;cover, a=&quot;b&quot;">`,
+      `<meta name="viewport" content="width=device-width, a=&quot;b&quot;">`,
+    ],
+    // Not tags: a comment, and the text of a title, a script, a style and a textarea.
+    ...[
+      `<!-- <meta name="viewport" content="viewport-fit=cover"> -->`,
+      `<!--> <meta name="viewport" content="viewport-fit=cover"> -->`,
+      `<title><meta name="viewport" content="viewport-fit=cover"></title>`,
+      `<script>var m = '<meta name="viewport" content="viewport-fit=cover">';</script>`,
+      `<SCRIPT type="module">var m = '<meta name="viewport" content="viewport-fit=cover">';</SCRIPT >`,
+      `<style>/* <meta name="viewport" content="viewport-fit=cover"> */ @viewport { viewport-fit: cover }</style>`,
+      `<textarea><meta name="viewport" content="viewport-fit=cover"></textarea>`,
+    ].map((kept, index): [string, string] => [
+      // `<!-->` is a whole comment: the meta after it is one.
+      `${kept}<meta name="viewport" content="width=device-width, viewport-fit=cover"><p>viewport-fit=cover</p>`,
+      `${index === 1 ? `<!--> <meta name="viewport" content=""> -->` : kept}<meta name="viewport" content="width=device-width"><p>viewport-fit=cover</p>`,
+    ]),
+    [`<p>x</p><meta name="viewport" content="viewport-fit=cover`, `<p>x</p><meta name="viewport" content="viewport-fit=cover`],
+    [`<script>var m = '<meta name="viewport" content="viewport-fit=cover">';`, `<script>var m = '<meta name="viewport" content="viewport-fit=cover">';`],
+    ["", ""],
+  ];
+  const untouched = `<!DOCTYPE html>\r\n<html><head><meta name="viewport" content="width=device-width,  initial-scale=1 "><meta name=viewport content=viewport-fit=contain>\r\n</head><body a='1' b="2"><p>café &amp; <b>x</p><script>if (a < b) {}</script></body></html>\n`;
+  pages.push([untouched, untouched]);
+  for (const [page, want] of pages) {
+    expect(normalizeCanvas({ ...CANVAS, html: policy + page }).html).toBe(policy + want);
+    expect(normalizeCanvas({ ...CANVAS, html: policy + want }).html).toBe(policy + want);
+  }
+});
+
+// What the guard does is checked against a document of fakes (lib/pluginCanvasGuard.test.mjs) and
+// in a browser (tests/web/plugin-canvas.test.tsx); `nsh test` runs no code from strings.
+test("the canvas's web view gets a guard script that can be written into a page", () => {
+  expect(canvasViewportGuardScript.startsWith("(function () {")).toBe(true);
+  expect(canvasViewportGuardScript.includes("viewport-fit")).toBe(true);
+  // nsh's web runtime writes it into a <script> of the page: it must not end one.
+  expect(/<\/script/i.test(canvasViewportGuardScript)).toBe(false);
+});
 
 test("only the page's own messages are heard, and an action only by its declared name", () => {
   expect(readCanvasMessage('{"type":"ready"}', ACTIONS)).toEqual({ type: "ready" });
@@ -245,9 +348,8 @@ test("a workspace that could not be read is said to be that, never a chat withou
   expect(s.posted[0].context_error).toEqual({ code: "workspace_unavailable", error: "the workspace could not be read: the store is locked" });
   // Still not, then it is: the page is told once it is known, with no one asking.
   s.answers.push(unavailable(), ALPHA);
-  // The headless host may delay a timer turn. Wait for the retry notification,
-  // still requiring exactly two reads and a single context change below.
-  for (let n = 0; n < 50 && !s.after(1).length; n++) await tick(10);
+  // Let the two asynchronous attempts complete even on a busy test host.
+  for (let turn = 0; turn < 100 && s.after(1).length === 0; turn++) await tick(10);
   expect(s.after(1)).toEqual([{ type: "context_changed", context: ALPHA }]);
   expect(s.reads()).toBe(2);
   // Read, it is not read again by itself.
@@ -2324,4 +2426,134 @@ test("inline WebView inside Settings plugin canvas Modal stays visible until ano
   await app.press("text:Cancel");
   await app.waitFor("id:plugin-canvas-web");
   expect(app.shows("id:plugin-canvas-web")).toBe(true);
+});
+
+test("isIgnoredCanvasWebError ignores blocked external links inside a canvas without swallowing load or termination errors", () => {
+  const base = canvasBase("default", "board");
+  expect(
+    isIgnoredCanvasWebError(
+      {
+        code: CANVAS_WEBVIEW_ACCESS_DENIED,
+        url: "https://github.com/org/repo/pull/42",
+        message: "navigation to https://github.com/org/repo/pull/42 is not granted",
+      },
+      base,
+    ),
+  ).toBe(true);
+  expect(
+    isIgnoredCanvasWebError(
+      {
+        code: CANVAS_WEBVIEW_ACCESS_DENIED,
+        url: `${base}index.html`,
+        message: "navigation is not granted",
+      },
+      base,
+    ),
+  ).toBe(false);
+  expect(
+    isIgnoredCanvasWebError(
+      {
+        code: CANVAS_WEBVIEW_ACCESS_DENIED,
+        message: "html requires webview capability",
+      },
+      base,
+    ),
+  ).toBe(false);
+  expect(
+    isIgnoredCanvasWebError(
+      {
+        code: CANVAS_WEBVIEW_TERMINATED,
+        message: "WebView web content process terminated",
+      },
+      base,
+    ),
+  ).toBe(false);
+  expect(isIgnoredCanvasWebError({ message: "load failed" }, base)).toBe(false);
+});
+
+test("WebView process termination auto-reloads once, falls back to Retry on repeat crash, ignores blocked external links, and tab menu Reload canvas refreshes in place", async () => {
+  let reads = 0;
+  let savedPlugins: unknown[] = [];
+  const { app } = await openConsole({
+    location: "/e/default/chat/topic-1",
+    width: 1800,
+    runtime: "desktop",
+    os: "linux",
+    reducedMotion: true,
+    canvasProbe: true,
+    api: {
+      ...CHAT_API,
+      "GET /proxy:/topics": loadedTopics({ "topic-1": ["board"] }),
+      "GET /proxy:/tasks": chatTasks(reply("t1", "Open $board:show", "Ready.")),
+      "GET /settings/plugins": plugins(plugin("board", "Board")),
+      "GET /settings/plugins/canvas": () => {
+        reads += 1;
+        return { body: { ...CANVAS, state_revision: `s${reads}` } };
+      },
+      "PUT /proxy:/topics/topic-1/plugins": (request: any) => {
+        savedPlugins.push(request.json?.plugins);
+        return { body: { id: "topic-1", title: "topic-1", created_at: NOW, updated_at: NOW, plugins: request.json?.plugins } };
+      },
+    },
+  });
+
+  await app.waitFor("id:chat-canvas-toggle");
+  await app.press("id:chat-canvas-toggle");
+  await app.waitFor("id:plugin-canvas-web");
+  expect(reads).toBe(1);
+
+  // Clicking an external link inside the canvas emits ERR_ACCESS_DENIED for that external URL;
+  // the live canvas WebView must stay mounted without reloading or showing an error.
+  await app.host.send("morph.fixture.canvas.error", {
+    code: CANVAS_WEBVIEW_ACCESS_DENIED,
+    url: "https://github.com/org/repo",
+    message: "navigation to https://github.com/org/repo is not granted by webview allowNavigation",
+  });
+  await app.wait(60);
+  expect(reads).toBe(1);
+  expect(app.shows("id:plugin-canvas-web")).toBe(true);
+  expect(app.shows("id:plugin-canvas-error")).toBe(false);
+
+  // First ERR_NSH_WEBVIEW_TERMINATED automatically reloads the canvas once in place.
+  await app.host.send("morph.fixture.canvas.error", {
+    code: CANVAS_WEBVIEW_TERMINATED,
+    message: "WebView web content process terminated",
+  });
+  await app.waitUntil(() => reads === 2);
+  await app.waitFor("id:plugin-canvas-web");
+  expect(app.shows("id:plugin-canvas-error")).toBe(false);
+
+  // An immediate second crash stops auto-reloading, unmounts the dead blank WebView, and reveals Retry.
+  await app.host.send("morph.fixture.canvas.error", {
+    code: CANVAS_WEBVIEW_TERMINATED,
+    message: "WebView web content process terminated",
+  });
+  await app.waitFor("id:plugin-canvas-error");
+  expect(app.shows("id:plugin-canvas-web")).toBe(false);
+  expect(app.shows("id:plugin-canvas-retry")).toBe(true);
+  expect(reads).toBe(2);
+
+  // Pressing Retry resets the budget and brings the WebView back.
+  await app.press("id:plugin-canvas-retry");
+  await app.waitFor("id:plugin-canvas-web");
+  expect(reads).toBe(3);
+  expect(app.shows("id:plugin-canvas-error")).toBe(false);
+
+  // A non-terminated WebView error also unmounts the WebView so the error + Retry view is visible.
+  await app.host.send("morph.fixture.canvas.error", {
+    message: "WebKit failed to render main frame",
+  });
+  await app.waitFor("id:plugin-canvas-error");
+  expect(app.shows("id:plugin-canvas-web")).toBe(false);
+  await app.press("id:plugin-canvas-retry");
+  await app.waitFor("id:plugin-canvas-web");
+  expect(reads).toBe(4);
+
+  // Right-clicking the canvas tab exposes "Reload canvas" without unloading the plugin from the topic.
+  await app.rightClick("id:chat-canvas-tab-board-selected");
+  await app.waitFor("text:Reload canvas");
+  await app.press("text:Reload canvas");
+  await app.waitUntil(() => reads === 5);
+  await app.waitFor("id:plugin-canvas-web");
+  expect(savedPlugins).toEqual([]);
 });

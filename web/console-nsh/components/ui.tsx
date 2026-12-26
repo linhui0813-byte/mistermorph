@@ -23,7 +23,7 @@ import {
 } from "nsh/base";
 import { translate } from "../lib/core/context.js";
 import { dismissNotice, isNetworkErrorMessage, noticeState, pushNotice } from "../lib/core/notices.js";
-import { CAPSULE_DARK_CLASS, CAPSULE_GAP, CAPSULE_ITEM_SIZE, CAPSULE_PAD, capsuleClass, FIELD_FOCUS, FIELD_FOCUS_TRANSITION, SWITCH_THUMB_CLASS, SWITCH_THUMB_CORNERS, SWITCH_TRACK_CLASS, SWITCH_TRACK_CORNERS, switchThumbStyle } from "./capsuleLook";
+import { CAPSULE_DARK_CLASS, CAPSULE_GAP, CAPSULE_ITEM_SIZE, CAPSULE_PAD, capsuleClass, FIELD_FOCUS, FIELD_FOCUS_TRANSITION, FILTER_DESKTOP_HEIGHT, FILTER_MOBILE_HEIGHT, filterFieldSize, SWITCH_THUMB_CLASS, SWITCH_THUMB_CORNERS, SWITCH_TRACK_CLASS, SWITCH_TRACK_CORNERS, switchThumbStyle } from "./capsuleLook";
 import { CARD_CORNERS, CONTINUOUS, CONTROL_CORNERS, cornersClass, fittingRadius, nestedRadius, POPOVER_CORNERS, RADIUS, WEB_SAFE_CONTINUOUS } from "./corners";
 import { drawFabMark, FAB_MARK, FAB_MARK_SIZE, type FabMarkCorner } from "./fabMark";
 import { FILLED_ICONS, ICONS, type IconName } from "./icons";
@@ -639,6 +639,12 @@ export function BusyBeam(props: {
   border?: number;
   /** The box's corner radius (default the controls' 8pt; a circle button's: half its side). */
   radius?: number;
+  /**
+   * The box's corners are continuous (`corner-squircle`), so the beam follows their curve: by
+   * default for the default radius (`CONTROL_CORNERS`), and not for a `radius` given, which is a
+   * pill's or a circle's unless this says otherwise.
+   */
+  continuous?: boolean;
   testID?: string;
 }) {
   const variant = () => BUTTON_VARIANTS[props.variant ?? "primary"];
@@ -650,6 +656,7 @@ export function BusyBeam(props: {
         track={variant().loadingTrack ? String(token(variant().loadingTrack!)) : undefined}
         border={props.border ?? (variant().loadingTrack ? 0 : variant().loadingBox ? 0.5 : 1)}
         radius={props.radius ?? RADIUS.control}
+        continuous={props.continuous ?? props.radius === undefined}
         testID={props.testID}
       />
     </If>
@@ -785,7 +792,8 @@ export function busyLook(variant: ButtonVariant = "primary"): { box: string; tex
 /** A selected solid button: the toggles' soft blue under ink (`bg-selection`), with none of the solid fills. */
 const SELECTED_SOLID_BOX = "border-[0.5px] border-transparent";
 
-const PillButtonScope = context<boolean>(false);
+/** Context allowing capsule bars, banners, and pill fields to default descendant `Button`s to `rounded-full`. */
+export const PillButtonScope = context<boolean>(false);
 
 /** The console's button: one command, any input. */
 export function Button(props: ButtonProps) {
@@ -817,7 +825,7 @@ export function Button(props: ButtonProps) {
   const wraps = () => (!!props.wrap || textEnlarged()) && !glyphFace();
   const square = () => !!props.iconOnly || (!!props.icon && !!props.label);
   const sizeKey = () => props.size ?? "md";
-  const isPill = () => (props.pill ?? ((glyphFace() && !props.block) || Boolean(actions) || pillScope)) && !wraps();
+  const isPill = () => props.pill ?? (!props.wrap && (Boolean(actions) || pillScope));
   const corners = () => (isPill() ? "rounded-full" : size().corners);
   const beamRadius = () => (isPill() ? BUTTON_HEIGHTS[sizeKey()] / 2 : size().radius);
   // The tooltip: a glyph's label (what it would have read), else the title.
@@ -859,6 +867,7 @@ export function Button(props: ButtonProps) {
         variant={props.variant}
         short={props.size === "xs" || props.size === "xxs"}
         radius={beamRadius()}
+        continuous={!isPill()}
         testID={props.testID ? `${props.testID}-loading` : undefined}
       />
       <If when={props.icon}>
@@ -952,7 +961,7 @@ const CLEAR_SIZES = { md: 32, sm: 28, xs: 24 } as const;
 const clearRadius = (size: keyof typeof CLEAR_SIZES) => nestedRadius(RADIUS.control, (FIELD_SIZES[size].height - CLEAR_SIZES[size]) / 2);
 /** A regular (md) field's height, for boxes that stand in for one (a stored secret, a locked field). */
 export const FIELD_HEIGHT = FIELD_SIZES.md.box;
-export { FIELD_FOCUS, FIELD_FOCUS_TRANSITION, SWITCH_THUMB_CLASS, SWITCH_THUMB_CORNERS, SWITCH_TRACK_CLASS, SWITCH_TRACK_CORNERS, switchThumbStyle };
+export { FIELD_FOCUS, FIELD_FOCUS_TRANSITION, FILTER_DESKTOP_HEIGHT, FILTER_MOBILE_HEIGHT, filterFieldSize, SWITCH_THUMB_CLASS, SWITCH_THUMB_CORNERS, SWITCH_TRACK_CLASS, SWITCH_TRACK_CORNERS, switchThumbStyle };
 
 /**
  * Keeps a focused field in view while the software keyboard comes up, moves or goes down
@@ -1060,7 +1069,9 @@ export function TextField(props: TextFieldProps) {
             <Icon name="AppIconEditorDelete" size={16} color="subtle" />
           </BaseButton>
         </If>
-        {props.trailing}
+        <If when={props.trailing}>
+          <PillButtonScope.Provider value={pill()}>{props.trailing}</PillButtonScope.Provider>
+        </If>
       </View>
       <If when={props.error || props.hint}>
         <Text class={`text-xs text-(--text-xs) ${props.error ? "text-danger" : "text-muted-foreground"}`}>{props.error || props.hint}</Text>

@@ -1,4 +1,4 @@
-import { secureHui, deviceLoginBlocked, verifiedAccess, deviceRetryNeeded, deviceGeneration } from "./deviceAccess";
+import { secureHui, protectMobileSession, deviceLoginBlocked, verifiedAccess, deviceRetryNeeded, deviceGeneration, invalidateDevice } from "./deviceAccess";
 // One current location, as vue-router had it, with the same paths and the same guard: a session,
 // a setup that is complete, and an endpoint that can be selected, before any workspace page.
 // On the web it mirrors the address bar (lib/platform.ts); the desktop app keeps it in memory.
@@ -26,6 +26,7 @@ import {
 } from "./core/setup.js";
 import { applyConsoleUserFromMe, clearConsoleUser } from "./core/console-user.js";
 import { CONSOLE_LOCAL_ENDPOINT_REF, isEndpointSelectable, rootEntryEndpoint } from "./core/endpoints.js";
+import { ApiError } from "./core/request-error.js";
 import {
   endpointPagePath,
   endpointRefFromRouteParam,
@@ -132,8 +133,9 @@ const ROUTES: RouteDef[] = [
   { pattern: `${ENDPOINT_SCOPE}/setup/user`, page: "setup", meta: { endpointScoped: true, setupStage: "user" } },
   { pattern: `${ENDPOINT_SCOPE}/setup/appearance`, page: "setup", meta: { endpointScoped: true, setupStage: "appearance" } },
   { pattern: `${ENDPOINT_SCOPE}/setup/llm`, page: "setup", meta: { endpointScoped: true, setupStage: "llm" } },
+  { pattern: `${ENDPOINT_SCOPE}/setup/voice`, page: "setup", meta: { endpointScoped: true, setupStage: "voice" } },
   { pattern: `${ENDPOINT_SCOPE}/setup/persona`, page: "setup", meta: { endpointScoped: true, setupStage: "persona" } },
-  { pattern: `${ENDPOINT_SCOPE}/setup/soul`, page: "setup", meta: { endpointScoped: true, setupStage: "soul" } },
+  { pattern: `${ENDPOINT_SCOPE}/setup/soul`, redirect: "/setup/persona" },
   { pattern: `${ENDPOINT_SCOPE}/setup/done`, page: "setup", meta: { endpointScoped: true, setupStage: "done" } },
   { pattern: `${ENDPOINT_SCOPE}/troubleshooting`, page: "repair", meta: { endpointScoped: true, shellless: true } },
   { pattern: `${ENDPOINT_SCOPE}/chat`, page: "chat", meta: { endpointScoped: true } },
@@ -175,8 +177,9 @@ const ROUTES: RouteDef[] = [
   { pattern: "/setup/user", redirect: "/setup/user" },
   { pattern: "/setup/appearance", redirect: "/setup/appearance" },
   { pattern: "/setup/llm", redirect: "/setup/llm" },
+  { pattern: "/setup/voice", redirect: "/setup/voice" },
   { pattern: "/setup/persona", redirect: "/setup/persona" },
-  { pattern: "/setup/soul", redirect: "/setup/soul" },
+  { pattern: "/setup/soul", redirect: "/setup/persona" },
   { pattern: "/setup/done", redirect: "/setup/done" },
   { pattern: "/troubleshooting", redirect: "/troubleshooting" },
   { pattern: "/chat", redirect: "/chat" },
@@ -215,6 +218,7 @@ const SETUP_FREE_PATHS = new Set([
   "/setup/user",
   "/setup/appearance",
   "/setup/llm",
+  "/setup/voice",
   "/setup/persona",
   "/setup/soul",
   "/setup/done",
@@ -329,6 +333,37 @@ function pagePath(path: string) {
 }
 
 /**
+ * Whether a failed `/auth/me` says the server no longer takes the session: its 401 and nothing
+ * else. Decided on the error's type (lib/core/request-error.js), never on its words.
+ */
+function sessionRejected(error: unknown) {
+  return error instanceof ApiError && error.kind === "http" && error.status === 401;
+}
+
+/**
+ * Where a navigation goes when the server could not be asked about the session: to the page asked
+ * for, with what the app already holds. Nothing here is decided on an answer that did not come: no
+ * list of agents is emptied, and no Setup, Troubleshooting or overview is opened in the page's place.
+ */
+function openUnconfirmed(to: Route, requestedEndpointRef: string, settled: Array<() => void>): true | string {
+  const held = endpointState.items;
+  if (requestedEndpointRef) {
+    // The page is this agent's: it is the selected one, unless the list held says it cannot be.
+    const endpoint = held.find((item: { endpoint_ref?: string }) => item?.endpoint_ref === requestedEndpointRef);
+    if (held.length === 0 || isEndpointSelectable(endpoint)) {
+      settled.push(() => endpointState.setSelectedEndpointRef(requestedEndpointRef));
+    }
+    return true;
+  }
+  if (to.path === "/") {
+    // The root is no page of its own: it opens the agent's chat, here the agent last known.
+    const endpointRef = rootEntryEndpoint(held)?.endpoint_ref || String(endpointState.selectedRef || "").trim();
+    return withQuery(endpointRef ? endpointRoutePath(endpointRef, "/chat") : "/overview", to.query);
+  }
+  return true;
+}
+
+/**
  * What the Vue router's beforeEach decided: `true` to go on, or a location to go to instead.
  * `settled`: what the navigation sets in the state every page shares (the account, the selected
  * agent). The guard does not set that itself: `run` does, once it knows the navigation is still the
@@ -351,49 +386,70 @@ async function guard(to: Route, settled: Array<() => void>): Promise<true | stri
       return withQuery(endpointRoutePath(requestedEndpointRef, toPagePath), to.query, to.hash);
     }
   }
-  // A failure to reach the Console is not a rejection. Lock the UI, retain
-  // the saved credential and retry only the read, never a failed mutation.
+  // A stock client can keep working with a session it already held. A Hui
+  // credential (even one from a signed resume) still needs a matching /me.
+  const heldToken = authValid.value && untracked(current)?.page !== "login" ? authState.token : "";
+  const generation = deviceGeneration();
   for (let attempt = 0; attempt < 2; attempt++) {
-    let sent = "";
-    let paired = false;
-    const generation = deviceGeneration();
-    try {
-      if (!authValid.value && !(await ensureConsoleSession())) return loginRedirect;
-      sent = authState.token;
-      paired = authState.device;
-      const me = await apiFetch("/auth/me");
-      if (!sent || sent !== authState.token) return retry;
-      if (!me || me.authenticated === false || (!me.account && me.authenticated !== true)) return retry;
-      if (secureHui() && me.account !== "console") {
-        authState.clear(); authState.markLoggedOut(); cacheClear(); clearConsoleUser();
-        // An unsigned /me answer must not erase a pairing on a tunnel
-        // that changed targets just after a successful proof.
-        if (paired) deviceLoginBlocked.set(true);
-        return loginRedirect;
+    if (!authValid.value) {
+      try {
+        if (!(await ensureConsoleSession())) return loginRedirect;
+      } catch {
+        return retry;
       }
-      settled.push(() => {
-        if (sent !== authState.token) return;
-        authState.applyFromMe(sent, me);
-        verifiedAccess.set(sent);
-      });
-      applyConsoleUserFromMe(me);
-      break;
+    }
+    if (generation !== deviceGeneration() || !authState.token) return retry;
+    const sent = authState.token;
+    const paired = authState.device;
+    let me: Awaited<ReturnType<typeof apiFetch>>;
+    try {
+      me = await apiFetch("/auth/me");
     } catch (error) {
-      if ((error as {status?: number})?.status !== 401) return retry;
-      // A late 401 is never a reason to wipe or forget another login.
-      if (authState.token || generation !== deviceGeneration()) {
-        if (!attempt && sent && authState.token && sent !== authState.token) continue;
+      if (generation !== deviceGeneration()) return retry;
+      if (!sessionRejected(error)) {
+        // Never turn a failed login, a changed session or a failed check on a
+        // protected phone into access. Preserve the credential for a retry.
+        if (
+          error instanceof ApiError && !attempt && !protectMobileSession() && !paired &&
+          sent === heldToken && sent === authState.token && authValid.value
+        ) {
+          return openUnconfirmed(to, requestedEndpointRef, settled);
+        }
+        return retry;
+      }
+      // apiFetch clears only the token actually rejected. A late 401 is
+      // never a reason to wipe or forget another login.
+      if (authState.token) {
+        if (!attempt && sent !== authState.token) continue;
         return retry;
       }
       clearConsoleUser();
       if (attempt) {
-        if (secureHui()) {
+        if (protectMobileSession()) {
           authState.markLoggedOut();
           if (paired) deviceLoginBlocked.set(true);
         }
         return loginRedirect;
       }
+      continue;
     }
+    if (generation !== deviceGeneration() || sent !== authState.token) return retry;
+    if (!me || me.authenticated === false || (!me.account && me.authenticated !== true)) return retry;
+    if (protectMobileSession() && me.account !== "console") {
+      authState.clear(); authState.markLoggedOut(); cacheClear(); clearConsoleUser();
+      // An unsigned /me answer must not erase a pairing on a tunnel
+      // that changed targets just after a successful proof.
+      if (paired) deviceLoginBlocked.set(true);
+      return loginRedirect;
+    }
+    settled.push(() => {
+      if (generation !== deviceGeneration() || sent !== authState.token) return;
+      authState.applyFromMe(sent, me);
+      verifiedAccess.set(sent);
+    });
+    // Setup needs the name from this answer to choose its first step.
+    applyConsoleUserFromMe(me);
+    break;
   }
   try {
     const integrityItems = blockingSetupIntegrityItems(await fetchConsoleSetupIntegrity().catch(() => []));
@@ -520,6 +576,9 @@ let addressLocation = "";
 
 function commit(next: Route, mode: "push" | "replace" | "none", step: Step) {
   const from = untracked(current);
+  // A departing login can remain mounted during a slide. A public page can
+  // also overtake an automatic sign-in started by a private route's guard.
+  if (from?.page === "login" || next.meta.public) invalidateDevice();
   let motion: PageMotion;
   if (step.motion && (step.kind === "pop" || from?.path !== next.path)) motion = step.motion;
   else motion = classifyPageMotion(from?.path ?? null, next.path, { tab: step.tab, pop: step.kind === "pop" });
@@ -572,7 +631,8 @@ async function run(location: string, mode: "push" | "replace" | "none", hops = 0
     }
     return run(decision, mode === "none" ? "replace" : mode, hops + 1, step);
   }
-  if (!to.meta.public && (!authState.token || !authValid.value)) {
+  const unverified = protectMobileSession() && verifiedAccess() !== authState.token;
+  if (!to.meta.public && (!authState.token || !authValid.value || unverified)) {
     return run(withQuery("/login", { redirect: to.fullPath }), "replace", hops + 1, step);
   }
   commit(to, mode, step);
@@ -720,6 +780,7 @@ export function startRouter() {
   onKvChange((key) => {
     if (key !== AUTH_STORAGE_KEY) return;
     const change = authState.syncFromStorage();
+    if (change === "switched" || change === "cleared") invalidateDevice();
     if (change === "cleared") {
       markSessionBaseline("");
       cacheClear();
