@@ -112,6 +112,18 @@ def check_freshness(proofs, readings, now):
             and all(0 <= now - r.observed < 30 for r in readings), 'Preflight expired')
 
 
+def summary(build):
+    return dict(repo=build.repo, build=build.digest, changes=', '.join(build.items),
+                targets=', '.join(build.targets))
+
+
+def snapshot(build, item, proofs, readings):
+    fields = summary(build)
+    require(max(map(len, fields.values())) <= 600, 'Build too large to confirm')
+    return dict(fields, item=item, token=key([key(asdict(build)), [asdict(p) for p in proofs],
+                [(r.digest, r.generation) for r in readings]]))
+
+
 def result(state, reason='', **extra):
     return dict(state=state, reason=reason, **extra)
 
@@ -156,9 +168,7 @@ class Gate:
             return result('none', evidence=b.reason)
         validate(b, repo, item)
         op = key(asdict(b))
-        summary = dict(repo=repo, build=b.digest, changes=', '.join(b.items),
-                       targets=', '.join(b.targets))
-        info.update(evidence=' · '.join(summary.values()))
+        info.update(evidence=' · '.join(summary(b).values()))
         previous = next((row for row in rows if row[0] == op), None)
         if previous:
             info['outcome'] = True
@@ -182,9 +192,7 @@ class Gate:
         info['until'] = min([p.expires for p in proofs] + [r.observed + 30 for r in readings])
         if same:
             return result('none', **info)
-        require(max(map(len, summary.values())) <= 600, 'Build too large to confirm')
-        args = dict(summary, item=item, token=key([op, [asdict(p) for p in proofs],
-                    [(r.digest, r.generation) for r in readings]]))
+        args = snapshot(b, item, proofs, readings)
         require(s.supported(b) is True, 'No deployment adapter')
         require(s.permitted(b) is True, 'Deployment not authorized')
         if submit is None:

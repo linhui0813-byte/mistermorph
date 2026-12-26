@@ -1,6 +1,8 @@
 # Factory Done deployment integration
 
-This is a review patch for the separate Factory plugin. It changes the Done controls on the existing board. There is no deployment provider in this fork. Without one, every card including a legacy card shows disabled Deploy with a reason. No card text, commands, repository files or plugin state supply authority.
+This is a review patch for the separate Factory plugin. It changes the Done controls on the existing board. No deployment provider is connected in this fork. Without one, every card including a legacy card shows disabled Deploy with a reason. No card text, commands, repository files or plugin state supply authority.
+
+[Portable recovery adapter (FT279)](RECOVERY.md) covers the trusted host, one-server worker and authenticated reconciliation. It leaves `operator()` disabled. Run `sh check-portable.sh` here with an absolute TMPDIR for the self-contained suite. The full check below also runs it.
 
 ## Offline review
 
@@ -10,7 +12,9 @@ For manual review on a disposable copy, apply `git apply integration.patch` from
 
 The page uses the existing Done stage and item data attributes. A refresh joins visible Done details to source labels before thread compression. Drawer IDs stay numeric. Status and refresh project decisions. The native confirmation shows repo, full artifact digest, bundled items, targets, clicked ID and snapshot token. Values exceeding the host display limit block deployment. Evidence opens inline. On a narrow and a wide fixture, check the stretched title link, keyboard activation, cancellation, wrapping of long digests and visibility of pending and resolved siblings with Ready to deploy checked. Existing cached state needs a fresh board projection.
 
-## Operator boundary
+## Original FT278 gate contract
+
+These notes describe the original offline patch. Its canvas command, in-page pending map and installed-image confirmation cannot implement the recovery protocol. Use the separate trusted host and operator boundary in [RECOVERY.md](RECOVERY.md) for that integration.
 
 Leave `operator()` returning None until an independently reviewed integration is available. The canvas command envelope has no trusted owner identity. A host confirmation, session, args or matching token alone cannot grant deployment. An operator implementation must return `locked(source, journal)` with an already provisioned, protected persistent SQLite database using journal.sql. Never recreate a missing database automatically. All writers must share that same journal and adjacent exclusive lock on one host. The coarse lock covers every target through invocation. For other writers or multiple hosts require a shared fencing service at the adapter too. The plugin board lock is acquired first. Keep the provider fast and bounded within the host timeout.
 
