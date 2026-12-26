@@ -34,3 +34,20 @@ Built `ec22f966d43138399b083d7ca773649c1737319c` on `47033b72`. The external plu
 Checks passed: `gofmt -l .` clean, `go vet ./...`, `go test ./...` (179 packages with tests); `git apply --check`, 13 offline rollout cases, real renderer integration with a fake adapter, JavaScript interactions and CSS checks. In an isolated headless Chrome fixture, filter, hit target, cancellation, pending siblings and confirmed readback assertions passed at 360, 390 and 1280 CSS pixels; Chrome then exited 2 during teardown (watchdog). No native desktop, phone or live owner-confirmation checks. No Console source edits.
 
 No supported deployment adapter or trusted owner grant is supplied by this release. Real deployments remain disabled; the positive path was exercised with fakes only. The patch was not installed. No live releases, settings, or permissions changed. For independent review, follow `.factory/AGENTS.md` on both worktrees before Ready.
+
+## factory · review · 2026-12-26 10:35
+
+head: ec22f966d43138399b083d7ca773649c1737319c
+verdict: pass
+
+Reviewed `ec22f966` on `47033b72`. The branch is one commit ahead of `origin/release/hui-v0.3.182` and merges cleanly. The patch applies to an isolated copy of the current Factory plugin. The installed plugin was not changed.
+
+The Done projection joins visible prefixed card labels, not numeric drawer IDs. A shared build stays blocked when any included item lacks independent proof. Missing, stale, unknown, partial and downgrade states stay blocked. An explicit exemption is the only gray no-rollout state. Deploy stays disabled without a trusted adapter and current authorization. Confirmation carries the repository, artifact digest, bundled items, targets, clicked item and snapshot token. Values over the host's 600-character display limit are blocked before execution. Intent is recorded before the adapter runs, and a lost response stays “Result not confirmed” for every sibling until a newer exact readback. The Ready to deploy filter keeps unresolved and resolved outcomes visible. One host lock covers overlapping targets.
+
+The native confirmation shows arguments in the page's order and cuts each at 600 characters; it does not itself name the 600-character rule. The page checks CSS touch size and wrapping, not a real browser layout. No live deployment, native phone or desktop click was run.
+
+fix:
+
+notes:
+- Builder cleanup: nothing to remove. The build worktree was idle, with no build lock or task files.
+- Review cleanup: removed the isolated plugin copy, reference snapshots, rollout home and test logs from review/tmp/review-FT278/. Removed the review-FT278 worktree. Nothing else was this task's. The shared Go 1.25.5 toolchain and earlier download files in review/tools/ and review/ were left in place; ownership was not certain. review/outside was left as found.
