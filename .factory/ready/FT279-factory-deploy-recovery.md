@@ -68,3 +68,12 @@ Round 2 built `c86d6be37533c60efda417c9119c530595dcb3cc` on `2600332e`. A recove
 The pre-fix failures included worker exit before rename and after the switching marker. Passed on the fixed tree: 34 recovery tests (nine interruption points), host reconciliation, 13 FT278 gate tests, renderer and Node canvas checks, and isolated patch application. Formatting and vet passed. The coding sandbox denied socket binds; the full manager run passed all 179 Go packages with tests using a fresh absolute HOME, isolated caches, local sockets and a sandbox denying access to live runtime data. Use equivalent isolation for independent review. No installs or UI changes.
 
 Portable adapter only. No native integration, production supervisor, real-device test, activation or deployment. Deploy remains disabled. Independent review and the before-Ready cleanup checks are still required.
+
+## factory · review · 2026-12-26 18:22
+head: c86d6be37533c60efda417c9119c530595dcb3cc
+verdict: pass
+notes:
+- Round 2 closes the prior P1. A recovered switching attempt now closes only when the protected installed image is still the exact predecessor, and stays blocked without rollback or republication otherwise. The restart intent is persisted after publication and before dispatch. Unsafe directory, installed image and staged image permissions are refused.
+- Portable recovery, 34 tests, host reconciliation, 13 FT278 gate tests, canvas renderer and isolated patch application passed. Go formatting and vet passed. `go test ./...` passed all 179 packages with a fresh absolute HOME, isolated caches and live runtime data denied. No installs.
+- Cleanup: review removed its throwaway homes, caches and logs. Build had no lock and no files newer than 10 minutes; nothing to remove. Ship was idle and was not cleaned.
+- `operator()` remains unset. This does not activate a live rollout. Native integration, provisioning and signed settlement remain separate prerequisites.
