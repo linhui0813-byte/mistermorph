@@ -1,6 +1,6 @@
 ---
 branch: factory/FT279-factory-deploy-recovery
-round: 1
+round: 2
 ---
 # Fix Factory Deploy recovery, restart verification and revocation
 
@@ -47,3 +47,6 @@ notes:
 - [P2] recovery.py:399: the staged image is not fenced like the journal. A writable install directory can replace the temporary file after its digest check and before publication. Refuse a directory or file writable by anyone else before staging.
 - Go formatting and vet passed. `go test ./...` reached the live user database and was stopped; that failure is outside this diff. The portable suite, 13 gate tests, canvas renderer and patch application passed. No merge conflict with `release/hui-v0.3.182`.
 - Cleanup skipped — busy: the build task directory could not be confirmed idle while this review was running. Nothing was removed.
+
+## factory · 2026-12-26 17:16
+Sent back to new/. Round 2 of 3. The next build fixes the review's P1: a switching record saved before publication must close when the installed image is still the exact predecessor, and must stay blocked without rollback or republication otherwise.
