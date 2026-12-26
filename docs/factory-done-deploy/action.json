@@ -1,0 +1,18 @@
+{
+  "name": "deploy",
+  "confirm": true,
+  "command": "python3 -I \"${MORPH_PLUGIN_ROOT}/scripts/canvas.py\" deploy",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["repo", "build", "changes", "targets", "item", "token"],
+    "properties": {
+      "repo": {"type": "string"},
+      "build": {"type": "string"},
+      "changes": {"type": "string"},
+      "targets": {"type": "string"},
+      "item": {"type": "string"},
+      "token": {"type": "string"}
+    }
+  }
+}
