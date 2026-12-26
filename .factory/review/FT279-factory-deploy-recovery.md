@@ -50,3 +50,21 @@ notes:
 
 ## factory · 2026-12-26 17:16
 Sent back to new/. Round 2 of 3. The next build fixes the review's P1: a switching record saved before publication must close when the installed image is still the exact predecessor, and must stay blocked without rollback or republication otherwise.
+
+## factory · plan · 2026-12-26 17:42
+
+**Replan: publication and restart boundaries.** The old switching marker preceded even the final read-only checks, so a worker death could be confused with an actual replacement. The starting marker likewise preceded the restart authorization. Refine only the operator transitions in the original design.
+
+**Design.** Serialize comparison of the protected installed image and attempt state with all writers. For an interrupted switch, only a trusted exact predecessor proves no effect. Close that attempt durably without repeating preparation, publication or restart. An ambiguous or changed image cannot release the target. Distinguish a known publication awaiting authorization from a restart intent and persist that intent immediately before dispatch. Keep the running-instance verification unchanged.
+
+**Scope and decisions.** Confine changes to the portable operator, its tests and integration notes. Refuse unprotected staging paths. No rollback, implicit retry, trust changes, activation or new controls. A user may make a new, separately authorized attempt only after a proven terminal result.
+
+**Checking.** First fail on the real pre-publication worker exit. Verify both sides of the replacement boundary, damaged or unavailable images, protected staging, revocation between publication and restart, replay rejection and a later fresh authorized attempt. Rerun portable, FT278 and isolated repository checks.
+
+## factory · 2026-12-26 17:42
+
+Round 2 built `c86d6be37533c60efda417c9119c530595dcb3cc` on `2600332e`. A recovered switching attempt now closes only on the exact protected predecessor. A missing, changed, unreadable or unsafe image keeps the server reserved. No old approval can be replayed. The operator distinguishes replacement without a restart request from a durable restart intent, and refuses unsafe directory, installed image or staged image permissions and ownership.
+
+The pre-fix failures included worker exit before rename and after the switching marker. Passed on the fixed tree: 34 recovery tests (nine interruption points), host reconciliation, 13 FT278 gate tests, renderer and Node canvas checks, and isolated patch application. Formatting and vet passed. The coding sandbox denied socket binds; the full manager run passed all 179 Go packages with tests using a fresh absolute HOME, isolated caches, local sockets and a sandbox denying access to live runtime data. Use equivalent isolation for independent review. No installs or UI changes.
+
+Portable adapter only. No native integration, production supervisor, real-device test, activation or deployment. Deploy remains disabled. Independent review and the before-Ready cleanup checks are still required.
