@@ -97,3 +97,38 @@ jobs:
           grep -F "targetSdkVersion:'36'" "$RUNNER_TEMP/manifest"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/manifest"; then exit 1; fi
           echo 'Disposable test package only. No production signer or publication.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Rehearse two disposable builds and a local-only distribution check
+        working-directory: src/web/console-nsh
+        env:
+          VERSION: '0.3.217'
+          MORPH_HUI_VERSION_CODE: '3210'
+        run: |
+          set -euo pipefail
+          first="$RUNNER_TEMP/check.apk"
+          apk="$RUNNER_TEMP/check-upper.apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          scripts/build-hui-android.sh --format apk --store none --out "$apk"
+          test -s "$apk"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/upper.txt"
+          grep -F "package: name='com.mistermorph.console.hui' versionCode='$MORPH_HUI_VERSION_CODE' versionName='$VERSION'" "$RUNNER_TEMP/upper.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/upper.txt"; then exit 1; fi
+          test "$MORPH_HUI_VERSION_CODE" -gt 3209
+          signer() {
+            "$tools/apksigner" verify --verbose --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+          }
+          signer1=$(signer "$first")
+          signer2=$(signer "$apk")
+          [[ "$signer1" =~ ^[0-9a-f]{64}$ ]]
+          test "$signer1" = "$signer2"
+          # Isolated local stand-in, never a GitHub release or a downloadable artifact.
+          box=$(mktemp -d "$RUNNER_TEMP/fixture.XXXXXXXX")
+          mkdir "$box/inbox" "$box/client"
+          digest=$(sha256sum "$apk" | cut -d' ' -f1)
+          cp "$apk" "$box/inbox/check.apk"
+          curl -q --proto '=file' -fsS "file://$box/inbox/check.apk" -o "$box/client/check.apk"
+          echo "$digest  $box/client/check.apk" | sha256sum -c -
+          cmp "$apk" "$box/client/check.apk"
+          test "$(signer "$box/client/check.apk")" = "$signer1"
+          head -c 1024 "$box/inbox/check.apk" > "$box/client/truncated.apk"
+          if "$tools/apksigner" verify "$box/client/truncated.apk" >/dev/null 2>&1; then exit 1; fi
+          echo 'Only disposable version and certificate continuity, local transfer and tamper rejection. No device install.' >> "$GITHUB_STEP_SUMMARY"
