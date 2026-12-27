@@ -1,0 +1,157 @@
+name: Public source checks
+run-name: Public source checks at ${{ github.sha }}
+"on":
+  push:
+    branches: [ci/hui-verify]
+permissions: {}
+concurrency:
+  group: public-checks-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    if: github.repository_id == '1485909859' && github.ref == 'refs/heads/ci/hui-verify'
+    timeout-minutes: 45
+    steps:
+      - name: Fetch the pinned public revision without credentials
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          repo=https://github.com/linhui0813-byte/mistermorph.git
+          git init -q --bare control.git
+          git -C control.git fetch --no-tags --depth=1 "$repo" "$GITHUB_SHA"
+          test "$(git -C control.git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C control.git show "$GITHUB_SHA:source.sha" > source.sha
+          test "$(wc -c < source.sha)" -eq 41
+          pin=$(cat source.sha)
+          [[ "$pin" =~ ^[a-f0-9]{40}$ ]]
+          echo "Public source: $pin (checks only)" >> "$GITHUB_STEP_SUMMARY"
+          git init -q src
+          cd src
+          git fetch --depth=1 --no-tags "$repo" "$pin"
+          git checkout --quiet --detach "$pin"
+          test "$(git rev-parse HEAD)" = "$pin"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go.mod
+          cache: false
+      - name: Check backend and run tests
+        working-directory: src
+        run: |
+          go mod download
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -count=1 ./...
+          go build -trimpath -o "$RUNNER_TEMP/morph" ./cmd/mistermorph
+          git diff --exit-code -- go.mod go.sum
+
+  console:
+    runs-on: ubuntu-24.04
+    if: github.repository_id == '1485909859' && github.ref == 'refs/heads/ci/hui-verify'
+    timeout-minutes: 45
+    steps:
+      - name: Fetch the pinned public revision without credentials
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          repo=https://github.com/linhui0813-byte/mistermorph.git
+          git init -q --bare control.git
+          git -C control.git fetch --no-tags --depth=1 "$repo" "$GITHUB_SHA"
+          test "$(git -C control.git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C control.git show "$GITHUB_SHA:source.sha" > source.sha
+          test "$(wc -c < source.sha)" -eq 41
+          pin=$(cat source.sha)
+          [[ "$pin" =~ ^[a-f0-9]{40}$ ]]
+          echo "Public source: $pin (checks only)" >> "$GITHUB_STEP_SUMMARY"
+          git init -q src
+          cd src
+          git fetch --depth=1 --no-tags "$repo" "$pin"
+          git checkout --quiet --detach "$pin"
+          test "$(git rev-parse HEAD)" = "$pin"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify and unpack nsh 0.10.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          base=https://github.com/longbridge/nsh/releases/download/v0.10.1
+          fetch() {
+            curl --proto '=https' --proto-redir '=https' --max-time 150 -fsSL "$base/$1" -o "$1"
+            echo "$2  $1" | shasum -a 256 -c -
+            tar xzf "$1"
+          }
+          fetch nsh-linux-x86_64.tar.gz 2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6
+          fetch nsh-web.tar.gz e116f1238110b28cc9418fbd09a467998222819ac1ed259925b755b9c8b9c79f
+          test -x "$PWD/nsh/bin/nsh"
+          test -s "$PWD/nsh/runtime/web/nsh-browser.wasm"
+          echo "$PWD/nsh/bin" >> "$GITHUB_PATH"
+          "$PWD/nsh/bin/nsh" --version
+      - name: Type check, test and build the web Console
+        working-directory: src/web/console-nsh
+        run: |
+          node scripts/generate.mjs
+          nsh check
+          JOBS=3 AGAIN_JOBS=2 scripts/test.sh
+          scripts/build-web.sh "$RUNNER_TEMP/site"
+          test -s "$RUNNER_TEMP/site/index.html"
+          git diff --exit-code -- nsh.lock
+
+  desktop:
+    runs-on: macos-15
+    if: github.repository_id == '1485909859' && github.ref == 'refs/heads/ci/hui-verify'
+    timeout-minutes: 45
+    steps:
+      - name: Fetch the pinned public revision without credentials
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          repo=https://github.com/linhui0813-byte/mistermorph.git
+          git init -q --bare control.git
+          git -C control.git fetch --no-tags --depth=1 "$repo" "$GITHUB_SHA"
+          test "$(git -C control.git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C control.git show "$GITHUB_SHA:source.sha" > source.sha
+          test "$(wc -c < source.sha)" -eq 41
+          pin=$(cat source.sha)
+          [[ "$pin" =~ ^[a-f0-9]{40}$ ]]
+          echo "Public source: $pin (checks only)" >> "$GITHUB_STEP_SUMMARY"
+          git init -q src
+          cd src
+          git fetch --depth=1 --no-tags "$repo" "$pin"
+          git checkout --quiet --detach "$pin"
+          test "$(git rev-parse HEAD)" = "$pin"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify and unpack nsh 0.10.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          base=https://github.com/longbridge/nsh/releases/download/v0.10.1
+          fetch() {
+            curl --proto '=https' --proto-redir '=https' --max-time 150 -fsSL "$base/$1" -o "$1"
+            echo "$2  $1" | shasum -a 256 -c -
+            tar xzf "$1"
+          }
+          fetch nsh-macos-arm64.tar.gz cc5d47a2b914517ccf87d1077562daf8c4f1849ae2bd5a885290642f1aa50678
+          fetch nsh-web.tar.gz e116f1238110b28cc9418fbd09a467998222819ac1ed259925b755b9c8b9c79f
+          test -x "$PWD/nsh/bin/nsh"
+          test -s "$PWD/nsh/runtime/web/nsh-browser.wasm"
+          echo "$PWD/nsh/bin" >> "$GITHUB_PATH"
+          "$PWD/nsh/bin/nsh" --version
+      - name: Test and compile the macOS desktop shell
+        working-directory: src/desktop/nsh
+        run: |
+          cargo test --locked
+          cargo build --locked
+          git diff --exit-code -- Cargo.lock ../../web/console-nsh/nsh.lock
