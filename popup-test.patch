@@ -1,0 +1,47 @@
+--- a/web/console-nsh/tests/chat-solo-threads-popup.test.tsx
++++ b/web/console-nsh/tests/chat-solo-threads-popup.test.tsx
+@@ -65,10 +65,24 @@
+ /** What is on screen: the dialogs (a sheet is one) and Solo's dashboards in a sheet. */
+ const layers = (app: App) => [app.count("role:dialog"), app.count(SHEET)];
+ /** The open sheet's scrim (`view:<id>`), "" when no view has the scrim's colour: made with the sheet, gone with it. */
+-function scrim(app: App): string {
+-  for (let n = 1; n < 30_000; n++) {
++function scrimRange(app: App, start: number, end: number): string {
++  for (let n = start; n < end; n++) {
+     const id = `view:${n}`;
+     if (app.count(id) > 0 && SCRIMS.includes(app.viewStyle(id)?.backgroundColor || "")) return id;
++  }
++  return "";
++}
++function scrim(app: App): string {
++  return scrimRange(app, 1, 30_000);
++}
++// A closed sheet needs a full scan. Yield between batches without advancing the test clock:
++// nsh limits a single call into JavaScript to two seconds on the hosted runner.
++async function scanClosed(app: App): Promise<string> {
++  for (let start = 1; start < 30_000; start += 1000) {
++    const id = scrimRange(app, start, Math.min(start + 1000, 30_000));
++    if (id) return id;
++    await app.clock!.runFor(0);
++    expect(layers(app)).toEqual([0, 0]);
+   }
+   return "";
+ }
+@@ -250,7 +264,7 @@
+     await app.clock!.runFor(500);
+     expect(layers(app)).toEqual([0, 0]);
+   }
+-  expect(scrim(app)).toBe("");
++  expect(await scanClosed(app)).toBe("");
+   expect(app.shows("text:Solo answers here.")).toBe(true);
+   expect(steps(app, before)).toEqual([]);
+ });
+@@ -343,7 +357,7 @@
+       expect(layers(app)).toEqual([0, 0]);
+     }
+     await app.waitFor(BUTTON);
+-    expect(scrim(app)).toBe("");
++    expect(await scanClosed(app)).toBe("");
+     await pressThreads(app);
+     expect(openOnce(app)).not.toBe(first);
+   });

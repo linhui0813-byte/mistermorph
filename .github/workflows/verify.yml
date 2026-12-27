@@ -97,18 +97,29 @@ jobs:
           test -s "$PWD/nsh/runtime/web/nsh-browser.wasm"
           echo "$PWD/nsh/bin" >> "$GITHUB_PATH"
           "$PWD/nsh/bin/nsh" --version
+      - name: Apply the pinned test-only budget fix and verify its scope
+        run: |
+          git -C control.git show "$GITHUB_SHA:popup-test.patch" > popup-test.patch
+          cd src
+          file=web/console-nsh/tests/chat-solo-threads-popup.test.tsx
+          echo "6abeac3c28f0fd67124e052579ce10d85f6bf64e52824321756cbbb8ae418a30  $file" | sha256sum -c -
+          git apply --check ../popup-test.patch
+          git apply --index ../popup-test.patch
+          test "$(git diff --cached --name-only)" = "$file"
+          git diff --cached --check
       - name: Type check, test and build the web Console
         working-directory: src/web/console-nsh
         run: |
           node scripts/generate.mjs
           nsh check
+          JOBS=1 scripts/test.sh tests/chat-solo-threads-popup.test.tsx
           JOBS=3 AGAIN_JOBS=2 scripts/test.sh
           scripts/build-web.sh "$RUNNER_TEMP/site"
           test -s "$RUNNER_TEMP/site/index.html"
           git diff --exit-code -- nsh.lock
 
   desktop:
-    runs-on: macos-15
+    runs-on: macos-26
     if: github.repository_id == '1485909859' && github.ref == 'refs/heads/ci/hui-verify'
     timeout-minutes: 45
     steps:
@@ -152,6 +163,7 @@ jobs:
       - name: Test and compile the macOS desktop shell
         working-directory: src/desktop/nsh
         run: |
+          test "$(uname -m)" = arm64
           cargo test --locked
           cargo build --locked
           git diff --exit-code -- Cargo.lock ../../web/console-nsh/nsh.lock
