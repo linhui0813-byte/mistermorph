@@ -1,0 +1,99 @@
+name: Standalone Android checks
+run-name: Standalone Android checks at ${{ github.sha }}
+"on":
+  push:
+    branches: [ci/hui-android-verify]
+permissions: {}
+concurrency:
+  group: android-checks-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    if: github.repository_id == '1485909859' && github.ref == 'refs/heads/ci/hui-android-verify'
+    timeout-minutes: 45
+    steps:
+      - name: Fetch the pinned public revision without credentials
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          repo=https://github.com/linhui0813-byte/mistermorph.git
+          git init -q --bare control.git
+          git -C control.git fetch --no-tags --depth=1 "$repo" "$GITHUB_SHA"
+          test "$(git -C control.git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C control.git show "$GITHUB_SHA:source.sha" > source.sha
+          test "$(wc -c < source.sha)" -eq 41
+          pin=$(cat source.sha)
+          [[ "$pin" =~ ^[a-f0-9]{40}$ ]]
+          echo "Public source: $pin (checks only)" >> "$GITHUB_STEP_SUMMARY"
+          git init -q src
+          cd src
+          git fetch --depth=1 --no-tags "$repo" "$pin"
+          git checkout --quiet --detach "$pin"
+          test "$(git rev-parse HEAD)" = "$pin"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify and unpack nsh 0.10.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          base=https://github.com/longbridge/nsh/releases/download/v0.10.1
+          fetch() {
+            curl --proto '=https' --proto-redir '=https' --max-time 150 -fsSL "$base/$1" -o "$1"
+            echo "$2  $1" | shasum -a 256 -c -
+            tar xzf "$1"
+          }
+          fetch nsh-linux-x86_64.tar.gz 2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6
+          fetch nsh-web.tar.gz e116f1238110b28cc9418fbd09a467998222819ac1ed259925b755b9c8b9c79f
+          test -x "$PWD/nsh/bin/nsh"
+          test -s "$PWD/nsh/runtime/web/nsh-browser.wasm"
+          echo "$PWD/nsh/bin" >> "$GITHUB_PATH"
+          "$PWD/nsh/bin/nsh" --version
+      - name: Install the pinned mobile runtime and SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          base=https://github.com/longbridge/nsh/releases/download/v0.10.1
+          curl --proto '=https' --proto-redir '=https' --max-time 180 -fsSL "$base/nsh-android.tar.gz" -o mobile.tgz
+          echo '8e7db98cfb1d75a935d58d217caa8c65e40b36fcc2cd178bb3b30bca4ae2bfad  mobile.tgz' | sha256sum -c -
+          tar xzf mobile.tgz
+          test -s nsh/runtime/android/release/classes.dex
+          curl --proto '=https' --proto-redir '=https' --max-time 180 -fsSL "$base/nsh-embed-android.zip" -o embed.zip
+          echo '0ca6a19943dd2a2bbde5deb31962554875a0c6e41e157e8a350dc4931d68b888  embed.zip' | sha256sum -c -
+          unzip -q embed.zip nsh-embed-android/nsh.aar
+          echo "NSH_ANDROID_AAR=$PWD/nsh-embed-android/nsh.aar" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Native, manifest and custom client regression tests
+        working-directory: src/web/console-nsh
+        run: |
+          scripts/android-host.sh test
+          node --test scripts/android-manifest.test.mjs
+          node scripts/generate.mjs
+          nsh check
+          JOBS=2 scripts/test.sh tests/android-hui-update.test.tsx tests/login-trust.test.tsx tests/trust-device.test.tsx tests/chat-solo.test.tsx tests/stats-coder-quota.test.tsx
+      - name: Build ephemeral standalone test APK and inspect identity
+        working-directory: src/web/console-nsh
+        env:
+          VERSION: '0.3.217'
+          MORPH_HUI_VERSION_CODE: '3209'
+        run: |
+          apk="$RUNNER_TEMP/check.apk"
+          scripts/build-hui-android.sh --format apk --store none --out "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/manifest"
+          grep -F "package: name='com.mistermorph.console.hui' versionCode='$MORPH_HUI_VERSION_CODE' versionName='$VERSION'" "$RUNNER_TEMP/manifest"
+          grep -F "application-label:'Morph Hui'" "$RUNNER_TEMP/manifest"
+          grep -F 'android.permission.REQUEST_INSTALL_PACKAGES' "$RUNNER_TEMP/manifest"
+          grep -F "targetSdkVersion:'36'" "$RUNNER_TEMP/manifest"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/manifest"; then exit 1; fi
+          echo 'Disposable test package only. No production signer or publication.' >> "$GITHUB_STEP_SUMMARY"
