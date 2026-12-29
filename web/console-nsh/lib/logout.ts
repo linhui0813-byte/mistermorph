@@ -8,6 +8,7 @@ import { signal } from "nsh";
 import { apiFetch, authState, beginSessionLogout, endSessionLogout, markSessionBaseline } from "./core/context.js";
 import { invalidateResource } from "./core/resources.js";
 import { forgetKeptComposerDrafts } from "./composerDrafts";
+import { clearPluginLogoCache } from "../components/plugins/PluginLogo";
 import { useContactsStore } from "./stores/contactsStore.js";
 import { usePersonaStore } from "./stores/personaStore.js";
 import { navigate, sessionCovered } from "./router";
@@ -22,6 +23,7 @@ export function forgetSession() {
   useContactsStore().forget();
   usePersonaStore().forget();
   forgetKeptComposerDrafts();
+  clearPluginLogoCache();
 }
 
 /**
