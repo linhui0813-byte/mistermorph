@@ -751,23 +751,62 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
-    /// A recorder for the tests that hears a steady sound at half of full scale: it writes a WAV
-    /// header, then four samples of 16384 every 20 ms, until SIGINT.
+    /// The fake recorder is a real child, interrupted or killed by the real worker.
+    /// Run one Rust writer instead of spawning /bin/sleep for each 20 ms frame.
     #[cfg(unix)]
     fn loud_recorder(dir: &Path) -> Locate {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
+        symlink(std::env::current_exe().unwrap(), bin.join("writer")).unwrap();
         let exe = bin.join("arecord");
-        let body = concat!(
-            "for a; do out=$a; done\n",
-            "printf 'RIFF\\044\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\\200\\076\\000\\000\\000\\175\\000\\000\\002\\000\\020\\000data\\000\\000\\000\\000' > \"$out\"\n",
-            "trap 'exit 0' INT TERM\n",
-            "while :; do printf '\\000\\100\\000\\100\\000\\100\\000\\100' >> \"$out\"; sleep 0.02; done\n",
-        );
-        std::fs::write(&exe, format!("#!/bin/sh\n{body}")).unwrap();
+        // Pass the existing output as a file descriptor, not a path interpreted by a test.
+        let body = r#"#!/bin/sh
+for a; do out=$a; done
+export MORPH_VOICE_TEST_CHILD=1
+exec "${0%/*}/writer" --exact voice::tests::steady_sample_writer --test-threads=1 2>"$out"
+"#;
+        std::fs::write(&exe, body).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         Arc::new(move || Some((Program::Arecord, exe.clone())))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn steady_sample_writer() {
+        let frame = 16384i16.to_le_bytes().repeat(320);
+        assert_eq!(frame.len() * 5, LEVEL_BYTES as usize);
+        if std::env::var_os("MORPH_VOICE_TEST_CHILD").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            return;
+        }
+        // libtest owns stdout. The shim redirects this child's stderr to the WAV.
+        let mut out = std::io::stderr().lock();
+        out.write_all(&wav(0, &[])).unwrap();
+        let mut next = Instant::now();
+        let limit = next + Duration::from_secs(15);
+        while next < limit {
+            out.write_all(&frame).unwrap();
+            next += Duration::from_millis(20);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loud_fixture_writes_complete_twenty_ms_frames() {
+        // A few isolated samples are not a steady 16 kHz input. Check the WAV
+        // independently of the meter, even if the original timing test passed.
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Recorder::with_program(dir.path().into(), loud_recorder(dir.path()));
+        assert_eq!(start_with(&recorder, None), json!({ "ok": true }));
+        std::thread::sleep(Duration::from_millis(140));
+        let picked = stop(&recorder).unwrap().expect("a recording");
+        let bytes = std::fs::read(&picked.path).unwrap();
+        let pcm = &bytes[data_chunk(&bytes).unwrap().0 + 8..];
+        assert!(pcm.len() >= 5 * 320 * 2, "only {} bytes of simulated audio", pcm.len());
+        assert_eq!(pcm.len() % (320 * 2), 0);
+        assert!(pcm.chunks_exact(2).all(|s| s == 16384i16.to_le_bytes()));
+        recorder.shutdown();
     }
 
     /// A [`Level`] that keeps what it is told.
