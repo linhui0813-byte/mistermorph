@@ -114,17 +114,30 @@ jobs:
           nsh check
           # Keep the upstream suite intact. A later success cannot erase a failed run.
           strict_suite() {
-            local log
+            local log work name file bad=0
             log=$(mktemp)
-            scripts/test.sh "$@" 2>&1 | tee "$log" || return 1
-            grep -Eq '^[1-9][0-9]* files, 0 failed,' "$log" || return 1
+            work=$(mktemp -d)
+            TMPDIR="$work" scripts/test.sh "$@" 2>&1 | tee "$log" || bad=1
+            grep -Eq '^[1-9][0-9]* files, 0 failed,' "$log" || bad=1
             if grep -Eq '^FAIL[[:space:]]|after failing|^skip[[:space:]]' "$log"; then
               echo 'A test failed on first execution or was skipped.' >&2
+              bad=1
+            fi
+            if (( bad )); then
+              # The upstream summary can hide a failed first attempt. Print that log, not .again.
+              while read -r name; do
+                [[ "$name" =~ ^tests/[a-zA-Z0-9._-]+\.test\.tsx$ ]] || continue
+                for file in "$work"/*/headless-"${name//\//_}".log; do
+                  [[ -f "$file" && ! -L "$file" && ! -L "${file%/*}" ]] || continue
+                  echo "First attempt: $name" >&2
+                  tail -n 80 "$file" | LC_ALL=C cut -c1-500 | sed 's/^/  | /' >&2
+                done
+              done < <(awk '/^FAIL[[:space:]]/ {print $2}' "$log")
               return 1
             fi
           }
           JOBS=1 strict_suite tests/chat-solo-threads-popup.test.tsx
-          JOBS=3 AGAIN_JOBS=2 strict_suite
+          JOBS=2 AGAIN_JOBS=1 strict_suite
           scripts/build-web.sh "$RUNNER_TEMP/site"
           test -s "$RUNNER_TEMP/site/index.html"
           git diff --exit-code -- nsh.lock
