@@ -112,8 +112,19 @@ jobs:
         run: |
           node scripts/generate.mjs
           nsh check
-          JOBS=1 scripts/test.sh tests/chat-solo-threads-popup.test.tsx
-          JOBS=3 AGAIN_JOBS=2 scripts/test.sh
+          # Keep the upstream suite intact. A later success cannot erase a failed run.
+          strict_suite() {
+            local log
+            log=$(mktemp)
+            scripts/test.sh "$@" 2>&1 | tee "$log" || return 1
+            grep -Eq '^[1-9][0-9]* files, 0 failed,' "$log" || return 1
+            if grep -Eq '^FAIL[[:space:]]|after failing|^skip[[:space:]]' "$log"; then
+              echo 'A test failed on first execution or was skipped.' >&2
+              return 1
+            fi
+          }
+          JOBS=1 strict_suite tests/chat-solo-threads-popup.test.tsx
+          JOBS=3 AGAIN_JOBS=2 strict_suite
           scripts/build-web.sh "$RUNNER_TEMP/site"
           test -s "$RUNNER_TEMP/site/index.html"
           git diff --exit-code -- nsh.lock
