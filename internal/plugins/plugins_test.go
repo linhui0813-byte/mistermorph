@@ -1071,15 +1071,46 @@ func TestBuiltinPlugin(t *testing.T) {
 	}
 }
 
+// Freeze just the hook subprocess clock. Setting TZ alone leaves the calendar
+// date uncontrolled, so a holiday can unlock an extra badge and Hat trick.
+func achievementsNoon(t *testing.T, day string) {
+	t.Helper()
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeFile(t, filepath.Join(bin, "date"), `#!/bin/sh
+case "$1" in
+  +%F) echo `+day+` ;;
+  +%H) echo 12 ;;
+  *) exit 1 ;;
+esac
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func TestAchievementsHook(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is not installed")
 	}
 	withoutSelfCallback(t)
-	// Some badges go by the hour of the message (at night, early in the morning): the hooks run
-	// at noon here, whenever the test runs.
-	t.Setenv("TZ", fmt.Sprintf("NOON%+d", time.Now().UTC().Hour()-12))
 	achSrc := achievementsDir(t)
+	for _, c := range []struct {
+		day, extra string
+	}{
+		{"2026-12-30", ""},
+		{"2026-12-31", "Year's end"},
+		{"2027-01-01", "New year"},
+	} {
+		t.Run(c.day, func(t *testing.T) {
+			achievementsNoon(t, c.day)
+			checkAchievementsHook(t, achSrc, c.day, c.extra)
+		})
+	}
+}
+
+func checkAchievementsHook(t *testing.T, achSrc, day, extra string) {
+	t.Helper()
 	store := NewStore(t.TempDir())
 	rec, err := store.Install(context.Background(), InstallOptions{Source: achSrc, FromPerson: true})
 	if err != nil {
@@ -1106,10 +1137,19 @@ func TestAchievementsHook(t *testing.T) {
 	// At noon the first message is also one "between 12 and 1". `show` lists what was earned; the
 	// rest is a count, with no names.
 	text := string(out)
-	if err != nil || !strings.Contains(text, "Achievements: 2 of 64") || !strings.Contains(text, "[x] First words") || !strings.Contains(text, "[x] Lunch break") {
+	want := []string{"First words", "Lunch break"}
+	if extra != "" {
+		want = append(want, extra, "Hat trick")
+	}
+	if err != nil || !strings.HasPrefix(text, fmt.Sprintf("Achievements: %d of 64\n", len(want))) || strings.Count(text, "[x] ") != len(want) || strings.Count(text, "(earned "+day+")") != len(want) {
 		t.Fatalf("show = %q, %v", text, err)
 	}
-	if !strings.Contains(text, "62 more are not earned yet") || strings.Contains(text, "[ ]") || strings.Contains(text, "Century") {
+	for _, badge := range want {
+		if !strings.Contains(text, "\n[x] "+badge+":") {
+			t.Errorf("missing %s: %q", badge, text)
+		}
+	}
+	if !strings.Contains(text, fmt.Sprintf("\n%d more are not earned yet", 64-len(want))) || strings.Contains(text, "[ ]") || strings.Contains(text, "Century") {
 		t.Fatalf("show tells of badges not yet earned: %q", text)
 	}
 
